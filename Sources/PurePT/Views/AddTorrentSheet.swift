@@ -554,6 +554,179 @@ enum AddTorrentSheetPolicy {
     return candidates.first
   }
 
+  struct CrossSeedTargetKey: Equatable, Sendable {
+    let target: DirectoryTarget?
+    let selectedTarget: DirectoryTarget
+    let selectedConnectionRevisionKey: String
+    let connectionEpoch: Int
+    let isTargetOnSelectedProfile: Bool
+  }
+
+  /// Resolves the binding key for cross-seed candidates against `selectedProfile`.
+  ///
+  /// `isTargetOnSelectedProfile` is `true` only when `targetPlan` is ready and targets
+  /// `selectedProfile`'s live connection revision at `connectionEpoch`.
+  static func crossSeedTargetKey(
+    targetPlan: ImportRoutingPlan?,
+    selectedProfile: ServerProfile,
+    connectionEpoch: Int
+  ) -> CrossSeedTargetKey {
+    let target = targetPlan.map { DirectoryTarget($0.targetServer) }
+    let selectedTarget = DirectoryTarget(selectedProfile)
+    let isOnSelectedProfile =
+      targetPlan.map {
+        !$0.routesAwayFromFallbackServer
+          && $0.targetServer.id == selectedProfile.id
+          && $0.binding.matches(liveProfile: selectedProfile)
+      } ?? false
+    return CrossSeedTargetKey(
+      target: target,
+      selectedTarget: selectedTarget,
+      selectedConnectionRevisionKey: ServerCategoryTarget.connectionRevisionKey(
+        for: selectedProfile
+      ),
+      connectionEpoch: connectionEpoch,
+      isTargetOnSelectedProfile: isOnSelectedProfile
+    )
+  }
+
+  /// Returns cross-seed candidates only when the routed target is ready and matches
+  /// `selectedProfile`, so off-selection and held routes never leak another server's paths.
+  static func resolveCrossSeedCandidates(
+    mode: AddTorrentSheet.SourceMode,
+    metadata: TorrentFileMetadata?,
+    targetPlan: ImportRoutingPlan?,
+    selectedProfile: ServerProfile,
+    connectionEpoch: Int,
+    selectedTorrents: [Torrent]
+  ) -> [CrossSeedCandidate] {
+    guard mode == .torrentFile,
+      let metadata,
+      crossSeedTargetKey(
+        targetPlan: targetPlan,
+        selectedProfile: selectedProfile,
+        connectionEpoch: connectionEpoch
+      ).isTargetOnSelectedProfile
+    else {
+      return []
+    }
+    return CrossSeedMatcher.findCandidates(for: metadata, in: selectedTorrents)
+  }
+
+  /// Verifies that a cross-seed action captured for `expectedKey` still targets the selected
+  /// server, its live profile revision, and the same `connectionEpoch` before submitting.
+  static func isCrossSeedSubmissionAllowed(
+    expectedKey: CrossSeedTargetKey,
+    basePlan: ImportRoutingPlan,
+    selectedProfile: ServerProfile,
+    connectionEpoch: Int
+  ) -> Bool {
+    let liveKey = crossSeedTargetKey(
+      targetPlan: basePlan,
+      selectedProfile: selectedProfile,
+      connectionEpoch: connectionEpoch
+    )
+    return liveKey.isTargetOnSelectedProfile && liveKey == expectedKey
+  }
+
+  /// Resets `state` to the auto-fill directory for `basePlan` if it holds a stale path.
+  static func resetStaleCrossSeedDownloadDirIfNeeded(
+    staleDir: String?,
+    basePlan: ImportRoutingPlan,
+    availableCategories: [TorrentCategory],
+    sessionDownloadDir: String?,
+    categoriesMatchTarget: Bool = false,
+    to state: inout DownloadDirState
+  ) {
+    let trimmedStale = staleDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let trimmedStale, !trimmedStale.isEmpty,
+      state.explicitInput == trimmedStale
+    else {
+      return
+    }
+    let fallbackDir = autoFillDownloadDir(
+      plan: basePlan,
+      availableCategories: availableCategories,
+      sessionDownloadDir: sessionDownloadDir,
+      categoriesMatchTarget: categoriesMatchTarget
+    )
+    state.setAutoFilled(fallbackDir)
+  }
+
+  struct CrossSeedCandidatesCache: Equatable, Sendable {
+    private(set) var targetKey: CrossSeedTargetKey?
+    private(set) var candidates: [CrossSeedCandidate] = []
+    private(set) var selectedCandidateID: TorrentID?
+
+    mutating func invalidate() {
+      targetKey = nil
+      candidates = []
+      selectedCandidateID = nil
+    }
+
+    mutating func update(
+      mode: AddTorrentSheet.SourceMode,
+      metadata: TorrentFileMetadata?,
+      targetPlan: ImportRoutingPlan?,
+      selectedProfile: ServerProfile,
+      connectionEpoch: Int,
+      selectedTorrents: [Torrent]
+    ) {
+      let nextKey = AddTorrentSheetPolicy.crossSeedTargetKey(
+        targetPlan: targetPlan,
+        selectedProfile: selectedProfile,
+        connectionEpoch: connectionEpoch
+      )
+      guard mode == .torrentFile,
+        metadata != nil,
+        nextKey.isTargetOnSelectedProfile
+      else {
+        invalidate()
+        return
+      }
+      if targetKey != nextKey {
+        selectedCandidateID = nil
+      }
+      targetKey = nextKey
+      candidates = AddTorrentSheetPolicy.resolveCrossSeedCandidates(
+        mode: mode,
+        metadata: metadata,
+        targetPlan: targetPlan,
+        selectedProfile: selectedProfile,
+        connectionEpoch: connectionEpoch,
+        selectedTorrents: selectedTorrents
+      )
+      if let selectedCandidateID,
+        !candidates.contains(where: { $0.torrentID == selectedCandidateID })
+      {
+        self.selectedCandidateID = nil
+      }
+    }
+
+    mutating func selectCandidate(_ torrentID: TorrentID?, for expectedKey: CrossSeedTargetKey) {
+      guard expectedKey.isTargetOnSelectedProfile, targetKey == expectedKey else { return }
+      if let torrentID, candidates.contains(where: { $0.torrentID == torrentID }) {
+        selectedCandidateID = torrentID
+      } else {
+        selectedCandidateID = nil
+      }
+    }
+
+    func visibleCandidates(for expectedKey: CrossSeedTargetKey) -> [CrossSeedCandidate] {
+      guard expectedKey.isTargetOnSelectedProfile, targetKey == expectedKey else {
+        return []
+      }
+      return candidates
+    }
+
+    func validatedCandidate(
+      id torrentID: TorrentID,
+      for expectedKey: CrossSeedTargetKey
+    ) -> CrossSeedCandidate? {
+      visibleCandidates(for: expectedKey).first(where: { $0.torrentID == torrentID })
+    }
+  }
+
   static func defaultDownloadDir(
     sessionDownloadDir: String?,
     profilePresets: [String]
@@ -677,8 +850,7 @@ struct AddTorrentSheet: View {
   @State private var errorMessage: String?
   @State private var freeSpaceState: FreeSpaceProbeState = .idle
   @State private var hasCompletedInitialSpaceProbe: Bool = false
-  @State private var selectedCrossSeedCandidateID: TorrentID?
-  @State private var cachedCrossSeedCandidates: [CrossSeedCandidate] = []
+  @State private var crossSeedCache = AddTorrentSheetPolicy.CrossSeedCandidatesCache()
   @State private var explicitServerOverride: String?
   @State private var explicitCategoryOverride: String?
   @State private var explicitPausedOverride: Bool?
@@ -856,12 +1028,28 @@ struct AddTorrentSheet: View {
     )
   }
 
+  private var crossSeedTargetKey: AddTorrentSheetPolicy.CrossSeedTargetKey {
+    AddTorrentSheetPolicy.crossSeedTargetKey(
+      targetPlan: routingTargetPlan,
+      selectedProfile: appState.selectedProfile,
+      connectionEpoch: appState.connectionEpoch
+    )
+  }
+
+  private var displayedCrossSeedCandidates: [CrossSeedCandidate] {
+    guard mode == .torrentFile, parsedMetadata != nil else { return [] }
+    return crossSeedCache.visibleCandidates(for: crossSeedTargetKey)
+  }
+
   private func rebuildCrossSeedCandidatesCache() {
-    guard mode == .torrentFile, let meta = parsedMetadata else {
-      cachedCrossSeedCandidates = []
-      return
-    }
-    cachedCrossSeedCandidates = CrossSeedMatcher.findCandidates(for: meta, in: appState.torrents)
+    crossSeedCache.update(
+      mode: mode,
+      metadata: parsedMetadata,
+      targetPlan: routingTargetPlan,
+      selectedProfile: appState.selectedProfile,
+      connectionEpoch: appState.connectionEpoch,
+      selectedTorrents: appState.torrents
+    )
   }
 
   var body: some View {
@@ -892,8 +1080,9 @@ struct AddTorrentSheet: View {
       // Source content
       if mode == .torrentFile {
         torrentFileSection
-        if !cachedCrossSeedCandidates.isEmpty {
-          crossSeedMatchBanner(candidates: cachedCrossSeedCandidates)
+        let crossSeedCandidates = displayedCrossSeedCandidates
+        if !crossSeedCandidates.isEmpty {
+          crossSeedMatchBanner(candidates: crossSeedCandidates)
         }
       } else {
         magnetSection
@@ -1110,10 +1299,13 @@ struct AddTorrentSheet: View {
       selectedCategory = ""
       selectedCategoryTarget = nil
       autoManagedSelection = 0
-      selectedCrossSeedCandidateID = nil
       freeSpaceState = .idle
       hasCompletedInitialSpaceProbe = false
       errorMessage = nil
+    }
+    .onChange(of: crossSeedTargetKey) { _, _ in
+      crossSeedCache.invalidate()
+      rebuildCrossSeedCandidatesCache()
     }
     .onChange(of: targetCategoryTarget) { _, nextTarget in
       if targetCategoriesState.target != nextTarget {
@@ -2009,8 +2201,9 @@ struct AddTorrentSheet: View {
 
   @ViewBuilder
   private func crossSeedMatchBanner(candidates: [CrossSeedCandidate]) -> some View {
+    let actionKey = crossSeedTargetKey
     if let candidate = AddTorrentSheetPolicy.resolveCrossSeedCandidate(
-      selectedTorrentID: selectedCrossSeedCandidateID,
+      selectedTorrentID: crossSeedCache.selectedCandidateID,
       candidates: candidates
     ) {
       let hostText = candidate.primaryTrackerHost ?? L10n.string("Unknown")
@@ -2041,7 +2234,7 @@ struct AddTorrentSheet: View {
             "Matching Folder",
             selection: Binding(
               get: { candidate.torrentID },
-              set: { selectedCrossSeedCandidateID = $0 }
+              set: { crossSeedCache.selectCandidate($0, for: actionKey) }
             )
           ) {
             ForEach(candidates, id: \.torrentID) { item in
@@ -2063,9 +2256,21 @@ struct AddTorrentSheet: View {
         HStack(spacing: 8) {
           Spacer()
           Button("Use Folder") {
+            let liveKey = crossSeedTargetKey
+            guard
+              let chosenCandidate = crossSeedCache.validatedCandidate(
+                id: candidate.torrentID,
+                for: liveKey
+              ),
+              let expectedTarget = liveKey.target
+            else {
+              crossSeedCache.invalidate()
+              errorMessage = TransmissionRPCError.profileChanged.localizedDescription
+              return
+            }
             downloadDirState.setUserSelection(
-              candidate.downloadDir,
-              target: observedRoutingTarget
+              chosenCandidate.downloadDir,
+              target: expectedTarget
             )
             startPaused = true
             errorMessage = nil
@@ -2074,17 +2279,24 @@ struct AddTorrentSheet: View {
           .controlSize(.small)
 
           Button("Use Existing Folder & Add Paused") {
-            let chosenDir = candidate.downloadDir
-            downloadDirState.setUserSelection(
-              chosenDir,
-              target: observedRoutingTarget
-            )
-            startPaused = true
+            let liveKey = crossSeedTargetKey
+            guard
+              let chosenCandidate = crossSeedCache.validatedCandidate(
+                id: candidate.torrentID,
+                for: liveKey
+              )
+            else {
+              crossSeedCache.invalidate()
+              errorMessage = TransmissionRPCError.profileChanged.localizedDescription
+              return
+            }
+            let chosenDir = chosenCandidate.downloadDir
             Task {
               await submit(
                 downloadDirOverride: chosenDir,
                 pausedOverride: true,
-                autoManagedOverride: false
+                autoManagedOverride: false,
+                expectedCrossSeedKey: liveKey
               )
             }
           }
@@ -2302,7 +2514,7 @@ struct AddTorrentSheet: View {
         let bundle = try await ParsedTorrentFileLoader.load(url: url)
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = bundle.metadata
-        selectedCrossSeedCandidateID = nil
+        crossSeedCache.invalidate()
         sourceCameFromWatchFolder = fromWatchFolder
         selectedFileIndices = bundle.selectedFileIndices
         fileSizesByIndex = bundle.fileSizesByIndex
@@ -2316,7 +2528,7 @@ struct AddTorrentSheet: View {
       } catch {
         guard !Task.isCancelled, generation == torrentParseGeneration else { return }
         parsedMetadata = nil
-        selectedCrossSeedCandidateID = nil
+        crossSeedCache.invalidate()
         sourceCameFromWatchFolder = false
         selectedFileIndices = []
         fileSizesByIndex = [:]
@@ -2335,7 +2547,8 @@ struct AddTorrentSheet: View {
   private func submit(
     downloadDirOverride: String? = nil,
     pausedOverride: Bool? = nil,
-    autoManagedOverride: Bool? = nil
+    autoManagedOverride: Bool? = nil,
+    expectedCrossSeedKey: AddTorrentSheetPolicy.CrossSeedTargetKey? = nil
   ) async {
     guard !isSubmitting else { return }
     errorMessage = nil
@@ -2343,10 +2556,43 @@ struct AddTorrentSheet: View {
     let basePlan: ImportRoutingPlan
     switch decision {
     case .held(let hold):
+      if expectedCrossSeedKey != nil {
+        crossSeedCache.invalidate()
+      }
       errorMessage = hold.reason.localizedDescription
       return
     case .ready(let plan):
       basePlan = plan
+    }
+
+    let controls = categoryControls(for: basePlan)
+    let targetSessionDir =
+      basePlan.routesAwayFromFallbackServer ? nil : appState.sessionConfig?.downloadDir
+    if let expectedCrossSeedKey {
+      guard
+        AddTorrentSheetPolicy.isCrossSeedSubmissionAllowed(
+          expectedKey: expectedCrossSeedKey,
+          basePlan: basePlan,
+          selectedProfile: appState.selectedProfile,
+          connectionEpoch: appState.connectionEpoch
+        )
+      else {
+        crossSeedCache.invalidate()
+        AddTorrentSheetPolicy.resetStaleCrossSeedDownloadDirIfNeeded(
+          staleDir: downloadDirOverride,
+          basePlan: basePlan,
+          availableCategories: controls.categories,
+          sessionDownloadDir: targetSessionDir,
+          categoriesMatchTarget: controls.categoriesMatchTarget,
+          to: &downloadDirState
+        )
+        errorMessage = TransmissionRPCError.profileChanged.localizedDescription
+        return
+      }
+      if let downloadDirOverride {
+        downloadDirState.setUserSelection(downloadDirOverride, target: expectedCrossSeedKey.target)
+      }
+      startPaused = true
     }
 
     let explicitInputDir = explicitInputDownloadDir(override: downloadDirOverride)
@@ -2362,9 +2608,6 @@ struct AddTorrentSheet: View {
     } else {
       validatedExplicitDir = nil
     }
-    let controls = categoryControls(for: basePlan)
-    let targetSessionDir =
-      basePlan.routesAwayFromFallbackServer ? nil : appState.sessionConfig?.downloadDir
     let submission = AddTorrentSheetPolicy.makeSubmission(
       basePlan: basePlan,
       validatedExplicitDir: validatedExplicitDir,
