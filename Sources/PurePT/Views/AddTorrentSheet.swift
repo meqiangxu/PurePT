@@ -43,7 +43,7 @@ enum AddTorrentPTSafePolicy: Sendable {
 }
 
 enum AddTorrentSheetPolicy {
-  struct DirectoryTarget: Equatable {
+  struct DirectoryTarget: Equatable, Sendable {
     private let profileID: UUID
     private let engine: EngineKind
     private let endpoint: String
@@ -53,6 +53,152 @@ enum AddTorrentSheetPolicy {
       engine = profile.engine
       endpoint = profile.normalizedEndpointKey
     }
+  }
+
+  enum DownloadDirOrigin: Equatable, Sendable {
+    case automatic
+    case explicit(target: DirectoryTarget?, isPrefill: Bool = false)
+  }
+
+  struct DownloadDirState: Equatable, Sendable {
+    var text: String = ""
+    var lastAutoFilled: String = ""
+    var origin: DownloadDirOrigin = .automatic
+
+    var explicitInput: String? {
+      let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return nil }
+      switch origin {
+      case .explicit:
+        return trimmed
+      case .automatic:
+        return trimmed != lastAutoFilled ? trimmed : nil
+      }
+    }
+
+    mutating func setAutoFilled(_ value: String) {
+      text = value
+      lastAutoFilled = value
+      origin = .automatic
+    }
+
+    mutating func setExplicit(
+      _ value: String,
+      target: DirectoryTarget?,
+      isPrefill: Bool = false
+    ) {
+      text = value
+      lastAutoFilled = ""
+      origin = .explicit(target: target, isPrefill: isPrefill)
+    }
+
+    mutating func setUserText(_ value: String, target: DirectoryTarget?) {
+      text = value
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        origin = .automatic
+      } else if case .explicit(let boundTarget, _) = origin,
+        target == nil || boundTarget == target
+      {
+        origin = .explicit(target: boundTarget, isPrefill: false)
+      } else if trimmed != lastAutoFilled {
+        origin = .explicit(target: target, isPrefill: false)
+      } else {
+        origin = .automatic
+      }
+    }
+
+    mutating func setUserSelection(_ value: String, target: DirectoryTarget?) {
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        text = value
+        origin = .automatic
+      } else {
+        setExplicit(value, target: target, isPrefill: false)
+      }
+    }
+
+    mutating func clearPrefillIfNeeded(fallbackAutoFillDir: String) {
+      if case .explicit(_, isPrefill: true) = origin {
+        setAutoFilled(fallbackAutoFillDir)
+      }
+    }
+
+    mutating func syncAutoFill(nextDir: String) {
+      guard case .automatic = origin,
+        AddTorrentSheetPolicy.shouldAutoUpdateDownloadDir(
+          currentText: text,
+          lastAutoFilledDir: lastAutoFilled
+        )
+      else { return }
+      if text != nextDir {
+        text = nextDir
+      }
+      if lastAutoFilled != nextDir {
+        lastAutoFilled = nextDir
+      }
+    }
+
+    mutating func applyTargetChange(to newTarget: DirectoryTarget, fallbackAutoFillDir: String) {
+      if case .explicit(let boundTarget, let isPrefill) = origin {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, boundTarget == nil || boundTarget == newTarget {
+          origin = .explicit(target: newTarget, isPrefill: isPrefill)
+          return
+        }
+      }
+      setAutoFilled(fallbackAutoFillDir)
+    }
+  }
+
+  /// Applies an incoming browser handoff download directory to `state`.
+  ///
+  /// Non-empty paths (even if unsafe) are recorded as explicit prefill values bound to
+  /// `targetPlan`'s server so subsequent target updates preserve them.
+  static func applyPrefillDownloadDir(
+    _ rawDownloadDir: String?,
+    targetPlan: ImportRoutingPlan?,
+    availableCategories: [TorrentCategory],
+    sessionDownloadDir: String?,
+    to state: inout DownloadDirState
+  ) {
+    let trimmedPrefillDir = rawDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let dir = trimmedPrefillDir, !dir.isEmpty {
+      let prefillTarget = targetPlan.map { DirectoryTarget($0.targetServer) }
+      state.setExplicit(dir, target: prefillTarget, isPrefill: true)
+    } else {
+      let defaultDir =
+        targetPlan.map {
+          autoFillDownloadDir(
+            plan: $0,
+            availableCategories: availableCategories,
+            sessionDownloadDir: sessionDownloadDir
+          )
+        } ?? (sessionDownloadDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+      state.setAutoFilled(defaultDir)
+    }
+  }
+
+  /// Updates download-directory state when the resolved routing target changes.
+  ///
+  /// Returns the new target when `targetPlan` is ready, or `nil` when the route is held
+  /// so a fallback to the selected server is never mistaken for a real server switch.
+  @discardableResult
+  static func applyRoutingTargetChange(
+    targetPlan: ImportRoutingPlan?,
+    availableCategories: [TorrentCategory],
+    sessionDownloadDir: String?,
+    to state: inout DownloadDirState
+  ) -> DirectoryTarget? {
+    guard let targetPlan else { return nil }
+    let newTarget = DirectoryTarget(targetPlan.targetServer)
+    let fallbackDir = autoFillDownloadDir(
+      plan: targetPlan,
+      availableCategories: availableCategories,
+      sessionDownloadDir: sessionDownloadDir
+    )
+    state.applyTargetChange(to: newTarget, fallbackAutoFillDir: fallbackDir)
+    return newTarget
   }
 
   struct ResolvedDestination: Equatable, Sendable {
@@ -320,9 +466,8 @@ struct AddTorrentSheet: View {
   @State private var cachedSelectedTotalSize: Int64 = 0
   @State private var sourceCameFromWatchFolder: Bool = false
   @State private var magnetInput: String = ""
-  @State private var downloadDir: String = ""
+  @State private var downloadDirState = AddTorrentSheetPolicy.DownloadDirState()
   @State private var directoryTarget: AddTorrentSheetPolicy.DirectoryTarget?
-  @State private var lastAutoFilledDownloadDir: String = ""
   @State private var labelsInput: String = ""
   @State private var selectedCategory: String = ""
   @State private var autoManagedSelection: Int = 0  // 0: Preserve default, 1: On, 2: Off
@@ -357,11 +502,7 @@ struct AddTorrentSheet: View {
     if let trimmedOverrideDir, !trimmedOverrideDir.isEmpty {
       return trimmedOverrideDir
     }
-    let trimmedInputDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmedInputDir.isEmpty && trimmedInputDir != lastAutoFilledDownloadDir {
-      return trimmedInputDir
-    }
-    return nil
+    return downloadDirState.explicitInput
   }
 
   private func routingDecision(
@@ -440,18 +581,15 @@ struct AddTorrentSheet: View {
 
   private func syncAutoFilledDownloadDir() {
     guard let nextDir = resolvedAutoFillTarget else { return }
-    guard
-      AddTorrentSheetPolicy.shouldAutoUpdateDownloadDir(
-        currentText: downloadDir,
-        lastAutoFilledDir: lastAutoFilledDownloadDir
-      )
-    else { return }
-    if downloadDir != nextDir {
-      downloadDir = nextDir
-    }
-    if lastAutoFilledDownloadDir != nextDir {
-      lastAutoFilledDownloadDir = nextDir
-    }
+    downloadDirState.syncAutoFill(nextDir: nextDir)
+  }
+
+  private var routingTargetPlan: ImportRoutingPlan? {
+    routingDecision(explicitDownloadDir: nil).plan
+  }
+
+  private var observedRoutingTarget: AddTorrentSheetPolicy.DirectoryTarget? {
+    routingTargetPlan.map { AddTorrentSheetPolicy.DirectoryTarget($0.targetServer) }
   }
 
   private var effectiveTargetServer: ServerProfile {
@@ -466,6 +604,7 @@ struct AddTorrentSheet: View {
     explicitServerOverride = nil
     explicitCategoryOverride = nil
     explicitPausedOverride = nil
+    downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: initialAutoFillDownloadDir())
   }
 
   private var startPausedBinding: Binding<Bool> {
@@ -677,17 +816,20 @@ struct AddTorrentSheet: View {
     .onChange(of: selectedFileIndices) { _, _ in
       rebuildSelectionSummaryCache()
     }
-    .onChange(of: activeDirectoryTarget) { _, newTarget in
+    .onChange(of: observedRoutingTarget) { _, _ in
+      guard
+        let newTarget = AddTorrentSheetPolicy.applyRoutingTargetChange(
+          targetPlan: routingTargetPlan,
+          availableCategories: appState.serverCategories,
+          sessionDownloadDir: appState.sessionConfig?.downloadDir,
+          to: &downloadDirState
+        )
+      else {
+        return
+      }
       directoryTarget = newTarget
       selectedCategory = ""
       autoManagedSelection = 0
-      let nextDir = AddTorrentSheetPolicy.autoFillDownloadDir(
-        plan: routingDecision(explicitDownloadDir: nil).plan,
-        availableCategories: appState.serverCategories,
-        sessionDownloadDir: appState.sessionConfig?.downloadDir
-      )
-      downloadDir = nextDir
-      lastAutoFilledDownloadDir = nextDir
       selectedCrossSeedCandidateID = nil
       freeSpaceState = .idle
       hasCompletedInitialSpaceProbe = false
@@ -959,27 +1101,43 @@ struct AddTorrentSheet: View {
         savedPresets: targetProfile.downloadDirPresets,
         discovered: []
       )
-    let normalizedInput = DownloadDirectoryCatalog.normalizePath(downloadDir)
+    let currentDownloadDir = downloadDirState.text
+    let normalizedInput = DownloadDirectoryCatalog.normalizePath(currentDownloadDir)
     let isExistingPreset =
       isSelectedTarget
-      ? appState.isSavedDownloadDirPreset(downloadDir)
+      ? appState.isSavedDownloadDirPreset(currentDownloadDir)
       : targetProfile.downloadDirPresets
         .compactMap(DownloadDirectoryCatalog.normalizePath)
         .contains(normalizedInput ?? "")
     let canSavePreset = isSelectedTarget && normalizedInput != nil && !isExistingPreset
+    let downloadDirBinding = Binding<String>(
+      get: { downloadDirState.text },
+      set: { newValue in
+        downloadDirState.setUserText(
+          newValue,
+          target: observedRoutingTarget
+        )
+      }
+    )
     return DownloadDirectoryPickerSection(
       titleKey: "Download Directory",
       placeholderKey: "Daemon default directory",
-      path: $downloadDir,
+      path: downloadDirBinding,
       suggestions: targetSuggestions,
       canSavePreset: canSavePreset,
       onSavePreset: {
         guard isSelectedTarget, directoryTarget == activeDirectoryTarget else { return }
-        appState.addDownloadDirPreset(downloadDir)
+        appState.addDownloadDirPreset(downloadDirState.text)
       },
       isLocalServer: targetProfile.isLocal,
       onBrowse: {
         chooseDownloadDirectory()
+      },
+      onSelectPath: { selected in
+        downloadDirState.setUserSelection(
+          selected,
+          target: observedRoutingTarget
+        )
       },
       trailingBadge: {
         freeSpaceBadge
@@ -1583,7 +1741,10 @@ struct AddTorrentSheet: View {
         HStack(spacing: 8) {
           Spacer()
           Button("Use Folder") {
-            downloadDir = candidate.downloadDir
+            downloadDirState.setUserSelection(
+              candidate.downloadDir,
+              target: observedRoutingTarget
+            )
             startPaused = true
             errorMessage = nil
           }
@@ -1592,7 +1753,10 @@ struct AddTorrentSheet: View {
 
           Button("Use Existing Folder & Add Paused") {
             let chosenDir = candidate.downloadDir
-            downloadDir = chosenDir
+            downloadDirState.setUserSelection(
+              chosenDir,
+              target: observedRoutingTarget
+            )
             startPaused = true
             Task {
               await submit(
@@ -1674,10 +1838,9 @@ struct AddTorrentSheet: View {
       magnetInput = clipboard
     }
 
-    if downloadDir.isEmpty {
+    if downloadDirState.text.isEmpty {
       let defaultDir = initialAutoFillDownloadDir()
-      downloadDir = defaultDir
-      lastAutoFilledDownloadDir = defaultDir
+      downloadDirState.setAutoFilled(defaultDir)
     }
   }
 
@@ -1696,21 +1859,22 @@ struct AddTorrentSheet: View {
     explicitServerOverride = prefill.server
     explicitCategoryOverride = prefill.category
     explicitPausedOverride = prefill.startPaused
-    if let dir = prefill.downloadDir, !dir.isEmpty {
-      downloadDir = dir
-      lastAutoFilledDownloadDir = ""
-    } else {
-      let defaultDir = initialAutoFillDownloadDir(
-        entryPoint: .browserHandoff,
-        explicitServerQuery: prefill.server,
-        explicitCategory: prefill.category,
-        explicitLabels: nextLabels,
-        explicitPaused: prefill.startPaused,
-        defaultPaused: nextPaused
-      )
-      downloadDir = defaultDir
-      lastAutoFilledDownloadDir = defaultDir
-    }
+    let prefillTargetPlan = routingDecision(
+      entryPoint: .browserHandoff,
+      explicitDownloadDir: nil,
+      explicitServerQuery: prefill.server,
+      explicitCategory: prefill.category,
+      explicitLabels: nextLabels,
+      explicitPaused: prefill.startPaused,
+      defaultPaused: nextPaused
+    ).plan
+    AddTorrentSheetPolicy.applyPrefillDownloadDir(
+      prefill.downloadDir,
+      targetPlan: prefillTargetPlan,
+      availableCategories: appState.serverCategories,
+      sessionDownloadDir: appState.sessionConfig?.downloadDir,
+      to: &downloadDirState
+    )
     errorMessage = nil
     rebuildCrossSeedCandidatesCache()
   }
@@ -1738,12 +1902,12 @@ struct AddTorrentSheet: View {
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = true
     panel.prompt = L10n.string("Choose Folder")
-    if let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(downloadDir) {
+    if let directoryURL = LocalFilePathResolver.expandedLocalDirectoryURL(downloadDirState.text) {
       panel.directoryURL = directoryURL
     }
 
     if panel.runModal() == .OK, let url = panel.url {
-      downloadDir = url.path
+      downloadDirState.setUserSelection(url.path, target: observedRoutingTarget)
     }
   }
 
