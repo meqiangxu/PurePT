@@ -228,18 +228,18 @@ extension AppState {
   }
 
   func startPolling(initialManualRefresh: Bool = false) {
+    isPollingDesired = true
+    reconcileFleetMonitor()
     if restoreSafetyHold.isProfileHeld(selectedProfileID) {
-      isPollingDesired = false
+      profileSwitchTask?.cancel()
+      profileSwitchTask = nil
       pollingTask?.cancel()
       pollingTask = nil
       connectionState = .disconnected(
         L10n.string("Paused after restore. Review connection settings before reconnecting.")
       )
-      reconcileFleetMonitor()
       return
     }
-    isPollingDesired = true
-    reconcileFleetMonitor()
     profileSwitchTask?.cancel()
     profileSwitchTask = nil
     pollingTask?.cancel()
@@ -294,6 +294,14 @@ extension AppState {
     pollingBackoff.reset()
     if currentBackoffDelay != nil {
       currentBackoffDelay = nil
+    }
+    if restoreSafetyHold.isProfileHeld(selectedProfileID) {
+      pollingTask?.cancel()
+      pollingTask = nil
+      connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+      return
     }
     if !connectionState.isConnected {
       connectionState = .connecting

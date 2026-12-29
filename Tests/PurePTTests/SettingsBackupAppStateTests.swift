@@ -1,8 +1,323 @@
 import Foundation
-import PurePTCore
 import Testing
 
 @testable import PurePT
+@testable import PurePTCore
+
+private struct WaitTimeoutError: Error, CustomStringConvertible {
+  let description: String
+}
+
+private actor HostRoutingRPCTransport: RPCTransport {
+  private struct Waiter {
+    let host: String
+    let minCount: Int
+    let continuation: CheckedContinuation<Void, Never>
+  }
+
+  private var requestCounts: [String: Int] = [:]
+  private var torrentGetCounts: [String: Int] = [:]
+  private var waiters: [UUID: Waiter] = [:]
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let url = request.url ?? URL(fileURLWithPath: "/")
+    let host = url.host ?? "unknown"
+    requestCounts[host, default: 0] += 1
+
+    var method = ""
+    if let body = request.httpBody,
+      let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+      let rawMethod = json["method"] as? String
+    {
+      method = rawMethod
+    }
+    if method == "torrent-get" {
+      torrentGetCounts[host, default: 0] += 1
+      notifyWaiters(for: host)
+    }
+
+    let payload: [String: Any]
+    switch method {
+    case "session-get":
+      payload = [
+        "result": "success",
+        "arguments": [
+          "version": "4.0.5",
+          "rpc-version": 17,
+          "download-dir": "/downloads",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+        ],
+      ]
+    case "session-stats":
+      payload = [
+        "result": "success",
+        "arguments": [
+          "activeTorrentCount": 1,
+          "pausedTorrentCount": 0,
+          "torrentCount": 1,
+          "downloadSpeed": 1024,
+          "uploadSpeed": 2048,
+          "cumulative-stats": [
+            "uploadedBytes": 100,
+            "downloadedBytes": 200,
+            "filesAdded": 1,
+            "sessionCount": 1,
+            "secondsActive": 10,
+          ],
+          "current-stats": [
+            "uploadedBytes": 50,
+            "downloadedBytes": 100,
+            "filesAdded": 1,
+            "sessionCount": 1,
+            "secondsActive": 5,
+          ],
+        ],
+      ]
+    default:
+      payload = [
+        "result": "success",
+        "arguments": ["torrents": [], "removed": []],
+      ]
+    }
+    let data = try JSONSerialization.data(withJSONObject: payload)
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: nil,
+        headerFields: ["Content-Type": "application/json"]
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (data, response)
+  }
+
+  func resetCounts() {
+    requestCounts.removeAll()
+    torrentGetCounts.removeAll()
+  }
+
+  func totalRequests(for host: String) -> Int {
+    requestCounts[host] ?? 0
+  }
+
+  func torrentGetCount(for host: String) -> Int {
+    torrentGetCounts[host] ?? 0
+  }
+
+  func waitForTorrentGets(host: String, atLeast target: Int, timeout: Duration = .seconds(10))
+    async throws
+  {
+    if torrentGetCounts[host, default: 0] >= target {
+      return
+    }
+    let waiterID = UUID()
+    let reached = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        await self.awaitTorrentGetCount(id: waiterID, host: host, minCount: target)
+        return true
+      }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return false
+      }
+      let first = await group.next() ?? false
+      group.cancelAll()
+      self.cancelWaiter(id: waiterID)
+      return first
+    }
+    if !reached {
+      throw WaitTimeoutError(
+        description:
+          "Timed out waiting for \(host) torrent-get >= \(target); "
+          + "requests=\(requestCounts), torrentGets=\(torrentGetCounts)"
+      )
+    }
+  }
+
+  private func awaitTorrentGetCount(id: UUID, host: String, minCount: Int) async {
+    await withCheckedContinuation { continuation in
+      if Task.isCancelled || torrentGetCounts[host, default: 0] >= minCount {
+        continuation.resume()
+        return
+      }
+      waiters[id] = Waiter(host: host, minCount: minCount, continuation: continuation)
+    }
+  }
+
+  private func notifyWaiters(for host: String) {
+    let count = torrentGetCounts[host, default: 0]
+    let readyIDs = waiters.compactMap { id, waiter in
+      (waiter.host == host && count >= waiter.minCount) ? id : nil
+    }
+    for id in readyIDs {
+      if let waiter = waiters.removeValue(forKey: id) {
+        waiter.continuation.resume()
+      }
+    }
+  }
+
+  private func cancelWaiter(id: UUID) {
+    if let waiter = waiters.removeValue(forKey: id) {
+      waiter.continuation.resume()
+    }
+  }
+}
+
+private actor FleetSleepGate {
+  private struct ThresholdWaiter {
+    let target: Int
+    let continuation: CheckedContinuation<Void, Never>
+  }
+
+  private var sleepCount = 0
+  private var sleepWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+  private var countWaiters: [UUID: ThresholdWaiter] = [:]
+  private var activeWaiters: [UUID: ThresholdWaiter] = [:]
+
+  func sleep(_ duration: TimeInterval) async throws {
+    sleepCount += 1
+    notifyThresholdWaiters(&countWaiters, value: sleepCount)
+
+    let sleeperID = UUID()
+    try Task.checkCancellation()
+    await withTaskCancellationHandler {
+      await self.parkSleeper(id: sleeperID)
+    } onCancel: {
+      Task { await self.cancelSleeper(id: sleeperID) }
+    }
+    try Task.checkCancellation()
+  }
+
+  func waitForSleepCount(atLeast target: Int, timeout: Duration = .seconds(5)) async throws {
+    if sleepCount >= target {
+      return
+    }
+    let waiterID = UUID()
+    let reached = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        await self.awaitSleepCount(id: waiterID, target: target)
+        return true
+      }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return false
+      }
+      let first = await group.next() ?? false
+      group.cancelAll()
+      self.cancelCountWaiter(id: waiterID)
+      return first
+    }
+    if !reached {
+      throw WaitTimeoutError(
+        description: "Timed out waiting for FleetSleepGate count >= \(target); actual=\(sleepCount)"
+      )
+    }
+  }
+
+  func waitForActiveSleepers(atLeast target: Int, timeout: Duration = .seconds(5)) async throws {
+    if sleepWaiters.count >= target {
+      return
+    }
+    let waiterID = UUID()
+    let reached = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        await self.awaitActiveSleepers(id: waiterID, target: target)
+        return true
+      }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return false
+      }
+      let first = await group.next() ?? false
+      group.cancelAll()
+      self.cancelActiveWaiter(id: waiterID)
+      return first
+    }
+    if !reached {
+      throw WaitTimeoutError(
+        description:
+          "Timed out waiting for FleetSleepGate active sleepers >= \(target); "
+          + "actual=\(sleepWaiters.count)"
+      )
+    }
+  }
+
+  func currentSleepCount() -> Int {
+    sleepCount
+  }
+
+  func releaseAll() {
+    let waiters = Array(sleepWaiters.values)
+    sleepWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
+  }
+
+  private func parkSleeper(id: UUID) async {
+    await withCheckedContinuation { continuation in
+      if Task.isCancelled {
+        continuation.resume()
+        return
+      }
+      sleepWaiters[id] = continuation
+      notifyThresholdWaiters(&activeWaiters, value: sleepWaiters.count)
+    }
+  }
+
+  private func cancelSleeper(id: UUID) {
+    if let waiter = sleepWaiters.removeValue(forKey: id) {
+      waiter.resume()
+    }
+  }
+
+  private func awaitSleepCount(id: UUID, target: Int) async {
+    await withCheckedContinuation { continuation in
+      if Task.isCancelled || sleepCount >= target {
+        continuation.resume()
+        return
+      }
+      countWaiters[id] = ThresholdWaiter(target: target, continuation: continuation)
+    }
+  }
+
+  private func awaitActiveSleepers(id: UUID, target: Int) async {
+    await withCheckedContinuation { continuation in
+      if Task.isCancelled || sleepWaiters.count >= target {
+        continuation.resume()
+        return
+      }
+      activeWaiters[id] = ThresholdWaiter(target: target, continuation: continuation)
+    }
+  }
+
+  private func cancelCountWaiter(id: UUID) {
+    if let waiter = countWaiters.removeValue(forKey: id) {
+      waiter.continuation.resume()
+    }
+  }
+
+  private func cancelActiveWaiter(id: UUID) {
+    if let waiter = activeWaiters.removeValue(forKey: id) {
+      waiter.continuation.resume()
+    }
+  }
+
+  private func notifyThresholdWaiters(_ waiters: inout [UUID: ThresholdWaiter], value: Int) {
+    let readyIDs = waiters.compactMap { id, waiter in
+      value >= waiter.target ? id : nil
+    }
+    for id in readyIDs {
+      if let waiter = waiters.removeValue(forKey: id) {
+        waiter.continuation.resume()
+      }
+    }
+  }
+}
 
 private actor CountingRPCTransport: RPCTransport {
   private(set) var callCount = 0
@@ -361,5 +676,706 @@ struct SettingsBackupAppStateTests {
         }
       }
     }
+  }
+
+  private func makeAutomatedAppState(
+    transport: any RPCTransport,
+    defaults: UserDefaults,
+    credentialStore: InMemoryCredentialStore,
+    tempDir: URL,
+    backupStorage: SettingsBackupStorage,
+    fleetMonitor: FleetMonitor
+  ) -> AppState {
+    AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: credentialStore,
+      rssFileURL: tempDir.appendingPathComponent("rss-feeds-v1.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: BackupTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget-snapshot.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader(),
+      backupStorage: backupStorage,
+      fleetMonitor: fleetMonitor
+    )
+  }
+
+  private func seedMixedDefaults(
+    defaults: UserDefaults,
+    credentialStore: InMemoryCredentialStore,
+    profileA: ServerProfile,
+    profileB: ServerProfile
+  ) throws {
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentialStore)
+    try store.upsertProfile(profileA, credentialUpdate: .set)
+    try store.upsertProfile(profileB, credentialUpdate: .set)
+    store.setSelectedProfileID(profileA.id)
+    defaults.set(true, forKey: AppState.Keys.hasCompletedOnboarding)
+    defaults.set(false, forKey: AppState.Keys.autoCheckForUpdates)
+    defaults.set(PollingBackoffPolicy.minPollingInterval, forKey: AppState.Keys.pollingInterval)
+    defaults.set(
+      FleetMonitor.minPollingInterval,
+      forKey: AppState.Keys.fleetPollingInterval
+    )
+  }
+
+  @Test("Mixed restore keeps polling unchanged server B in Fleet and after selection")
+  func mixedRestoreKeepsPollingUnaffectedServer() async throws {
+    let tempDir = try makeTempDir("mixed-restore")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "mixed-restore-425")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "Remote A",
+      host: "a.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userA",
+      password: "secretA",
+      fleetMonitoringEnabled: true
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "Local B",
+      host: "b.local",
+      port: 9092,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userB",
+      password: "secretB",
+      fleetMonitoringEnabled: true
+    )
+    try seedMixedDefaults(
+      defaults: defaults,
+      credentialStore: creds,
+      profileA: profileA,
+      profileB: profileB
+    )
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups")
+    )
+    let restoredA = BackupServerProfile(
+      id: profileA.id,
+      name: "Remote A (Restored)",
+      host: "a.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userA",
+      downloadDirPresets: [],
+      remotePathMappings: [],
+      fleetMonitoringEnabled: true,
+      engine: .transmission,
+      hadStoredCredential: true
+    )
+    let unchangedB = BackupServerProfile(
+      id: profileB.id,
+      name: "Local B",
+      host: "b.local",
+      port: 9092,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userB",
+      downloadDirPresets: [],
+      remotePathMappings: [],
+      fleetMonitoringEnabled: true,
+      engine: .transmission,
+      hadStoredCredential: true
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [restoredA, unchangedB],
+      selectedProfileID: profileA.id,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(
+        pollingInterval: PollingBackoffPolicy.minPollingInterval,
+        fleetPollingInterval: FleetMonitor.minPollingInterval,
+        autoCheckForUpdates: false
+      ),
+      credentialsRequiringReentry: []
+    )
+    _ = try backupStorage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "AppPassword#425",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(backupStorage.activeArchiveURL())
+
+    let rpc = HostRoutingRPCTransport()
+    let sleepGate = FleetSleepGate()
+    let fleetMonitor = FleetMonitor(
+      transport: rpc,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepGate.sleep($0) }
+    )
+    let appState = makeAutomatedAppState(
+      transport: rpc,
+      defaults: defaults,
+      credentialStore: creds,
+      tempDir: tempDir,
+      backupStorage: backupStorage,
+      fleetMonitor: fleetMonitor
+    )
+    defer { appState.stopPolling() }
+
+    try await rpc.waitForTorrentGets(host: "a.local", atLeast: 1)
+    try await rpc.waitForTorrentGets(host: "b.local", atLeast: 1)
+    try await sleepGate.waitForSleepCount(atLeast: 1)
+    #expect(appState.isPollingDesired)
+
+    let preview = try await appState.previewSettingsRestore(
+      at: archiveURL,
+      password: "AppPassword#425"
+    ).get()
+    var choices: [String: RestoreConflictChoice] = [:]
+    for item in preview.diffItems where item.status == .conflicting {
+      if item.availableChoices.contains(.useBackup) {
+        choices[item.id] = .useBackup
+      }
+    }
+    _ = try await appState.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: choices,
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    await rpc.resetCounts()
+    #expect(appState.restoreSafetyHold.isProfileHeld(profileA.id))
+    #expect(!appState.restoreSafetyHold.isProfileHeld(profileB.id))
+    #expect(appState.isPollingDesired)
+
+    // B must keep receiving periodic Fleet updates while A is selected and held.
+    let sleepBeforeFirst = await sleepGate.currentSleepCount()
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "b.local", atLeast: 1)
+    try await sleepGate.waitForSleepCount(atLeast: sleepBeforeFirst + 1)
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "b.local", atLeast: 2)
+    try await sleepGate.waitForSleepCount(atLeast: sleepBeforeFirst + 2)
+    #expect(await rpc.totalRequests(for: "a.local") == 0)
+
+    // refreshNow() on held A must not issue requests or clear polling intent.
+    appState.refreshNow()
+    #expect(appState.isPollingDesired)
+    #expect(!appState.connectionState.isConnected)
+    #expect(await rpc.totalRequests(for: "a.local") == 0)
+
+    // Selecting B must start periodic active-profile polling, not just a one-off refresh.
+    await rpc.resetCounts()
+    appState.selectProfile(profileB.id)
+    try await rpc.waitForTorrentGets(host: "b.local", atLeast: 2)
+    #expect(appState.connectionState.isConnected)
+    #expect(await rpc.totalRequests(for: "a.local") == 0)
+
+    // Switching back to held A keeps A disconnected with zero requests while B resumes Fleet.
+    await rpc.resetCounts()
+    let fleetSleepBeforeReturn = await sleepGate.currentSleepCount()
+    appState.selectProfile(profileA.id)
+    #expect(!appState.connectionState.isConnected)
+    try await rpc.waitForTorrentGets(host: "b.local", atLeast: 1)
+    try await sleepGate.waitForSleepCount(atLeast: fleetSleepBeforeReturn + 1)
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "b.local", atLeast: 2)
+    #expect(await rpc.totalRequests(for: "a.local") == 0)
+  }
+
+  @Test("Relaunch with held A still polls unchanged server B in Fleet and after selection")
+  func relaunchWithHeldAKeepsPollingB() async throws {
+    let tempDir = try makeTempDir("relaunch-held")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "relaunch-held-425")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "Remote A",
+      host: "a-held.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userA",
+      password: "secretA",
+      fleetMonitoringEnabled: true
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "Local B",
+      host: "b-live.local",
+      port: 9092,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userB",
+      password: "secretB",
+      fleetMonitoringEnabled: true
+    )
+    try seedMixedDefaults(
+      defaults: defaults,
+      credentialStore: creds,
+      profileA: profileA,
+      profileB: profileB
+    )
+    RestoreSafetyHoldState(heldProfileIDs: [profileA.id]).save(to: defaults)
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups")
+    )
+    let rpc = HostRoutingRPCTransport()
+    let sleepGate = FleetSleepGate()
+    let fleetMonitor = FleetMonitor(
+      transport: rpc,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepGate.sleep($0) }
+    )
+    let relaunched = makeAutomatedAppState(
+      transport: rpc,
+      defaults: defaults,
+      credentialStore: creds,
+      tempDir: tempDir,
+      backupStorage: backupStorage,
+      fleetMonitor: fleetMonitor
+    )
+    defer { relaunched.stopPolling() }
+
+    // Fleet must periodically poll B while A stays held with zero requests.
+    try await rpc.waitForTorrentGets(host: "b-live.local", atLeast: 1)
+    try await sleepGate.waitForSleepCount(atLeast: 1)
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "b-live.local", atLeast: 2)
+    #expect(relaunched.isPollingDesired)
+    #expect(!relaunched.connectionState.isConnected)
+    #expect(await rpc.totalRequests(for: "a-held.local") == 0)
+
+    // Selecting B must promote to periodic active-profile polling.
+    await rpc.resetCounts()
+    relaunched.selectProfile(profileB.id)
+    try await rpc.waitForTorrentGets(host: "b-live.local", atLeast: 2)
+    #expect(relaunched.connectionState.isConnected)
+    #expect(await rpc.totalRequests(for: "a-held.local") == 0)
+  }
+
+  @Test("Mixed restore remapping selected A to held copy keeps polling unchanged B")
+  func mixedRestoreKeepBothRemappedKeepsPollingB() async throws {
+    let tempDir = try makeTempDir("restore-remap-a")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "restore-remap-a-425")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "Remote A",
+      host: "a-orig.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userA",
+      password: "secretA",
+      fleetMonitoringEnabled: true
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "Local B",
+      host: "b-target.local",
+      port: 9092,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userB",
+      password: "secretB",
+      fleetMonitoringEnabled: true
+    )
+    try seedMixedDefaults(
+      defaults: defaults,
+      credentialStore: creds,
+      profileA: profileA,
+      profileB: profileB
+    )
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups")
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [
+        BackupServerProfile(
+          id: profileA.id,
+          name: "Remote A (Collision)",
+          host: "a-collision.local",
+          port: 9091,
+          rpcPath: "/transmission/rpc",
+          useHTTPS: false,
+          username: "userA",
+          downloadDirPresets: [],
+          remotePathMappings: [],
+          fleetMonitoringEnabled: true,
+          engine: .transmission,
+          hadStoredCredential: true
+        ),
+        BackupServerProfile(
+          id: profileB.id,
+          name: "Local B",
+          host: "b-target.local",
+          port: 9092,
+          rpcPath: "/transmission/rpc",
+          useHTTPS: false,
+          username: "userB",
+          downloadDirPresets: [],
+          remotePathMappings: [],
+          fleetMonitoringEnabled: true,
+          engine: .transmission,
+          hadStoredCredential: true
+        ),
+      ],
+      selectedProfileID: profileA.id,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(
+        pollingInterval: PollingBackoffPolicy.minPollingInterval,
+        fleetPollingInterval: FleetMonitor.minPollingInterval,
+        autoCheckForUpdates: false
+      ),
+      credentialsRequiringReentry: []
+    )
+    _ = try backupStorage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "AppPassword#425b",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(backupStorage.activeArchiveURL())
+
+    let rpc = HostRoutingRPCTransport()
+    let sleepGate = FleetSleepGate()
+    let fleetMonitor = FleetMonitor(
+      transport: rpc,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepGate.sleep($0) }
+    )
+    let appState = makeAutomatedAppState(
+      transport: rpc,
+      defaults: defaults,
+      credentialStore: creds,
+      tempDir: tempDir,
+      backupStorage: backupStorage,
+      fleetMonitor: fleetMonitor
+    )
+    defer { appState.stopPolling() }
+
+    try await rpc.waitForTorrentGets(host: "a-orig.local", atLeast: 1)
+    try await rpc.waitForTorrentGets(host: "b-target.local", atLeast: 1)
+    try await sleepGate.waitForSleepCount(atLeast: 1)
+
+    let preview = try await appState.previewSettingsRestore(
+      at: archiveURL,
+      password: "AppPassword#425b"
+    ).get()
+    var choices: [String: RestoreConflictChoice] = [:]
+    for item in preview.diffItems where item.status == .conflicting {
+      if item.availableChoices.contains(.keepBothRemapped) {
+        choices[item.id] = .keepBothRemapped
+      }
+    }
+    _ = try await appState.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: choices,
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    await rpc.resetCounts()
+    let remappedID = appState.selectedProfileID
+    #expect(remappedID != profileA.id)
+    #expect(appState.restoreSafetyHold.isProfileHeld(remappedID))
+    #expect(!appState.restoreSafetyHold.isProfileHeld(profileB.id))
+    #expect(appState.isPollingDesired)
+    #expect(!appState.connectionState.isConnected)
+
+    try await sleepGate.waitForActiveSleepers(atLeast: 2)
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "a-orig.local", atLeast: 1)
+    try await rpc.waitForTorrentGets(host: "b-target.local", atLeast: 1)
+    try await sleepGate.waitForActiveSleepers(atLeast: 2)
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "a-orig.local", atLeast: 2)
+    try await rpc.waitForTorrentGets(host: "b-target.local", atLeast: 2)
+    #expect(await rpc.totalRequests(for: "a-collision.local") == 0)
+
+    await rpc.resetCounts()
+    appState.selectProfile(profileB.id)
+    try await rpc.waitForTorrentGets(host: "b-target.local", atLeast: 2)
+    #expect(appState.connectionState.isConnected)
+    #expect(await rpc.totalRequests(for: "a-collision.local") == 0)
+  }
+
+  @Test("Deferred launch promotion onto held A still polls unchanged B in Fleet")
+  func deferredPromotionOntoHeldAKeepsPollingB() async throws {
+    let tempDir = try makeTempDir("deferred-held")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "deferred-held-425")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "Remote A",
+      host: "a-deferred.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userA",
+      password: "secretA",
+      fleetMonitoringEnabled: true
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "Local B",
+      host: "b-deferred.local",
+      port: 9092,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userB",
+      password: "secretB",
+      fleetMonitoringEnabled: true
+    )
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.upsertProfile(profileB, credentialUpdate: .set)
+    try store.upsertProfile(profileA, credentialUpdate: .set)
+    // Start deferred AppState with B in memory while persisted selection points to held A.
+    store.setSelectedProfileID(profileA.id)
+    defaults.set(true, forKey: AppState.Keys.hasCompletedOnboarding)
+    defaults.set(false, forKey: AppState.Keys.autoCheckForUpdates)
+    defaults.set(PollingBackoffPolicy.minPollingInterval, forKey: AppState.Keys.pollingInterval)
+    defaults.set(FleetMonitor.minPollingInterval, forKey: AppState.Keys.fleetPollingInterval)
+    RestoreSafetyHoldState(heldProfileIDs: [profileA.id]).save(to: defaults)
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups")
+    )
+    let rpc = HostRoutingRPCTransport()
+    let sleepGate = FleetSleepGate()
+    let fleetMonitor = FleetMonitor(
+      transport: rpc,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepGate.sleep($0) }
+    )
+    let appState = AppState(
+      profiles: [profileB, profileA],
+      selectedProfileID: profileB.id,
+      transport: rpc,
+      userDefaults: defaults,
+      autoStartPolling: true,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss-feeds-v1.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: BackupTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget-snapshot.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader(),
+      backupStorage: backupStorage,
+      fleetMonitor: fleetMonitor
+    )
+    defer { appState.stopPolling() }
+
+    appState.activateInteractiveSessionIfNeeded()
+    #expect(appState.selectedProfileID == profileA.id)
+    #expect(appState.isPollingDesired)
+    #expect(!appState.connectionState.isConnected)
+
+    try await rpc.waitForTorrentGets(host: "b-deferred.local", atLeast: 1)
+    try await sleepGate.waitForActiveSleepers(atLeast: 1)
+    await sleepGate.releaseAll()
+    try await rpc.waitForTorrentGets(host: "b-deferred.local", atLeast: 2)
+    #expect(await rpc.totalRequests(for: "a-deferred.local") == 0)
+  }
+
+  @Test("Restore adopting unheld B when selectedProfileID is unset starts polling B")
+  func restoreAdoptingUnheldBWhenSelectionUnsetPollsB() async throws {
+    let tempDir = try makeTempDir("restore-adopt-b")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "restore-adopt-b-425")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "Remote A",
+      host: "a-unset.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userA",
+      password: "secretA",
+      fleetMonitoringEnabled: true
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "Local B",
+      host: "b-adopt.local",
+      port: 9092,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "userB",
+      password: "secretB",
+      fleetMonitoringEnabled: true
+    )
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.upsertProfile(profileA, credentialUpdate: .set)
+    try store.upsertProfile(profileB, credentialUpdate: .set)
+    // Intentionally leave Keys.selectedProfileID unset so live.selectedProfileID is nil.
+    defaults.set(true, forKey: AppState.Keys.hasCompletedOnboarding)
+    defaults.set(false, forKey: AppState.Keys.autoCheckForUpdates)
+    defaults.set(PollingBackoffPolicy.minPollingInterval, forKey: AppState.Keys.pollingInterval)
+    defaults.set(FleetMonitor.minPollingInterval, forKey: AppState.Keys.fleetPollingInterval)
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups")
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [
+        BackupServerProfile(
+          id: profileA.id,
+          name: "Remote A (Updated)",
+          host: "a-unset.local",
+          port: 9091,
+          rpcPath: "/transmission/rpc",
+          useHTTPS: false,
+          username: "userA",
+          downloadDirPresets: [],
+          remotePathMappings: [],
+          fleetMonitoringEnabled: true,
+          engine: .transmission,
+          hadStoredCredential: true
+        ),
+        BackupServerProfile(
+          id: profileB.id,
+          name: "Local B",
+          host: "b-adopt.local",
+          port: 9092,
+          rpcPath: "/transmission/rpc",
+          useHTTPS: false,
+          username: "userB",
+          downloadDirPresets: [],
+          remotePathMappings: [],
+          fleetMonitoringEnabled: true,
+          engine: .transmission,
+          hadStoredCredential: true
+        ),
+      ],
+      selectedProfileID: profileB.id,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(
+        pollingInterval: PollingBackoffPolicy.minPollingInterval,
+        fleetPollingInterval: FleetMonitor.minPollingInterval,
+        autoCheckForUpdates: false
+      ),
+      credentialsRequiringReentry: []
+    )
+    _ = try backupStorage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "AppPassword#425c",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(backupStorage.activeArchiveURL())
+
+    let rpc = HostRoutingRPCTransport()
+    let sleepGate = FleetSleepGate()
+    let fleetMonitor = FleetMonitor(
+      transport: rpc,
+      requestTimeout: 2.0,
+      sleepHandler: { try await sleepGate.sleep($0) }
+    )
+    let appState = makeAutomatedAppState(
+      transport: rpc,
+      defaults: defaults,
+      credentialStore: creds,
+      tempDir: tempDir,
+      backupStorage: backupStorage,
+      fleetMonitor: fleetMonitor
+    )
+    defer { appState.stopPolling() }
+
+    #expect(appState.selectedProfileID == profileA.id)
+    try await rpc.waitForTorrentGets(host: "a-unset.local", atLeast: 1)
+    try await rpc.waitForTorrentGets(host: "b-adopt.local", atLeast: 1)
+
+    let preview = try await appState.previewSettingsRestore(
+      at: archiveURL,
+      password: "AppPassword#425c"
+    ).get()
+    var choices: [String: RestoreConflictChoice] = [:]
+    for item in preview.diffItems where item.status == .conflicting {
+      if item.availableChoices.contains(.useBackup) {
+        choices[item.id] = .useBackup
+      }
+    }
+    _ = try await appState.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: choices,
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    await rpc.resetCounts()
+    #expect(appState.selectedProfileID == profileB.id)
+    #expect(appState.restoreSafetyHold.isProfileHeld(profileA.id))
+    #expect(!appState.restoreSafetyHold.isProfileHeld(profileB.id))
+    #expect(appState.isPollingDesired)
+
+    try await rpc.waitForTorrentGets(host: "b-adopt.local", atLeast: 2)
+    #expect(appState.connectionState.isConnected)
+    #expect(await rpc.totalRequests(for: "a-unset.local") == 0)
   }
 }

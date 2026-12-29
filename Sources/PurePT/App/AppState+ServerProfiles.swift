@@ -97,11 +97,17 @@ extension AppState {
     return nextEpoch
   }
 
-  private func scheduleProfileSynchronization(
+  func scheduleProfileSynchronization(
     profile: ServerProfile,
     epoch: Int,
     checkLocalDaemon: Bool
   ) {
+    if restoreSafetyHold.isProfileHeld(profile.id) {
+      connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+      return
+    }
     profileSwitchTask = Task { [weak self] in
       guard let self else { return }
       guard await self.syncClientProfileIfNeeded(for: epoch) else { return }

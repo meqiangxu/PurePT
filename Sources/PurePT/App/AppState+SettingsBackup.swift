@@ -264,10 +264,10 @@ extension AppState {
     {
       selectedProfileID = selectedID
     }
+    var restoredSelectionEpoch: Int?
     if selectedProfileID != previousSelection || restoreSafetyHold.isProfileHeld(selectedProfileID)
     {
-      _ = resetActiveServerState(clearTorrentsAndUI: true)
-      isPollingDesired = false
+      restoredSelectionEpoch = resetActiveServerState(clearTorrentsAndUI: true)
     }
     reconcileFleetMonitor()
     ptSafeModeEnabled = plan.finalPTSafeModeEnabled
@@ -319,14 +319,24 @@ extension AppState {
     }
     syncInAppUpdaterPreferences()
 
+    if fromOnboarding {
+      completeOnboardingAfterRestore()
+    }
+
     if restoreSafetyHold.isProfileHeld(selectedProfileID) {
       connectionState = .disconnected(
         L10n.string("Paused after restore. Review connection settings before reconnecting.")
       )
-    }
-
-    if fromOnboarding {
-      completeOnboardingAfterRestore()
+    } else if selectedProfileID != previousSelection,
+      let restoredSelectionEpoch,
+      isPollingDesired,
+      !isOnboardingPresented
+    {
+      scheduleProfileSynchronization(
+        profile: selectedProfile,
+        epoch: restoredSelectionEpoch,
+        checkLocalDaemon: true
+      )
     }
 
     return .success(commitResult)
