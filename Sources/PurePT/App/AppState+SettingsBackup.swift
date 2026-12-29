@@ -286,6 +286,9 @@ extension AppState {
     watchFolderSettings = Self.loadWatchFolderSettings(from: userDefaults)
     notificationSettings = plan.finalNotifications
     pushNotificationSettings = plan.finalPushNotifications
+    notificationsPush.reconcileChannels(
+      keeping: Set(plan.finalPushNotifications.channels.map(\.id))
+    )
     rssFeeds = plan.finalRSSFeeds
     hasCompletedInitialRSSLoad = true
     hasPendingRSSSave = false
