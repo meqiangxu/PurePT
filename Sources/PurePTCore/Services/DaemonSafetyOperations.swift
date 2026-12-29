@@ -336,15 +336,8 @@ public enum DaemonSafetyOperations: Sendable {
         )
       }
       // Keep the fresh list's progress, ratio and status. Fill unknown privacy
-      // only when the inspector can confirm it.
-      var updated = target.withInspectorDetails(
-        files: target.files, fileStats: target.fileStats, peers: target.peers,
-        trackerStats: torrent.trackerStats,
-        confirmedPrivacy: target.isPrivateUnknown && !torrent.isPrivateUnknown
-          ? torrent.isPrivate : nil
-      )
-      updated.telemetry.trackerStats = true
-      return updated
+      // only when the inspector can confirm it, and propagate verified tracker telemetry.
+      return target.mergingVerifiedTrackerDetails(from: torrent)
     }
   }
 

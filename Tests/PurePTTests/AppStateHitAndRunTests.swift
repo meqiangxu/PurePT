@@ -98,6 +98,113 @@ private final class HitAndRunMockTransport: RPCTransport, @unchecked Sendable {
   }
 }
 
+private actor TrackerRequestGate {
+  private let entered: AsyncStream<Void>.Continuation
+  private let release: AsyncStream<Void>
+  private var didWait = false
+
+  init(entered: AsyncStream<Void>.Continuation, release: AsyncStream<Void>) {
+    self.entered = entered
+    self.release = release
+  }
+
+  func wait() async {
+    guard !didWait else { return }
+    didWait = true
+    entered.yield()
+    for await _ in release {
+      return
+    }
+  }
+}
+
+private final class UnreadableQBittorrentTransport: RPCTransport, @unchecked Sendable {
+  private let lock = NSLock()
+  private var recordedPaths: [String] = []
+  private var mainDataJSON: String
+  private var torrentsInfoJSON: String
+  private var trackersByHashJSON: [String: String]
+  private var onTrackersRequest: (@Sendable (String) async -> Void)?
+
+  init(
+    mainDataJSON: String,
+    torrentsInfoJSON: String,
+    trackersByHashJSON: [String: String] = [:],
+    onTrackersRequest: (@Sendable (String) async -> Void)? = nil
+  ) {
+    self.mainDataJSON = mainDataJSON
+    self.torrentsInfoJSON = torrentsInfoJSON
+    self.trackersByHashJSON = trackersByHashJSON
+    self.onTrackersRequest = onTrackersRequest
+  }
+
+  var paths: [String] {
+    lock.withLock { recordedPaths }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let url = try #require(request.url)
+    let path = url.path
+    let (mainData, info, trackersMap, hook) = lock.withLock {
+      recordedPaths.append(path)
+      return (mainDataJSON, torrentsInfoJSON, trackersByHashJSON, onTrackersRequest)
+    }
+    func ok(_ data: Data = Data(), headers: [String: String] = [:]) throws -> (Data, URLResponse) {
+      let resp = try #require(
+        HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+      )
+      return (data, resp)
+    }
+    if path.hasSuffix("/auth/login") {
+      return try ok(Data("Ok.".utf8), headers: ["Set-Cookie": "SID=test; Path=/"])
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return try ok(Data("2.11.0".utf8))
+    }
+    if path.hasSuffix("/app/version") {
+      return try ok(Data("v5.0.3".utf8))
+    }
+    if path.hasSuffix("/app/preferences") {
+      return try ok(
+        Data(#"{"dht":false,"pex":false,"lsd":false,"save_path":"/downloads"}"#.utf8)
+      )
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return try ok(Data("0".utf8))
+    }
+    if path.hasSuffix("/transfer/info") {
+      return try ok(
+        Data(#"{"dl_info_speed":0,"up_info_speed":0,"connection_status":"connected"}"#.utf8)
+      )
+    }
+    if path.hasSuffix("/sync/maindata") {
+      return try ok(Data(mainData.utf8))
+    }
+    if path.hasSuffix("/torrents/info") {
+      return try ok(Data(info.utf8))
+    }
+    if path.hasSuffix("/torrents/trackers") {
+      let hash =
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first { $0.name == "hash" }?.value?.lowercased() ?? ""
+      if let hook {
+        await hook(hash)
+      }
+      guard let json = trackersMap[hash] else {
+        let resp = try #require(
+          HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)
+        )
+        return (Data("missing".utf8), resp)
+      }
+      return try ok(Data(json.utf8))
+    }
+    if path.hasSuffix("/torrents/properties") {
+      return try ok(Data(#"{"is_private":true}"#.utf8))
+    }
+    return try ok()
+  }
+}
+
 @Suite("AppState Hit & Run Guardrails Tests")
 @MainActor
 struct AppStateHitAndRunTests {
@@ -422,6 +529,333 @@ struct AppStateHitAndRunTests {
     state.hitAndRunPolicy.isEnabled = false
     await state.pauseNonProtectedTorrents(from: [target])
     #expect(transport.calls.contains { $0.method == "torrent-stop" })
+
+    // Cold qBittorrent stopped torrent with empty primary tracker and trackers_count > 0.
+    let (qbDefaults, qbSuite) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: qbDefaults, suiteName: qbSuite) }
+    qbDefaults.set(Data("not-json".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+
+    let stoppedHash = "0123456789abcdef0123456789abcdef01234567"
+    let negativeCountHash = "1111222233334444555566667777888899990000"
+    let hiddenAliasHash = "fedcba9876543210fedcba9876543210fedcba98"
+    let stoppedJSON = """
+      {
+        "hash": "\(stoppedHash)",
+        "name": "Stopped.Unprobed.2026",
+        "state": "stoppedUP",
+        "progress": 1.0,
+        "total_size": 10000000000,
+        "amount_left": 0,
+        "dlspeed": 0,
+        "upspeed": 0,
+        "ratio": 1.2,
+        "uploaded": 12000000000,
+        "downloaded": 10000000000,
+        "eta": -1,
+        "save_path": "/downloads",
+        "added_on": 1700000000,
+        "completion_on": 1700001000,
+        "last_activity": 1700002000,
+        "seeding_time": 3600,
+        "tracker": "",
+        "trackers_count": 1,
+        "is_private": true
+      }
+      """
+    let negativeCountJSON = """
+      {
+        "hash": "\(negativeCountHash)",
+        "name": "Stopped.NegativeCount.2026",
+        "state": "stoppedUP",
+        "progress": 1.0,
+        "total_size": 10000000000,
+        "amount_left": 0,
+        "dlspeed": 0,
+        "upspeed": 0,
+        "ratio": 1.2,
+        "uploaded": 12000000000,
+        "downloaded": 10000000000,
+        "eta": -1,
+        "save_path": "/downloads",
+        "added_on": 1700000000,
+        "completion_on": 1700001000,
+        "last_activity": 1700002000,
+        "seeding_time": 3600,
+        "tracker": "",
+        "trackers_count": -1,
+        "is_private": true
+      }
+      """
+    let hiddenAliasJSON = """
+      {
+        "hash": "\(hiddenAliasHash)",
+        "name": "Exempt.Working.Hidden.Alias.2026",
+        "state": "stalledUP",
+        "progress": 1.0,
+        "total_size": 10000000000,
+        "amount_left": 0,
+        "dlspeed": 0,
+        "upspeed": 0,
+        "ratio": 1.2,
+        "uploaded": 12000000000,
+        "downloaded": 10000000000,
+        "eta": -1,
+        "save_path": "/downloads",
+        "added_on": 1700000000,
+        "completion_on": 1700001000,
+        "last_activity": 1700002000,
+        "seeding_time": 3600,
+        "tracker": "https://exempt.test/announce",
+        "trackers_count": 2,
+        "is_private": true
+      }
+      """
+    let qbTransport = UnreadableQBittorrentTransport(
+      mainDataJSON: """
+        {
+          "rid": 1,
+          "full_update": true,
+          "server_state": { "dl_info_speed": 0, "up_info_speed": 0 },
+          "torrents": {
+            "\(stoppedHash)": \(stoppedJSON),
+            "\(negativeCountHash)": \(negativeCountJSON),
+            "\(hiddenAliasHash)": \(hiddenAliasJSON)
+          }
+        }
+        """,
+      torrentsInfoJSON: "[\(stoppedJSON), \(negativeCountJSON), \(hiddenAliasJSON)]",
+      trackersByHashJSON: [
+        hiddenAliasHash: """
+        [
+          {"url":"https://alias.test/announce","tier":0,"status":4,"num_seeds":0,"num_peers":0},
+          {"url":"https://exempt.test/announce","tier":1,"status":2,"num_seeds":5,"num_peers":1}
+        ]
+        """
+      ]
+    )
+    let qbProfile = ServerProfile(
+      name: "qB", host: "192.168.1.31", port: 8080, engine: .qbittorrent
+    )
+    let qbState = AppState(
+      profiles: [qbProfile],
+      selectedProfileID: qbProfile.id,
+      transport: qbTransport,
+      userDefaults: qbDefaults,
+      autoStartPolling: false
+    )
+    await qbState.refresh(forceSessionFetch: true)
+
+    qbState.confirmBeforeDelete = false
+    qbState.hitAndRunPolicy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(isEnabled: false),
+      trackerOverrides: [
+        TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule),
+        TrackerHitAndRunOverride(
+          trackerHost: "exempt.test", rule: HitAndRunRule(isEnabled: false)
+        ),
+      ]
+    )
+    let stoppedID = try #require(TorrentID(validating: stoppedHash))
+    let stoppedTorrent = try #require(qbState.torrentsByID[stoppedID])
+    #expect(stoppedTorrent.allTrackerHosts.isEmpty)
+    #expect(!stoppedTorrent.hasTrackerStatsTelemetry)
+    let negativeCountID = try #require(TorrentID(validating: negativeCountHash))
+    let negativeCountTorrent = try #require(qbState.torrentsByID[negativeCountID])
+    #expect(negativeCountTorrent.allTrackerHosts.isEmpty)
+    #expect(!negativeCountTorrent.hasTrackerStatsTelemetry)
+    #expect(qbState.needsLinkedTrackerDetails)
+
+    // Direct removal requests and commands must block when tracker hosts are unknown.
+    qbState.actionNotice = nil
+    qbState.requestRemoveTorrent(stoppedTorrent)
+    #expect(qbState.pendingRemoval == nil)
+    #expect(qbState.actionNotice?.style == .error)
+
+    qbState.actionNotice = nil
+    await qbState.removeTorrents([stoppedTorrent], deleteLocalData: false)
+    #expect(qbState.actionNotice?.style == .error)
+
+    // Reclaimer removal paths must also block the stopped unprobed torrent.
+    let reclaimCriteria = ReclaimCriteria(
+      minInactiveDays: 0,
+      minSizeBytes: 0,
+      minSeeders: 0,
+      includeUnknownSeederCount: true,
+      minRatio: 0
+    )
+    let reclaimReport = qbState.reclaimReport(criteria: reclaimCriteria)
+    #expect(reclaimReport.candidates.contains { $0.id == stoppedID })
+    qbState.actionNotice = nil
+    #expect(qbState.makeReclaimRemovalRequest(for: [stoppedID], in: reclaimReport) == nil)
+    #expect(qbState.actionNotice?.style == .error)
+
+    qbState.actionNotice = nil
+    #expect(await qbState.prepareReclaimRemovalRequest(for: [stoppedID], in: reclaimReport) == nil)
+    #expect(qbState.actionNotice?.style == .error)
+
+    let reclaimRequest = PendingRemovalRequest(
+      torrentIDs: [stoppedID],
+      defaultDeleteLocalData: false,
+      reclaimConnectionEpoch: qbState.connectionEpoch
+    )
+    qbState.actionNotice = nil
+    #expect(!(await qbState.canConfirmReclaimRemoval(reclaimRequest)))
+    #expect(qbState.actionNotice?.style == .error)
+
+    // Working exempt tracker hiding an unmatched tier-0 alias must be probed and blocked.
+    let hiddenAliasID = try #require(TorrentID(validating: hiddenAliasHash))
+    let hiddenAliasTorrent = try #require(qbState.torrentsByID[hiddenAliasID])
+    qbState.actionNotice = nil
+    await qbState.removeTorrents([hiddenAliasTorrent], deleteLocalData: false)
+    #expect(qbTransport.paths.contains { $0.hasSuffix("/torrents/trackers") })
+    #expect(qbState.torrentsByID[hiddenAliasID]?.allTrackerHosts == ["alias.test", "exempt.test"])
+    #expect(qbState.actionNotice?.style == .error)
+    #expect(!qbTransport.paths.contains { $0.hasSuffix("/torrents/delete") })
+  }
+
+  @Test("verifiedTrackerTargets upgrades unprobed tracker telemetry and never downgrades live")
+  func verifiedTrackerTargetsTelemetryUpgrade() async throws {
+    let (defaults, suiteName) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let stoppedHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let stoppedJSON = """
+      {
+        "hash": "\(stoppedHash)",
+        "name": "Stopped.Upgrade.2026",
+        "state": "stoppedUP",
+        "progress": 1.0,
+        "total_size": 10000000000,
+        "amount_left": 0,
+        "dlspeed": 0,
+        "upspeed": 0,
+        "ratio": 1.2,
+        "uploaded": 12000000000,
+        "downloaded": 10000000000,
+        "eta": -1,
+        "save_path": "/downloads",
+        "added_on": 1700000000,
+        "completion_on": 1700001000,
+        "last_activity": 1700002000,
+        "seeding_time": 3600,
+        "tracker": "",
+        "trackers_count": 1,
+        "is_private": true
+      }
+      """
+    let trackersJSON = """
+      [{"url":"https://main.test/announce","tier":0,"status":2,"num_seeds":3,"num_peers":0}]
+      """
+    let enteredTrackers = AsyncStream<Void>.makeStream()
+    let releaseTrackers = AsyncStream<Void>.makeStream()
+    let gate = TrackerRequestGate(
+      entered: enteredTrackers.continuation, release: releaseTrackers.stream
+    )
+    let transport = UnreadableQBittorrentTransport(
+      mainDataJSON: """
+        {
+          "rid": 1,
+          "full_update": true,
+          "server_state": { "dl_info_speed": 0, "up_info_speed": 0 },
+          "torrents": { "\(stoppedHash)": \(stoppedJSON) }
+        }
+        """,
+      torrentsInfoJSON: "[\(stoppedJSON)]",
+      trackersByHashJSON: [stoppedHash: trackersJSON],
+      onTrackersRequest: { _ in
+        await gate.wait()
+      }
+    )
+    let profile = ServerProfile(
+      name: "qB", host: "192.168.1.32", port: 8080, engine: .qbittorrent
+    )
+    let state = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let override = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
+    state.hitAndRunPolicy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(isEnabled: false),
+      trackerOverrides: [override]
+    )
+    state.trackerProfiles = [
+      TrackerProfile(
+        displayName: "Main",
+        hostRules: [TrackerHostRule(host: "main.test")],
+        linkedHitAndRunOverrideID: override.id
+      )
+    ]
+    await state.refresh(forceSessionFetch: true)
+
+    let id = try #require(TorrentID(validating: stoppedHash))
+    let unprobed = try #require(state.torrentsByID[id])
+    #expect(!unprobed.hasTrackerStatsTelemetry)
+
+    // Upgrade unprobed stopped torrent after verified /torrents/trackers fetch.
+    let task = Task { await state.verifiedTrackerTargets([unprobed], epoch: state.connectionEpoch) }
+    var enteredIterator = enteredTrackers.stream.makeAsyncIterator()
+    _ = await enteredIterator.next()
+    releaseTrackers.continuation.finish()
+    let verified = try #require(await task.value)
+    #expect(verified.first?.hasTrackerStatsTelemetry == true)
+    #expect(verified.first?.allTrackerHosts == ["main.test"])
+    #expect(state.torrentsByID[id]?.hasTrackerStatsTelemetry == true)
+
+    // A stale unprobed target cannot downgrade live.hasTrackerStatsTelemetry from true to false.
+    let liveVerified = try #require(state.torrentsByID[id])
+    #expect(liveVerified.hasTrackerStatsTelemetry)
+    let merged = liveVerified.mergingVerifiedTrackerDetails(from: unprobed)
+    #expect(merged.hasTrackerStatsTelemetry)
+
+    // Also verify removeTorrents preserves the unreadable-link error notice on reclaim failure.
+    let (defaults2, suite2) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults2, suiteName: suite2) }
+    defaults2.set(Data("not-json".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+    let reclaimTransport = UnreadableQBittorrentTransport(
+      mainDataJSON: """
+        {
+          "rid": 1,
+          "full_update": true,
+          "server_state": { "dl_info_speed": 0, "up_info_speed": 0 },
+          "torrents": { "\(stoppedHash)": \(stoppedJSON) }
+        }
+        """,
+      torrentsInfoJSON: "[\(stoppedJSON)]",
+      trackersByHashJSON: [stoppedHash: trackersJSON]
+    )
+    let state2 = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: reclaimTransport,
+      userDefaults: defaults2,
+      autoStartPolling: false
+    )
+    await state2.refresh(forceSessionFetch: true)
+    state2.hitAndRunPolicy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(isEnabled: false),
+      trackerOverrides: [override]
+    )
+    let unprobed2 = try #require(state2.torrentsByID[id])
+    let request = PendingRemovalRequest(
+      torrentIDs: [id],
+      defaultDeleteLocalData: false,
+      reclaimConnectionEpoch: state2.connectionEpoch
+    )
+    let key = state2.removalSafetyKey(for: request)
+    await state2.removeTorrents([unprobed2], deleteLocalData: false, verifiedKey: key)
+    #expect(state2.actionNotice?.style == .error)
+    #expect(
+      state2.actionNotice?.message
+        == L10n.string(
+          "Cannot verify H&R protection. Restore tracker profiles before pausing or removing."
+        )
+    )
   }
 
   @Test("Pause guardrail counts only running protected torrents and bypass sends nil ids")
