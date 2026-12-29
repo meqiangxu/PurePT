@@ -637,4 +637,190 @@ struct Issue417ExplicitCategoryRoutingTests {
     #expect(recorder.calls.first?.category == "Movies")
     #expect(recorder.calls.first?.kind == .categoryMagnetOrURL)
   }
+
+  @Test(
+    "CLI category-only add forwards to qBittorrent B when tracker profiles are malformed"
+  )
+  func categoryOnlyAddSkipsCorruptTrackerProfiles() async throws {
+    let isolated = try CoreTestUserDefaults.makeIsolated(
+      scope: "issue-464-category-corrupt-trackers"
+    )
+    defer {
+      CoreTestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+    }
+
+    let serverA = Self.makeServer(name: "A", engine: .transmission, port: 9091)
+    let serverB = Self.makeServer(name: "B", engine: .qbittorrent, port: 8080)
+    let store = PurePTStore(
+      userDefaults: isolated.defaults,
+      credentialStore: Issue417MemoryCredentials()
+    )
+    try store.upsertProfile(serverA)
+    try store.upsertProfile(serverB)
+    store.setSelectedProfileID(serverA.id)
+    RestoreSafetyHoldState(heldProfileIDs: [serverA.id]).save(to: isolated.defaults)
+    isolated.defaults.set(Data("{invalid".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+
+    let recorder = Issue417CallRecorder()
+    let service = PurePTAutomationService(
+      store: store,
+      backendFactory: { profile in
+        Issue417RecordingBackend(profile: profile, recorder: recorder)
+      }
+    )
+
+    let result = try await service.addTorrent(
+      server: "B",
+      source: Self.makeMagnet(trackerHost: "tracker.example"),
+      paused: true,
+      category: "Movies"
+    )
+
+    #expect(result.serverID == serverB.id)
+    #expect(recorder.calls.count == 1)
+    #expect(recorder.calls.first?.profileID == serverB.id)
+    #expect(recorder.calls.first?.category == "Movies")
+    #expect(recorder.calls.first?.kind == .categoryMagnetOrURL)
+
+    let runner = PurePTCLIRunner(service: service)
+    let output = await runner.run(arguments: [
+      "add",
+      Self.makeMagnet(trackerHost: "tracker.example"),
+      "--server", "B",
+      "--category", "Movies",
+      "--paused",
+      "--json",
+    ])
+    #expect(output.exitCode == 0)
+    #expect(recorder.calls.count == 2)
+    #expect(recorder.calls.last?.profileID == serverB.id)
+    #expect(recorder.calls.last?.category == "Movies")
+  }
+
+  @Test(
+    "CLI category-only add keeps hold and capability checks with malformed tracker profiles"
+  )
+  func categoryOnlyAddKeepsHoldAndCapabilityChecks() async throws {
+    let isolated = try CoreTestUserDefaults.makeIsolated(
+      scope: "issue-464-hold-capability-corrupt-trackers"
+    )
+    defer {
+      CoreTestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+    }
+
+    let serverB = Self.makeServer(name: "B", engine: .qbittorrent, port: 8080)
+    let serverT = Self.makeServer(name: "T", engine: .transmission, port: 9091)
+    let store = PurePTStore(
+      userDefaults: isolated.defaults,
+      credentialStore: Issue417MemoryCredentials()
+    )
+    try store.upsertProfile(serverB)
+    try store.upsertProfile(serverT)
+    store.setSelectedProfileID(serverB.id)
+    RestoreSafetyHoldState(heldProfileIDs: [serverB.id]).save(to: isolated.defaults)
+    isolated.defaults.set(Data("{invalid".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+
+    let recorder = Issue417CallRecorder()
+    let service = PurePTAutomationService(
+      store: store,
+      backendFactory: { profile in
+        Issue417RecordingBackend(profile: profile, recorder: recorder)
+      }
+    )
+
+    // Held target server B must still fail closed.
+    do {
+      _ = try await service.addTorrent(
+        server: "B",
+        source: Self.makeMagnet(),
+        paused: true,
+        category: "Movies"
+      )
+      Issue.record("Expected routingHeld for held server B")
+    } catch let error as PurePTAutomationError {
+      guard case .routingHeld(let detail) = error else {
+        Issue.record("Expected routingHeld, got \(error)")
+        return
+      }
+      #expect(detail.contains("B"))
+    }
+
+    // Unsupported category engine T must still fail closed.
+    do {
+      _ = try await service.addTorrent(
+        server: "T",
+        source: Self.makeMagnet(),
+        paused: true,
+        category: "Movies"
+      )
+      Issue.record("Expected routingHeld for Transmission server T")
+    } catch let error as PurePTAutomationError {
+      guard case .routingHeld(let detail) = error else {
+        Issue.record("Expected routingHeld, got \(error)")
+        return
+      }
+      #expect(detail.contains("Movies"))
+    }
+
+    #expect(recorder.calls.isEmpty)
+  }
+
+  @Test(
+    "CLI opted-in route-by-tracker fails closed when tracker profiles are malformed"
+  )
+  func routeByTrackerFailsClosedOnCorruptTrackerProfiles() async throws {
+    let isolated = try CoreTestUserDefaults.makeIsolated(
+      scope: "issue-464-routed-corrupt-trackers"
+    )
+    defer {
+      CoreTestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+    }
+
+    let serverB = Self.makeServer(name: "B", engine: .qbittorrent, port: 8080)
+    let store = PurePTStore(
+      userDefaults: isolated.defaults,
+      credentialStore: Issue417MemoryCredentials()
+    )
+    try store.upsertProfile(serverB)
+    store.setSelectedProfileID(serverB.id)
+    isolated.defaults.set(Data("{invalid".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+
+    let recorder = Issue417CallRecorder()
+    let service = PurePTAutomationService(
+      store: store,
+      backendFactory: { profile in
+        Issue417RecordingBackend(profile: profile, recorder: recorder)
+      }
+    )
+
+    do {
+      _ = try await service.addTorrent(
+        server: "B",
+        source: Self.makeMagnet(trackerHost: "tracker.example"),
+        paused: true,
+        category: "Movies",
+        routeByTracker: true
+      )
+      Issue.record("Expected routingHeld when routeByTracker is enabled with corrupt profiles")
+    } catch let error as PurePTAutomationError {
+      guard case .routingHeld(let detail) = error else {
+        Issue.record("Expected routingHeld, got \(error)")
+        return
+      }
+      #expect(detail.contains("tracker profiles"))
+    }
+
+    let runner = PurePTCLIRunner(service: service)
+    let output = await runner.run(arguments: [
+      "add",
+      Self.makeMagnet(trackerHost: "tracker.example"),
+      "--server", "B",
+      "--category", "Movies",
+      "--route-by-tracker",
+      "--paused",
+      "--json",
+    ])
+    #expect(output.exitCode != 0)
+    #expect(recorder.calls.isEmpty)
+  }
 }

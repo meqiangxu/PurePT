@@ -2273,19 +2273,24 @@ public struct PurePTAutomationService: Sendable {
       let fallbackID = store.activeProfileID(in: allServers)
       let fallback = allServers.first(where: { $0.id == fallbackID }) ?? allServers[0]
       let trackerProfiles: [TrackerProfile]
-      do {
-        trackerProfiles = (try store.loadTrackerProfilesStrict()) ?? []
-      } catch {
-        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        throw PurePTAutomationError.routingHeld(
-          detail: "Import held: could not load tracker profiles safely (\(detail))."
-        )
-      }
       let trackerInputs: [String]
-      if let parsedTorrent {
-        trackerInputs = ImportRoutingResolver.extractTrackerHosts(from: parsedTorrent)
+      if routeByTracker {
+        do {
+          trackerProfiles = (try store.loadTrackerProfilesStrict()) ?? []
+        } catch {
+          let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+          throw PurePTAutomationError.routingHeld(
+            detail: "Import held: could not load tracker profiles safely (\(detail))."
+          )
+        }
+        if let parsedTorrent {
+          trackerInputs = ImportRoutingResolver.extractTrackerHosts(from: parsedTorrent)
+        } else {
+          trackerInputs = ImportRoutingResolver.extractTrackerHosts(fromSource: trimmedSource)
+        }
       } else {
-        trackerInputs = ImportRoutingResolver.extractTrackerHosts(fromSource: trimmedSource)
+        trackerProfiles = []
+        trackerInputs = []
       }
       let decision = ImportRoutingResolver.resolve(
         ImportRoutingRequest(
