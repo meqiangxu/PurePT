@@ -60,6 +60,7 @@ struct ImportRoutingResolverTests {
     fallback: ServerProfile,
     servers: [ServerProfile],
     trackerProfiles: [TrackerProfile],
+    trackerProfilesUnreadable: Bool = false,
     sessionDirs: [UUID: String] = [:],
     heldServerIDs: Set<UUID> = [],
     categoryCapability: @escaping @Sendable (ServerProfile) -> ImportCategoryCapability = { _ in
@@ -82,6 +83,7 @@ struct ImportRoutingResolverTests {
         fallbackServer: fallback,
         servers: servers,
         trackerProfiles: trackerProfiles,
+        trackerProfilesUnreadable: trackerProfilesUnreadable,
         hitAndRunPolicy: HitAndRunPolicy(),
         sessionDownloadDirsByServerID: sessionDirs,
         heldServerIDs: heldServerIDs,
@@ -607,6 +609,102 @@ struct ImportRoutingResolverTests {
         paused: true,
         routeByTracker: true
       )
+    }
+  }
+
+  @Test(
+    "Unreadable tracker profiles hold unattended imports without falling back",
+    arguments: [
+      ImportRoutingEntryPoint.rssAutoAdd,
+      ImportRoutingEntryPoint.watchFolderAutoAdd,
+    ]
+  )
+  func unreadableTrackerProfilesHoldUnattendedImports(entryPoint: ImportRoutingEntryPoint) {
+    let serverA = Self.makeServer(name: "Server A", host: "a.example")
+    let serverB = Self.makeServer(name: "Server B", host: "b.example")
+
+    let withTrackers = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: ["tracker.b.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [],
+      trackerProfilesUnreadable: true
+    )
+    #expect(withTrackers.hold?.reason == .unreadableTrackerProfiles)
+
+    let withoutTrackers = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: [],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [],
+      trackerProfilesUnreadable: true
+    )
+    #expect(withoutTrackers.hold?.reason == .unreadableTrackerProfiles)
+
+    let withExplicitServerID = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: ["tracker.b.example"],
+      explicitServerID: serverB.id,
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [],
+      trackerProfilesUnreadable: true
+    )
+    #expect(withExplicitServerID.hold?.reason == .unreadableTrackerProfiles)
+
+    let withExplicitServerQuery = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: ["tracker.b.example"],
+      explicitServerQuery: serverB.name,
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [],
+      trackerProfilesUnreadable: true
+    )
+    #expect(withExplicitServerQuery.hold?.reason == .unreadableTrackerProfiles)
+
+    let emptyReadable = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: ["tracker.b.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [],
+      trackerProfilesUnreadable: false
+    )
+    #expect(emptyReadable.plan?.targetServer.id == serverA.id)
+    #expect(emptyReadable.plan?.reason == .selectedServerFallback)
+  }
+
+  @Test(
+    "Unreadable tracker profiles do not block interactive imports",
+    arguments: [
+      ImportRoutingEntryPoint.interactiveSheet,
+      ImportRoutingEntryPoint.browserHandoff,
+      ImportRoutingEntryPoint.rssManualAdd,
+    ]
+  )
+  func unreadableTrackerProfilesAllowInteractiveImports(entryPoint: ImportRoutingEntryPoint) {
+    let serverA = Self.makeServer(name: "Server A", host: "a.example")
+    let decision = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: ["tracker.b.example"],
+      fallback: serverA,
+      servers: [serverA],
+      trackerProfiles: [],
+      trackerProfilesUnreadable: true
+    )
+    #expect(decision.plan?.targetServer.id == serverA.id)
+  }
+
+  @Test("Unreadable tracker profiles hold reason is localized in all three languages")
+  func unreadableTrackerProfilesLocalizedAcrossLanguages() {
+    for mode in [AppLanguageMode.english, .spanish, .simplifiedChinese] {
+      let text = L10n.withLanguageMode(mode) {
+        ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription
+      }
+      #expect(!text.isEmpty)
     }
   }
 }

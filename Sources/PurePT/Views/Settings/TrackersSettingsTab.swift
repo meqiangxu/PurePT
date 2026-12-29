@@ -200,6 +200,17 @@ struct TrackersSettingsTab: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
+          if appState.trackerProfilesUnreadable {
+            Label(
+              ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
+              systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.red)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+          }
           editorSection
           previewSection
         }

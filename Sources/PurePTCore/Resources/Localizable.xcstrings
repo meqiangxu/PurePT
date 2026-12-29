@@ -23189,6 +23189,28 @@
         }
       }
     },
+    "Import held: saved tracker profiles could not be read. Restore tracker profiles in Settings before unattended imports.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: saved tracker profiles could not be read. Restore tracker profiles in Settings before unattended imports."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: no se pudieron leer los perfiles de tracker guardados. Restaure los perfiles de tracker en Ajustes antes de las importaciones automáticas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：无法读取已保存的 Tracker 配置。请在“设置”中恢复 Tracker 配置后再进行自动导入。"
+          }
+        }
+      }
+    },
     "Import held: target server configuration changed during preflight. Re-verify and retry.": {
       "localizations": {
         "en": {
