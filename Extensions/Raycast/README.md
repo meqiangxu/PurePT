@@ -2,6 +2,12 @@
 
 Thin Raycast companion extension for PurePT that delegates all daemon queries and actions to the bundled `purept` CLI binary (`PurePT.app/Contents/Helpers/purept`) using `child_process.execFile` (argument arrays only, zero shell interpolation) and opens `purept://` deep links.
 
+## Installation
+
+Install [PurePT from the Raycast Store](https://raycast.com/qiangxu2/purept). The extension requires the PurePT macOS app and its bundled `purept` CLI (or an explicitly configured local CLI path).
+
+For development builds and manual import, see [Development & Offline Verification](#development--offline-verification).
+
 ## Features
 
 This extension ships **5 commands** (there is no general torrent search command):
