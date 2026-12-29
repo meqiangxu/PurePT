@@ -3,6 +3,8 @@ import SwiftUI
 
 /// Always-free Safety screen configuring PT Safe Mode, default H&R rules, and tracker overrides.
 struct SafetySettingsView: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   let model: MobileShellModel
 
   @State private var editingOverride: OverrideEditorState?
@@ -70,6 +72,7 @@ struct SafetySettingsView: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -155,14 +158,17 @@ struct SafetySettingsView: View {
                     Text(override.trackerHost)
                       .font(.subheadline.weight(.medium))
                       .foregroundStyle(.primary)
+                      .fixedSize(horizontal: false, vertical: true)
                     Text(override.rule.summaryLabel)
                       .font(.caption)
                       .foregroundStyle(.secondary)
+                      .fixedSize(horizontal: false, vertical: true)
                   }
                   Spacer()
                   Image(systemName: "chevron.right")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
                 }
               }
               .swipeActions(edge: .trailing) {
@@ -181,7 +187,7 @@ struct SafetySettingsView: View {
               hostText: "",
               isEnabled: true,
               hoursText: "120",
-              ratioText: "1.00",
+              ratioText: TrackerOverrideInputParser.formatRatio(1),
               conditionMode: .either
             )
           } label: {
@@ -324,7 +330,7 @@ enum TrackerOverrideInputParser {
 
 private struct TrackerOverrideEditorSheet: View {
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.locale) private var locale
+  @Environment(\.colorScheme) private var colorScheme
 
   @State private var hostText: String
   @State private var isEnabled: Bool
@@ -357,8 +363,9 @@ private struct TrackerOverrideEditorSheet: View {
       isEnabled: isEnabled,
       hoursText: hoursText,
       ratioText: ratioText,
+      // Match the draft formatters and decimal keyboard even with an app language override.
       conditionMode: conditionMode,
-      locale: locale
+      locale: .current
     )
   }
 
@@ -391,9 +398,10 @@ private struct TrackerOverrideEditorSheet: View {
               }
             }
             if let errorMessage = ruleResolution.errorMessage {
-              Text(errorMessage)
+              Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
-                .foregroundStyle(.red)
+                .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
             }
           }
         } header: {

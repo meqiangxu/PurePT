@@ -80,6 +80,8 @@ struct ServerEditorSheet: View {
   }
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @FocusState private var focusedField: Field?
 
   @State private var draft: ServerEndpointDraft
@@ -143,9 +145,9 @@ struct ServerEditorSheet: View {
   }
 
   private var engineSection: some View {
-    Section("Engine") {
+    Section(L10n.string("Engine")) {
       Picker(
-        "Backend",
+        L10n.string("Backend"),
         selection: Binding(
           get: { draft.engine },
           set: { newEngine in
@@ -164,11 +166,11 @@ struct ServerEditorSheet: View {
 
   private var endpointSection: some View {
     Section {
-      TextField("Server Name (Optional)", text: $draft.name)
+      TextField(L10n.string("Server Name (Optional)"), text: $draft.name)
         .textInputAutocapitalization(.words)
         .autocorrectionDisabled()
 
-      TextField("Host, LAN IP, Tailscale, or Domain", text: $draft.host)
+      TextField(L10n.string("Host, LAN IP, Tailscale, or Domain"), text: $draft.host)
         .focused($focusedField, equals: .host)
         .keyboardType(.URL)
         .textInputAutocapitalization(.never)
@@ -178,20 +180,22 @@ struct ServerEditorSheet: View {
           clearFeedback()
         }
 
-      HStack {
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center) {
         Text(L10n.string("Port"))
-        Spacer()
+        if !dynamicTypeSize.isAccessibilitySize {
+          Spacer()
+        }
         TextField(L10n.string("Port"), text: $draft.portText)
           .keyboardType(.numberPad)
-          .multilineTextAlignment(.trailing)
-          .frame(maxWidth: 100)
+          .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+          .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100)
           .onChange(of: draft.portText) { _, _ in
             clearFeedback()
           }
       }
 
       TextField(
-        draft.engine == .transmission ? "/transmission/rpc" : "/api/v2 or /qbit",
+        draft.engine == .transmission ? "/transmission/rpc" : L10n.string("/api/v2 or /qbit"),
         text: $draft.basePath
       )
       .textInputAutocapitalization(.never)
@@ -213,11 +217,13 @@ struct ServerEditorSheet: View {
 
       if let preview = draft.redactedEndpointPreview {
         VStack(alignment: .leading, spacing: 4) {
-          HStack {
-            Text("Endpoint Preview")
+          MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center) {
+            Text(L10n.string("Endpoint Preview"))
               .font(.caption)
               .foregroundStyle(.secondary)
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize {
+              Spacer()
+            }
             Text(draft.endpointScope.displayLabel)
               .font(.caption2.weight(.semibold))
               .padding(.horizontal, 6)
@@ -228,14 +234,17 @@ struct ServerEditorSheet: View {
             .font(.caption.monospaced())
             .foregroundStyle(.primary)
             .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
     } header: {
-      Text("Server")
+      Text(L10n.string("Server"))
     } footer: {
       Text(
-        "Supports LAN IPs, Tailscale (100.x.y.z or *.ts.net), and HTTPS reverse proxies "
-          + "with custom ports and base paths. Certificate validation always stays enabled."
+        L10n.string(
+          "Supports LAN IPs, Tailscale (100.x.y.z or *.ts.net), and HTTPS reverse proxies "
+            + "with custom ports and base paths. Certificate validation always stays enabled."
+        )
       )
     }
   }
@@ -275,7 +284,7 @@ struct ServerEditorSheet: View {
         }
       }
     } header: {
-      Text("Credentials (Optional)")
+      Text(L10n.string("Credentials (Optional)"))
     } footer: {
       Label(
         ServerEditorPresentation.credentialStorageFooter,
@@ -285,7 +294,7 @@ struct ServerEditorSheet: View {
   }
 
   private var testSection: some View {
-    Section("Connectivity") {
+    Section(L10n.string("Connectivity")) {
       Button {
         Task {
           await runTest()
@@ -306,26 +315,42 @@ struct ServerEditorSheet: View {
       if let validationMessage {
         Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
           .font(.footnote)
-          .foregroundStyle(.orange)
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       if let persistenceMessage {
         Label(persistenceMessage, systemImage: "externaldrive.badge.exclamationmark")
           .font(.footnote)
-          .foregroundStyle(.red)
+          .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       if let testSummary {
         VStack(alignment: .leading, spacing: 6) {
-          Label("Connection Verified", systemImage: "checkmark.circle.fill")
+          Label(L10n.string("Connection Verified"), systemImage: "checkmark.circle.fill")
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.green)
-          LabeledContent("Version", value: testSummary.daemonVersion)
+            .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
+          LabeledContent(L10n.string("Version"), value: testSummary.daemonVersion)
             .font(.footnote)
-          LabeledContent("PT Safe", value: testSummary.isPTSafe ? "Yes" : "No")
-            .font(.footnote)
-          LabeledContent("Active Torrents", value: "\(testSummary.activeTorrentCount)")
-            .font(.footnote)
+          LabeledContent(L10n.string("PT Safe")) {
+            Label(
+              testSummary.isPTSafe ? L10n.string("Yes") : L10n.string("No"),
+              systemImage: testSummary.isPTSafe
+                ? "lock.shield.fill" : "exclamationmark.shield.fill"
+            )
+            .foregroundStyle(
+              testSummary.isPTSafe
+                ? MobileTheme.successForeground.color(for: colorScheme)
+                : MobileTheme.warningForeground.color(for: colorScheme)
+            )
+          }
+          .font(.footnote)
+          LabeledContent(
+            L10n.string("Active Torrents"),
+            value: Formatters.count(testSummary.activeTorrentCount)
+          )
+          .font(.footnote)
         }
       }
 

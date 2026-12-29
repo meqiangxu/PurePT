@@ -128,8 +128,48 @@ public struct TransferSafetyItem: Identifiable, Equatable, Sendable {
   public let hitAndRunEvaluation: HitAndRunEvaluation?
   /// All active restrictions explaining why confirmation or blocking applies.
   public let restrictions: [TransferSafetyRestriction]
+
+  // Keep the evaluated facts, including the redacted sibling names, fixed across language changes.
+  fileprivate enum Notice: Equatable, Sendable {
+    case key(String)
+    case detail(String)
+    case ptSafe(PTSafeModeState)
+    case hitAndRun(HitAndRunEvaluation)
+    case sharedPayload(Int)
+    case sibling(String, HitAndRunEvaluation)
+
+    var text: String {
+      switch self {
+      case .key(let key):
+        return L10n.string(key)
+      case .detail(let detail):
+        return detail
+      case .ptSafe(let state):
+        return PTSafeModeAssessment.explanation(for: state)
+      case .hitAndRun(let evaluation):
+        return evaluation.detailedRemainingDescription
+      case .sharedPayload(let count):
+        return L10n.plural(
+          count,
+          singular: "Shares payload data with %lld other task.",
+          plural: "Shares payload data with %lld other tasks."
+        )
+      case .sibling(let name, let evaluation):
+        return L10n.string(
+          "A cross-seeded sibling sharing this payload is H&R-protected. Deleting local "
+            + "files would break it."
+        ) + " " + name + " · " + evaluation.detailedRemainingDescription
+      }
+    }
+  }
+
+  private let notices: [Notice]
+
   /// Localized, redacted human-readable explanation for this transfer.
-  public let explanation: String
+  public var explanation: String {
+    if notices.count == 1, case .detail(let detail) = notices.first { return detail }
+    return SensitiveTextRedactor.redactTrackerMessage(notices.map(\.text).joined(separator: " "))
+  }
 
   /// Fingerprint set capturing every restriction kind and severity requiring confirmation.
   public var restrictionFingerprint: Set<TransferRestrictionKind> {
@@ -146,13 +186,28 @@ public struct TransferSafetyItem: Identifiable, Equatable, Sendable {
     restrictions: [TransferSafetyRestriction],
     explanation: String
   ) {
+    self.init(
+      id: id, redactedName: redactedName, primaryTrackerHost: primaryTrackerHost,
+      disposition: disposition, hitAndRunEvaluation: hitAndRunEvaluation,
+      restrictions: restrictions, notices: [.detail(explanation)])
+  }
+
+  fileprivate init(
+    id: TorrentID,
+    redactedName: String,
+    primaryTrackerHost: String?,
+    disposition: TransferSafetyDisposition,
+    hitAndRunEvaluation: HitAndRunEvaluation?,
+    restrictions: [TransferSafetyRestriction],
+    notices: [Notice]
+  ) {
     self.id = id
     self.redactedName = redactedName
     self.primaryTrackerHost = primaryTrackerHost
     self.disposition = disposition
     self.hitAndRunEvaluation = hitAndRunEvaluation
     self.restrictions = restrictions
-    self.explanation = explanation
+    self.notices = notices
   }
 }
 
@@ -316,7 +371,11 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
     let restrictedCount = restrictedItems.count
     if restrictedCount > 0 {
       parts.append(
-        L10n.format("%lld task(s) require H&R or collision review.", restrictedCount)
+        L10n.plural(
+          restrictedCount,
+          singular: "%lld task requires H&R or collision review.",
+          plural: "%lld tasks require H&R or collision review."
+        )
       )
     }
     let missingCount = blockedItems.filter { $0.restrictions.contains(.taskMissing) }.count
@@ -326,7 +385,13 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
       parts.append(unavailable.explanation)
     }
     if missingCount > 0 {
-      parts.append(L10n.format("%lld task(s) are no longer on the server.", missingCount))
+      parts.append(
+        L10n.plural(
+          missingCount,
+          singular: "%lld task is no longer on the server.",
+          plural: "%lld tasks are no longer on the server."
+        )
+      )
     }
     if collisionProbeDidFail {
       parts.append(
@@ -948,7 +1013,7 @@ public struct MobileSafetyGuard: Sendable {
       )
       let evaluation = hitAndRunPolicy.evaluate(for: torrent)
       var restrictions: [TransferSafetyRestriction] = []
-      var explanations: [String] = []
+      var explanations: [TransferSafetyItem.Notice] = []
       var disposition: TransferSafetyDisposition = .eligible
 
       switch action {
@@ -956,35 +1021,35 @@ public struct MobileSafetyGuard: Sendable {
         if !torrent.telemetry.status {
           disposition = .blocked
           restrictions.append(.inventoryUnavailable)
-          explanations.append(L10n.string("Status unavailable"))
+          explanations.append(.key("Status unavailable"))
         } else if torrent.status.isPaused {
           disposition = .alreadySatisfied
-          explanations.append(L10n.string("Already paused."))
+          explanations.append(.key("Already paused."))
         } else if evaluation.isProtected && hitAndRunPolicy.confirmBeforePausingProtected {
           disposition = .restricted
           restrictions.append(.hitAndRunProtected(evaluation))
-          explanations.append(evaluation.detailedRemainingDescription)
+          explanations.append(.hitAndRun(evaluation))
         } else {
-          explanations.append(L10n.string("Eligible to pause."))
+          explanations.append(.key("Eligible to pause."))
         }
 
       case .resume:
         if ptSafeModeEnabled, let assessment = ptSafeAssessment, !assessment.isVerified {
           disposition = .blocked
           restrictions.append(.ptSafeModeNotVerified(assessment))
-          explanations.append(assessment.explanation)
+          explanations.append(.ptSafe(assessment.state))
         } else if torrent.telemetry.status && !torrent.status.isPaused {
           disposition = .alreadySatisfied
-          explanations.append(L10n.string("Task is already active."))
+          explanations.append(.key("Task is already active."))
         } else {
-          explanations.append(L10n.string("Eligible to resume."))
+          explanations.append(.key("Eligible to resume."))
         }
 
       case .remove(let deleteLocalData):
         if evaluation.requiresRemovalWarning {
           disposition = .restricted
           restrictions.append(.hitAndRunRemovalWarning(evaluation))
-          explanations.append(evaluation.detailedRemainingDescription)
+          explanations.append(.hitAndRun(evaluation))
         }
         if deleteLocalData {
           let targetCollisions = collisionsByTargetID[id] ?? []
@@ -1002,22 +1067,12 @@ public struct MobileSafetyGuard: Sendable {
                 collisionCount: targetCollisions.count
               )
             )
-            explanations.append(
-              L10n.format(
-                "Shares payload data with %lld other task(s).",
-                targetCollisions.count
-              )
-            )
+            explanations.append(.sharedPayload(targetCollisions.count))
             for (collision, name) in zip(targetCollisions, siblingNames) {
               let sibling = hitAndRunPolicy.evaluate(for: collision.siblingTorrent)
               guard sibling.requiresRemovalWarning else { continue }
               restrictions.append(.siblingRemovalWarning(collision.id, sibling))
-              explanations.append(
-                L10n.string(
-                  "A cross-seeded sibling sharing this payload is H&R-protected. Deleting local "
-                    + "files would break it."
-                ) + " " + name + " · " + sibling.detailedRemainingDescription
-              )
+              explanations.append(.sibling(name, sibling))
             }
           }
           if collisionProbeDidFail {
@@ -1026,14 +1081,19 @@ public struct MobileSafetyGuard: Sendable {
               collisionErrorMessage
               ?? L10n.string("Cross-seed collision verification was incomplete.")
             restrictions.append(.incompleteCollisionCheck(message: detail))
-            explanations.append(detail)
+            if let collisionErrorMessage {
+              explanations.append(
+                .detail(SensitiveTextRedactor.redactTrackerMessage(collisionErrorMessage)))
+            } else {
+              explanations.append(.key("Cross-seed collision verification was incomplete."))
+            }
           }
         }
         if explanations.isEmpty {
           explanations.append(
             deleteLocalData
-              ? L10n.string("Eligible to remove task and remote data.")
-              : L10n.string("Eligible to remove task only.")
+              ? .key("Eligible to remove task and remote data.")
+              : .key("Eligible to remove task only.")
           )
         }
       }
@@ -1045,7 +1105,7 @@ public struct MobileSafetyGuard: Sendable {
         disposition: disposition,
         hitAndRunEvaluation: evaluation,
         restrictions: restrictions,
-        explanation: SensitiveTextRedactor.redactTrackerMessage(explanations.joined(separator: " "))
+        notices: explanations
       )
     }
   }
