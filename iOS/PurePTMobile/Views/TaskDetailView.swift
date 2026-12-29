@@ -144,7 +144,10 @@ struct TaskDetailView: View {
       }
 
       if let diagnosis = detail.errorDiagnosis {
-        Section(L10n.string("Tracker Error Diagnosis")) {
+        Section(
+          diagnosis.matchedDictionaryEntry
+            ? L10n.string("Tracker Error Diagnosis") : L10n.string("Transfer Error")
+        ) {
           VStack(alignment: .leading, spacing: 6) {
             Label(diagnosis.title, systemImage: "exclamationmark.triangle.fill")
               .font(.subheadline.weight(.semibold))

@@ -1023,6 +1023,16 @@ struct PurePTMobileTests {
     #expect(zeroHours.errorMessage != nil)
   }
 
+  @Test("Default stub follows the configured inspector profile")
+  @MainActor
+  func testDefaultInspectorProfile() async {
+    let env = MobileAppEnvironment.stub()
+    let profile = ServerProfile(name: "Sample", host: "sample.invalid", engine: .qbittorrent)
+    let backend = env.backendFactory(profile)
+    #expect(await backend.currentProfile == profile)
+    #expect(backend.engineKind == .qbittorrent)
+  }
+
   @Test("MobileShellModel wires RemoteTaskController for inspect, cancel removal, and reset")
   @MainActor
   func testShellModelWiresTaskController() async throws {

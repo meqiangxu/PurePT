@@ -457,6 +457,7 @@ struct Issue341RemoteTaskControllerTests {
     #expect((await backend.stopCalls) == [[active.id]])
     #expect(refreshCount == 2)
 
+    await backend.setTorrents([makeFixtureTorrent(status: .stopped)])
     await controller.resume(expectedTorrentID: active.id, expectedServerID: profile.id)
     #expect((await backend.startCalls) == [[active.id]])
     #expect(refreshCount == 3)
@@ -1077,6 +1078,47 @@ struct Issue341RemoteTaskControllerTests {
       // The previous server never received the command.
     } catch {
       Issue.record("Unexpected error: \(error)")
+    }
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func externalStartAndDisappearanceRefreshList(engine: EngineKind) async {
+    let paused = makeFixtureTorrent(status: .stopped)
+    let active = makeFixtureTorrent(status: .seed)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [paused])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    var refreshes = 0
+    controller.onAfterMutation = { refreshes += 1 }
+    controller.open(torrentID: paused.id, initialTorrent: paused, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await backend.onNextInventory {
+      await backend.onNextInventory { await backend.setTorrents([active]) }
+    }
+    await controller.resume()
+    #expect((await backend.startCalls).isEmpty)
+    #expect(controller.feedback?.message == L10n.string("Task is already active."))
+    #expect(controller.detail?.canPause == true)
+    #expect(refreshes == 1)
+    await backend.setTorrents([])
+    await controller.reannounce()
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect(controller.detail == nil)
+    #expect(refreshes == 2)
+  }
+
+  @Test
+  func localFailuresAndPasskeyStatusKeepTheirMeaning() {
+    let local = makeFixtureTorrent(error: 3, errorString: "Missing files on disk.")
+    let diagnosis = TaskErrorDiagnosisPresentation.make(for: local)
+    #expect(diagnosis?.explanation == "Missing files on disk.")
+    #expect(diagnosis?.action == nil)
+    for message in ["Passkey unregistered", "Passkey is unregistered", "Passkey unauthorized"] {
+      let torrent = makeFixtureTorrent(error: 2, errorString: message)
+      let result = TaskErrorDiagnosisPresentation.make(for: torrent)
+      #expect(result?.redactedSourceMessage == message)
+      #expect(result?.entryID == "passkey_invalid")
     }
   }
 

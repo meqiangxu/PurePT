@@ -155,12 +155,16 @@ public struct TaskErrorDiagnosisPresentation: Equatable, Sendable {
         torrent.displayErrorMessage ?? L10n.string("Unknown tracker error", locale: locale))
       : redacted
     return TaskErrorDiagnosisPresentation(
-      title: L10n.string("Transfer Error", locale: locale),
+      title: torrent.error == 3
+        ? L10n.string("Local Error", locale: locale)
+        : L10n.string("Transfer Error", locale: locale),
       explanation: fallbackMessage,
-      action: L10n.string(
-        "Check tracker status and retry reannounce after resolving any connection issue.",
-        locale: locale
-      ),
+      action: torrent.error == 3
+        ? nil
+        : L10n.string(
+          "Check tracker status and retry reannounce after resolving any connection issue.",
+          locale: locale
+        ),
       redactedSourceMessage: fallbackMessage,
       matchedDictionaryEntry: false,
       entryID: nil,
@@ -974,7 +978,8 @@ public final class RemoteTaskController {
     detailLoadTask?.cancel()
     detailLoadGeneration &+= 1
     let preflight = detailLoadGeneration
-    let loaded = await loadDetail(expectedGeneration: expectedGen, loadGeneration: preflight)
+    let loaded = await loadDetail(
+      expectedGeneration: expectedGen, loadGeneration: preflight, refreshListIfMissing: true)
     guard expectedGen == sessionGeneration else { return }
     guard loaded, preflight == detailLoadGeneration, detail?.canReannounce == true,
       detailError == nil
@@ -1326,7 +1331,9 @@ public final class RemoteTaskController {
   // MARK: - Detail Loading
 
   @discardableResult
-  private func loadDetail(expectedGeneration: UInt64, loadGeneration: UInt64) async -> Bool {
+  private func loadDetail(
+    expectedGeneration: UInt64, loadGeneration: UInt64, refreshListIfMissing: Bool = false
+  ) async -> Bool {
     guard let torrentID = activeTorrentID,
       let server = activeServer,
       let backend = activeBackend
@@ -1370,6 +1377,7 @@ public final class RemoteTaskController {
         latestTorrent = nil
         detail = nil
         detailError = L10n.string("This task is no longer available on the server.")
+        if refreshListIfMissing { await onAfterMutation?() }
         return false
       }
       latestTorrent = torrent

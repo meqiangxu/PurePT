@@ -983,6 +983,9 @@ public struct MobileSafetyGuard: Sendable {
           disposition = .blocked
           restrictions.append(.ptSafeModeNotVerified(assessment))
           explanations.append(assessment.explanation)
+        } else if torrent.telemetry.status && !torrent.status.isPaused {
+          disposition = .alreadySatisfied
+          explanations.append(L10n.string("Task is already active."))
         } else {
           explanations.append(L10n.string("Eligible to resume."))
         }
