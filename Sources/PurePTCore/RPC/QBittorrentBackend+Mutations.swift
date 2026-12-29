@@ -374,6 +374,68 @@ extension QBittorrentBackend {
     return (torrents, match)
   }
 
+  /// Verifies ownership before applying mobile file selection on qBittorrent 5.2 or later.
+  ///
+  /// The daemon can acknowledge two overlapping uploads of the same hash.
+  func addForMobileSetup(
+    metadata: TorrentFileMetadata, downloadDir: String?, unwanted: [Int],
+    canSubmit: @escaping TorrentAddCheck
+  ) async throws -> AddTorrentResult? {
+    let epoch = profileEpoch
+    try await refreshVersionsIfNeeded(expectedEpoch: epoch)
+    // Version discovery is best effort. Only known legacy servers can omit verification.
+    let legacy =
+      cachedAppVersion.flatMap(QBittorrentWebAPIVersion.init(parsing:))
+      .map { $0 < QBittorrentWebAPIVersion(major: 5, minor: 2, patch: 0) }
+      ?? (cachedWebAPIVersion.map { $0 < QBittorrentWebAPIVersion(major: 2, minor: 15, patch: 0) }
+        ?? false)
+    guard let hash = metadata.infoHash else { return nil }
+    if legacy {
+      return try await addTorrent(
+        metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
+        labels: [], filesUnwanted: unwanted, canSubmit: canSubmit)
+    }
+
+    let marker = "PurePT-" + UUID().uuidString
+    let result = try await addTorrent(
+      metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
+      labels: [marker], filesUnwanted: [], canSubmit: canSubmit)
+    guard !result.isDuplicate else { return result }
+
+    let hashes = hash.count == 64 ? [hash, String(hash.prefix(40))] : [hash]
+    var match: QBittorrentTorrentPatch?
+    do {
+      for attempt in 0..<6 {
+        if attempt > 0 { try await retrySleep(100_000_000) }
+        let patches = try await fetchTorrentInfoPatches(
+          hashes: hashes, expectedEpoch: epoch, observeShareLimits: false)
+        match = patches.first { Self.torrentPatch($0, matchesExpectedInfoHash: hash) }
+        if match != nil { break }
+      }
+    } catch {
+      // The upload was acknowledged. Stop here if we cannot prove ownership.
+    }
+
+    // Remove only this upload's temporary tag. Never replace the server's other labels.
+    _ = try? await postForm(
+      endpoint: "torrents/deleteTags", fields: [("tags", marker)], expectedEpoch: epoch)
+    guard let match, let tags = match.tags else { return nil }
+    guard TorrentLabelUtility.parseInput(tags).contains(marker) else {
+      return AddTorrentResult(
+        id: result.id, transmissionID: 0, name: match.name ?? result.name,
+        hashString: hash, isDuplicate: true)
+    }
+    let ignored = Set(metadata.files.filter(\.isPadding).map(\.index))
+    let excluded = unwanted.filter { !ignored.contains($0) }
+    guard !excluded.isEmpty else { return result }
+    let target = try await applyUnwantedFilesForAddedTorrent(
+      canonicalID: result.id, hash: hash, displayName: result.name, metadata: metadata,
+      unwantedIndices: excluded, expectedEpoch: epoch)
+    return AddTorrentResult(
+      id: target, transmissionID: 0, name: result.name, hashString: target.rawValue,
+      isDuplicate: false)
+  }
+
   /// Applies download priorities for parsed metainfo file indices using path+size matching and
   /// bounded HTTP 404 retry when qBittorrent has not yet indexed `torrents/files`.
   func setParsedFilesPriority(

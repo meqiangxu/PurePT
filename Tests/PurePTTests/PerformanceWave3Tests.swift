@@ -462,6 +462,31 @@ struct PerformanceWave3Tests {
     #expect(store.pruneMutationCountForTesting == 1)
   }
 
+  @Test("Warm H&R filter caches observe tracker profile changes")
+  @MainActor
+  func observeTrackerProfileChanges() throws {
+    let (state, cleanup) = try makeAppState()
+    defer { cleanup() }
+    state.selectedFilter = .hitAndRun
+    _ = state.filteredTorrents
+    _ = state.visibleFilteredTorrentIDs
+    let changes = LockedCounter()
+    withObservationTracking {
+      _ = state.filteredTorrents
+    } onChange: {
+      changes.increment()
+    }
+    withObservationTracking {
+      _ = state.visibleFilteredTorrentIDs
+    } onChange: {
+      changes.increment()
+    }
+    _ = try state.upsertTrackerProfile(
+      TrackerProfile(displayName: "Site", hostRules: [TrackerHostRule(host: "x.test")])
+    ).get()
+    #expect(changes.value == 2)
+  }
+
   @Test("Idle-polling observation tracking and TorrentTableErrorTooltipCache redaction")
   @MainActor
   func observationIsolationAndTooltipCache() throws {

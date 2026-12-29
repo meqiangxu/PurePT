@@ -7,8 +7,17 @@ public protocol CredentialStoring: Sendable {
   func loadPassword(for profileID: UUID) throws -> String?
   /// Persists `password` for `profileID`, deleting it if empty.
   func savePassword(_ password: String, for profileID: UUID) throws
+  /// Explicitly replaces `password` for `profileID`, allowing ACL reset on authorization failure.
+  func replacePassword(_ password: String, for profileID: UUID) throws
   /// Deletes any stored password for `profileID`.
   func deletePassword(for profileID: UUID) throws
+}
+
+extension CredentialStoring {
+  /// Default explicit replacement delegating to `savePassword`.
+  public func replacePassword(_ password: String, for profileID: UUID) throws {
+    try savePassword(password, for: profileID)
+  }
 }
 
 /// Abstraction for persisting and loading arbitrary named secrets such as RSS feed URLs.
@@ -17,8 +26,75 @@ public protocol PushSecretStoring: Sendable {
   func loadSecret(forKey key: String) throws -> String?
   /// Persists `secret` for `key`, deleting it if empty.
   func saveSecret(_ secret: String, forKey key: String) throws
+  /// Explicitly replaces `secret` for `key`, allowing ACL reset on authorization failure.
+  func replaceSecret(_ secret: String, forKey key: String) throws
   /// Deletes any stored secret for `key`.
   func deleteSecret(forKey key: String) throws
+}
+
+extension PushSecretStoring {
+  /// Default explicit replacement delegating to `saveSecret`.
+  public func replaceSecret(_ secret: String, forKey key: String) throws {
+    try saveSecret(secret, forKey: key)
+  }
+}
+
+/// Structured classification of Keychain access failures without exposing secrets.
+public enum KeychainAccessFailureKind: String, Equatable, Hashable, Codable, Sendable {
+  /// Access was denied due to Keychain ACL or signing identity mismatch.
+  case denied
+  /// Keychain is locked or non-interactive helper access is not allowed.
+  case locked
+  /// User cancelled the Keychain authorization prompt.
+  case cancelled
+  /// Stored Keychain payload could not be decoded as valid UTF-8 data.
+  case invalidData
+  /// Any other unexpected Security framework error status.
+  case other
+}
+
+/// Classified, redacted representation of a failed Keychain read or write.
+public struct KeychainAccessFailure: Equatable, Hashable, Sendable {
+  /// Structured failure category.
+  public let kind: KeychainAccessFailureKind
+  /// Underlying Security framework status code when applicable.
+  public let status: OSStatus?
+  /// Human-readable redacted error message safe to display in UI and logs.
+  public let redactedMessage: String
+
+  /// Creates a classified Keychain access failure.
+  public init(kind: KeychainAccessFailureKind, status: OSStatus? = nil, redactedMessage: String) {
+    self.kind = kind
+    self.status = status
+    self.redactedMessage = SensitiveTextRedactor.redactSensitiveText(redactedMessage)
+  }
+
+  /// Classifies `error` if it originated from `KeychainCredentialStore`, otherwise returns `nil`.
+  public static func classify(_ error: Error) -> KeychainAccessFailure? {
+    guard let keychainError = error as? KeychainCredentialStoreError else {
+      return nil
+    }
+    let detail =
+      keychainError.errorDescription
+      ?? SensitiveTextRedactor.redactSensitiveText(keychainError.localizedDescription)
+    switch keychainError {
+    case .invalidData:
+      return KeychainAccessFailure(kind: .invalidData, status: nil, redactedMessage: detail)
+    case .unexpectedStatus(let status):
+      let kind: KeychainAccessFailureKind
+      switch status {
+      case errSecAuthFailed, errSecInteractionRequired:
+        kind = .denied
+      case errSecInteractionNotAllowed:
+        kind = .locked
+      case errSecUserCanceled:
+        kind = .cancelled
+      default:
+        kind = .other
+      }
+      return KeychainAccessFailure(kind: kind, status: status, redactedMessage: detail)
+    }
+  }
 }
 
 /// Errors surfaced by `KeychainCredentialStore`.
@@ -145,9 +221,14 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     try loadSecret(forKey: profileID.uuidString)
   }
 
-  /// Saves or deletes the RPC password for `profileID`.
+  /// Saves or deletes the RPC password for `profileID` without resetting Keychain ACLs.
   public func savePassword(_ password: String, for profileID: UUID) throws {
     try saveSecret(password, forKey: profileID.uuidString)
+  }
+
+  /// Explicitly replaces the RPC password for `profileID`, allowing ACL reset on denial.
+  public func replacePassword(_ password: String, for profileID: UUID) throws {
+    try replaceSecret(password, forKey: profileID.uuidString)
   }
 
   /// Deletes the RPC password stored for `profileID`.
@@ -169,8 +250,13 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     return try loadSecret(forKey: key, usingAccessGroup: nil)
   }
 
-  /// Saves a UTF-8 secret under `key`, deleting the entry if `secret` is empty.
+  /// Saves a UTF-8 secret under `key` without resetting ACLs, deleting if `secret` is empty.
   public func saveSecret(_ secret: String, forKey key: String) throws {
+    try saveSecret(secret, forKey: key, allowACLReset: false)
+  }
+
+  /// Explicitly replaces a UTF-8 secret under `key`, allowing ACL reset on authorization failure.
+  public func replaceSecret(_ secret: String, forKey key: String) throws {
     try saveSecret(secret, forKey: key, allowACLReset: true)
   }
 
@@ -306,6 +392,8 @@ public final class InMemoryCredentialStore: CredentialStoring, PushSecretStoring
   private var storage: [UUID: String]
   private var secretsStorage: [String: String]
   private var forcedLoadError: Error?
+  private var forcedLoadErrorsByProfileID: [UUID: Error] = [:]
+  private var forcedLoadErrorsByKey: [String: Error] = [:]
   private var forcedSaveError: Error?
   private var forcedDeleteError: Error?
 
@@ -315,19 +403,26 @@ public final class InMemoryCredentialStore: CredentialStoring, PushSecretStoring
     initialSecrets: [String: String] = [:],
     forcedLoadError: Error? = nil,
     forcedSaveError: Error? = nil,
-    forcedDeleteError: Error? = nil
+    forcedDeleteError: Error? = nil,
+    forcedLoadErrorsByProfileID: [UUID: Error] = [:],
+    forcedLoadErrorsByKey: [String: Error] = [:]
   ) {
     self.storage = initialPasswords
     self.secretsStorage = initialSecrets
     self.forcedLoadError = forcedLoadError
     self.forcedSaveError = forcedSaveError
     self.forcedDeleteError = forcedDeleteError
+    self.forcedLoadErrorsByProfileID = forcedLoadErrorsByProfileID
+    self.forcedLoadErrorsByKey = forcedLoadErrorsByKey
   }
 
-  /// Loads the password for `profileID`, or throws `forcedLoadError` if configured.
+  /// Loads the password for `profileID`, or throws any configured forced load error.
   public func loadPassword(for profileID: UUID) throws -> String? {
     lock.lock()
     defer { lock.unlock() }
+    if let profileError = forcedLoadErrorsByProfileID[profileID] {
+      throw profileError
+    }
     if let forcedLoadError {
       throw forcedLoadError
     }
@@ -358,6 +453,35 @@ public final class InMemoryCredentialStore: CredentialStoring, PushSecretStoring
     storage.removeValue(forKey: profileID)
   }
 
+  /// Overrides the global forced error thrown by `loadPassword` / `loadSecret`.
+  public func setForcedLoadError(_ error: Error?) {
+    lock.lock()
+    defer { lock.unlock() }
+    forcedLoadError = error
+  }
+
+  /// Overrides the forced error thrown by `loadPassword` for a specific `profileID`.
+  public func setForcedLoadError(_ error: Error?, for profileID: UUID) {
+    lock.lock()
+    defer { lock.unlock() }
+    if let error {
+      forcedLoadErrorsByProfileID[profileID] = error
+    } else {
+      forcedLoadErrorsByProfileID.removeValue(forKey: profileID)
+    }
+  }
+
+  /// Overrides the forced error thrown by `loadSecret` for a specific `key`.
+  public func setForcedLoadError(_ error: Error?, forKey key: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    if let error {
+      forcedLoadErrorsByKey[key] = error
+    } else {
+      forcedLoadErrorsByKey.removeValue(forKey: key)
+    }
+  }
+
   /// Overrides the forced error thrown by `savePassword` / `saveSecret`.
   public func setForcedSaveError(_ error: Error?) {
     lock.lock()
@@ -379,10 +503,13 @@ public final class InMemoryCredentialStore: CredentialStoring, PushSecretStoring
     return storage
   }
 
-  /// Loads a named secret, or throws `forcedLoadError` if configured.
+  /// Loads a named secret, or throws any configured forced load error.
   public func loadSecret(forKey key: String) throws -> String? {
     lock.lock()
     defer { lock.unlock() }
+    if let keyError = forcedLoadErrorsByKey[key] {
+      throw keyError
+    }
     if let forcedLoadError {
       throw forcedLoadError
     }

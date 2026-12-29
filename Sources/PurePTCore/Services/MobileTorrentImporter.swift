@@ -444,6 +444,8 @@ public enum MobileImportSubmissionOutcome: Equatable, Sendable {
   case duplicate(existing: AddTorrentResult, explanation: String)
   /// Connection was lost or timed out during submission; user should refresh before retrying.
   case uncertainAfterConnectionLoss(infoHash: String?, explanation: String)
+  /// The daemon accepted the upload request but did not establish which transfer was created.
+  case unconfirmedUpload
   /// Submission was cancelled before RPC dispatch.
   case cancelled
 }
@@ -748,6 +750,9 @@ public enum MobileTorrentImporter: Sendable {
     guard await backend.profileSnapshot == snapshot,
       await backend.sessionSyncState == confirmedSession
     else { throw .serverChanged }
+    if let allowed = BackendProfileBinding.submissionAllowed, !(await allowed()) {
+      throw .serverChanged
+    }
     if let existing {
       let safeResult = sanitizedResult(
         AddTorrentResult(
@@ -797,14 +802,24 @@ public enum MobileTorrentImporter: Sendable {
                 && preview.fileSelection.isPartialSelection(allFiles: metadata.files))
             let addPaused = needsSetup || !preview.startImmediately
 
-            let rawResult = try await backend.addTorrent(
-              metainfoBase64: metadata.metainfoBase64,
-              downloadDir: normalizedDir,
-              paused: addPaused,
-              labels: [],
-              filesUnwanted: unwanted,
-              canSubmit: canSubmit
-            )
+            let rawResult: AddTorrentResult
+            if needsSetup, let qb = backend as? QBittorrentBackend {
+              guard
+                let verified = try await qb.addForMobileSetup(
+                  metadata: metadata, downloadDir: normalizedDir, unwanted: unwanted,
+                  canSubmit: canSubmit)
+              else { return .unconfirmedUpload }
+              rawResult = verified
+            } else {
+              rawResult = try await backend.addTorrent(
+                metainfoBase64: metadata.metainfoBase64,
+                downloadDir: normalizedDir,
+                paused: addPaused,
+                labels: [],
+                filesUnwanted: unwanted,
+                canSubmit: canSubmit
+              )
+            }
             var result = sanitizedResult(
               rawResult,
               fallbackTitle: preview.prepared.displayName,
@@ -863,11 +878,44 @@ public enum MobileTorrentImporter: Sendable {
 
               if preview.startImmediately {
                 do {
+                  // Discovery flags can change without a session rotation during file setup.
+                  let pausedWarning = L10n.string(
+                    "Transfer added paused. Verify PT Safe Mode before starting it.")
+                  if safetyGuard.ptSafeModeEnabled {
+                    let verification = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+                      using: backend, enforceIfUnsafe: false, timeout: timeout)
+                    guard verification.assessment.isVerified else {
+                      return .added(result: result, warningMessage: pausedWarning)
+                    }
+                  }
                   guard await authorizeStart() else {
-                    return .added(result: result, warningMessage: safetyMessage)
+                    return .added(result: result, warningMessage: pausedWarning)
                   }
                   try Task.checkCancellation()
-                  try await backend.startTorrents(ids: [result.id])
+                  // Both transports can suspend or retry after startTorrents is called.
+                  let parentCheck = BackendProfileBinding.submissionAllowed
+                  let check: TorrentAddCheck = {
+                    if let parentCheck, !(await parentCheck()) { return false }
+                    return await canSubmit()
+                  }
+                  do {
+                    try await BackendProfileBinding.$submissionAllowed.withValue(check) {
+                      try await backend.startTorrents(ids: [result.id])
+                    }
+                  } catch TransmissionRPCError.profileChanged {
+                    if !(await authorizeStart()) {
+                      return .added(result: result, warningMessage: pausedWarning)
+                    }
+                    throw TransmissionRPCError.profileChanged
+                  }
+                } catch is URLError, TransmissionRPCError.networkError, is CancellationError {
+                  return .added(
+                    result: result,
+                    warningMessage: L10n.string(
+                      "Transfer added. It may already be running. "
+                        + "Refresh Transfers to check its status."
+                    )
+                  )
                 } catch {
                   let detail = SafetyRedactor.redactError(error, secrets: secrets)
                   return .added(
@@ -1174,6 +1222,7 @@ public final class MobileTorrentImportCoordinator {
 
   private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   private let safetyGuardProvider: @MainActor () -> MobileSafetyGuard
+  private let profileIsCurrent: @MainActor @Sendable (ServerProfile) -> Bool
   private let entryPoint: SafetyEntryPoint
   private var trackedTempFiles: [URL] = []
   // One main-actor reservation spans every window, including paused post-add setup.
@@ -1188,8 +1237,10 @@ public final class MobileTorrentImportCoordinator {
   public init(
     backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
     safetyGuardProvider: @escaping @MainActor () -> MobileSafetyGuard,
-    entryPoint: SafetyEntryPoint = .manualImport
+    entryPoint: SafetyEntryPoint = .manualImport,
+    profileIsCurrent: @escaping @MainActor @Sendable (ServerProfile) -> Bool = { _ in true }
   ) {
+    self.profileIsCurrent = profileIsCurrent
     self.backendFactory = backendFactory
     self.safetyGuardProvider = safetyGuardProvider
     self.entryPoint = entryPoint
@@ -1230,7 +1281,7 @@ public final class MobileTorrentImportCoordinator {
     let safetyGuard = safetyGuardProvider()
 
     do {
-      let preview = try await runOperation { [entryPoint] in
+      let preview = try await runOperation(profile: profile) { [entryPoint] in
         try await MobileTorrentImporter.preparePreview(
           input: input,
           destinationDir: destinationDir,
@@ -1315,7 +1366,7 @@ public final class MobileTorrentImportCoordinator {
     let safetyGuard = safetyGuardProvider()
 
     do {
-      let outcome = try await runOperation { [self, entryPoint] in
+      let outcome = try await runOperation(profile: profile) { [self, entryPoint] in
         try await MobileTorrentImporter.submit(
           preview: preview,
           entryPoint: entryPoint,
@@ -1351,12 +1402,21 @@ public final class MobileTorrentImportCoordinator {
   }
 
   private func runOperation<T: Sendable>(
+    profile: ServerProfile,
     _ operation: @escaping @MainActor () async throws -> T
   ) async throws -> T {
     let token = generation
+    let parentCheck = BackendProfileBinding.submissionAllowed
+    let check: TorrentAddCheck = { [profileIsCurrent] in
+      if let parentCheck, !(await parentCheck()) { return false }
+      return await profileIsCurrent(profile)
+    }
     let task = Task {
       try Task.checkCancellation()
-      return try await operation()
+      guard await check() else { throw MobileImportValidationError.serverChanged }
+      return try await BackendProfileBinding.$submissionAllowed.withValue(check) {
+        try await operation()
+      }
     }
     cancelOperation = { task.cancel() }
     defer {

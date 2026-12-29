@@ -292,11 +292,40 @@ public enum DaemonSafetyOperations: Sendable {
     }
   }
 
+  /// Loads full tracker lists for qBittorrent targets before checking linked protection.
+  ///
+  /// The summary can report only the working tracker. Preserve selection and order.
+  public static func loadTargetsWithTrackers(
+    _ targets: [Torrent], using backend: any TorrentBackend, includePaused: Bool = false
+  ) async throws -> [Torrent] {
+    let ids = targets.filter { includePaused || !$0.status.isPaused }.map(\.id)
+    guard !ids.isEmpty else { return targets }
+    let details = try await backend.getTorrents(ids: ids)
+    let byID = Dictionary(grouping: details, by: \.id)
+    return try targets.map { target in
+      if !includePaused && target.status.isPaused { return target }
+      guard let matches = byID[target.id], matches.count == 1, let torrent = matches.first else {
+        throw TransmissionRPCError.decodingError(
+          L10n.string("Could not verify all trackers.")
+        )
+      }
+      // The inspector may reuse a cached snapshot. Keep the fresh list's progress,
+      // ratio and status. Fill unknown privacy only when the inspector can confirm it.
+      return target.withInspectorDetails(
+        files: target.files, fileStats: target.fileStats, peers: target.peers,
+        trackerStats: torrent.trackerStats,
+        confirmedPrivacy: target.isPrivateUnknown && !torrent.isPrivateUnknown
+          ? torrent.isPrivate : nil
+      )
+    }
+  }
+
   /// Partitions `targets` into pausable, already-paused, and H&R-blocked torrents.
   public static func partitionForPause(
     targets: [Torrent],
     policy: HitAndRunPolicy,
-    includeProtected: Bool = false
+    includeProtected: Bool = false,
+    trackerProfiles: [TrackerProfile] = []
   ) -> HitAndRunPausePartition {
     var pausable: [Torrent] = []
     var alreadyPaused: [Torrent] = []
@@ -308,7 +337,7 @@ public enum DaemonSafetyOperations: Sendable {
         alreadyPaused.append(torrent)
         continue
       }
-      let evaluation = policy.evaluate(for: torrent)
+      let evaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       if evaluation.isProtected && !allowProtected {
         blockedProtected.append((torrent, evaluation))
         continue

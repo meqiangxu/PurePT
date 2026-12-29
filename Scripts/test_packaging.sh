@@ -3252,6 +3252,71 @@ EOF
   done
 }
 
+test_helper_and_host_entitlement_guardrails() {
+  echo "==> Testing smoke_test_app.sh entitlement guardrails..."
+  local fixture_bin="${TEST_TMP_DIR}/entitled-helper"
+  cp /bin/echo "${fixture_bin}"
+  local bad_kc_plist="${TEST_TMP_DIR}/bad-kc.entitlements"
+  cat <<'EOF' >"${bad_kc_plist}"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>TEAMID1234.com.purept.shared</string>
+  </array>
+</dict>
+</plist>
+EOF
+  codesign --force --sign - --entitlements "${bad_kc_plist}" \
+    "${fixture_bin}" >/dev/null 2>&1
+
+  assert_fails "reject unexpected keychain-access-groups" \
+    bash -c 'source "$1"; validate_binary_entitlements "fixture" "$2" 1' \
+    _ "${SMOKE_SCRIPT}" "${fixture_bin}"
+
+  assert_fails "report failed entitlement inspection" \
+    bash -c 'source "$1"; validate_binary_entitlements "missing" "$2" 1' \
+    _ "${SMOKE_SCRIPT}" "${TEST_TMP_DIR}/missing-helper"
+
+  local host="${TEST_TMP_DIR}/ordinary-host"
+  mkdir -p "${host}/Contents/Helpers"
+  cp /bin/echo "${host}/Contents/Helpers/purept"
+  cp /bin/echo "${host}/Contents/Helpers/purept-mcp"
+  local group="TEAMID1234.group.com.purept.shared"
+  local check_host='
+    source "$1"
+    codesign() {
+      if [[ "$5" == */ordinary-host ]]; then
+        cat "$fixture"
+      fi
+    }
+    fixture="$3"
+    validate_helper_entitlements "$2"
+  '
+  local host_ent="${TEST_TMP_DIR}/ordinary-host.entitlements"
+  sed 's/keychain-access-groups/com.apple.security.application-groups/;
+    s/TEAMID1234.com.purept.shared/TEAMID1234.group.com.purept.shared/' \
+    "${bad_kc_plist}" >"${host_ent}"
+  assert_fails "reject unconfigured host App Group" \
+    bash -c "${check_host}" _ "${SMOKE_SCRIPT}" "${host}" "${host_ent}"
+  /usr/libexec/PlistBuddy -c "Add :PurePTAppGroupIdentifier string ${group}" \
+    "${host}/Contents/Info.plist"
+  bash -c "${check_host}" _ "${SMOKE_SCRIPT}" "${host}" "${host_ent}"
+  /usr/libexec/PlistBuddy -c "Set :PurePTAppGroupIdentifier unrelated" \
+    "${host}/Contents/Info.plist"
+  assert_fails "reject mismatched host App Group" \
+    bash -c "${check_host}" _ "${SMOKE_SCRIPT}" "${host}" "${host_ent}"
+
+  local clean_bin="${TEST_TMP_DIR}/clean-helper"
+  cp /bin/echo "${clean_bin}"
+  codesign --force --sign - "${clean_bin}" >/dev/null 2>&1
+  bash -c 'source "$1"; validate_binary_entitlements "clean" "$2" 1' \
+    _ "${SMOKE_SCRIPT}" "${clean_bin}"
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -3281,6 +3346,7 @@ main() {
   test_sparkle_signing_and_plist_validation
   test_generate_appcast
   test_entitlements_and_widget_bundling
+  test_helper_and_host_entitlement_guardrails
 
   echo "✅ All packaging, signing, and notarization tests passed."
 }

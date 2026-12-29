@@ -24,7 +24,10 @@ final class AppState {
 
   var profiles: [ServerProfile] {
     didSet {
-      if !isApplyingSettingsRestore { persistProfiles() }
+      if !isApplyingSettingsRestore {
+        holdChangedTrackerDestinations(previousServers: oldValue)
+        persistProfiles()
+      }
       rebuildProfilesByID()
       discardInvalidWatchImports()
       syncFleetTelemetryCaches()
@@ -125,7 +128,32 @@ final class AppState {
         invalidateFilteredTorrentsCache()
         syncStructuralSummaryCaches()
         reconcileInspectedSelection()
-        pushEventTracker.rebaselineHitAndRunStatuses(torrents, policy: hitAndRunPolicy)
+        pushEventTracker.rebaselineHitAndRunStatuses(
+          torrents,
+          policy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles
+        )
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
+      }
+    }
+  }
+
+  var trackerProfilesUnreadable = false
+  var trackerProfiles: [TrackerProfile] {
+    didSet {
+      if trackerProfiles != oldValue {
+        reclaimInputsRevision &+= 1
+        cachedReclaimReport = nil
+        cancelActiveReclaimReportBuild()
+        rebuildHitAndRunEvaluations()
+        invalidateFilteredTorrentsCache()
+        syncStructuralSummaryCaches()
+        reconcileInspectedSelection()
+        pushEventTracker.rebaselineHitAndRunStatuses(
+          torrents,
+          policy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles
+        )
         publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
     }
@@ -182,6 +210,23 @@ final class AppState {
   var lastPushDeliveryError: String? {
     get { notificationsPush.lastPushDeliveryError }
     set { notificationsPush.lastPushDeliveryError = newValue }
+  }
+  var pushCredentialFailures: [UUID: KeychainAccessFailure] {
+    get { notificationsPush.pushCredentialFailures }
+    set { notificationsPush.pushCredentialFailures = newValue }
+  }
+  var rssCredentialFailures: [UUID: KeychainAccessFailure] {
+    get { rssWatcher.rssCredentialFailures }
+    set { rssWatcher.rssCredentialFailures = newValue }
+  }
+  var isKeychainRecoverySheetPresented: Bool = false
+  var hasKeychainRecoveryIssues: Bool {
+    !serverCredentialFailures.isEmpty
+      || !rssCredentialFailures.isEmpty
+      || !pushCredentialFailures.isEmpty
+  }
+  var keychainRecoveryIssueCount: Int {
+    serverCredentialFailures.count + rssCredentialFailures.count + pushCredentialFailures.count
   }
 
   var trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy {
@@ -1109,7 +1154,10 @@ final class AppState {
   @ObservationIgnored var pollingBackoff = PollingBackoffPolicy()
   @ObservationIgnored var pendingCredentialMigrationIDs: Set<UUID> = []
   @ObservationIgnored var pendingCredentialSaveIDs: Set<UUID> = []
-  var failedCredentialLoadIDs: Set<UUID> = []
+  var serverCredentialFailures: [UUID: KeychainAccessFailure] = [:]
+  var failedCredentialLoadIDs: Set<UUID> {
+    Set(serverCredentialFailures.keys)
+  }
   @ObservationIgnored var suppressPendingCredentialRetryInPersist: Bool = false
   @ObservationIgnored var portTestGeneration: Int = 0
   @ObservationIgnored var lastTestedPeerPort: Int?
@@ -1209,6 +1257,7 @@ final class AppState {
     static let ptSafeModeEnabled = AppPersistenceKeys.ptSafeModeEnabled
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
     static let hitAndRunPolicy = AppPersistenceKeys.hitAndRunPolicy
+    static let trackerProfiles = AppPersistenceKeys.trackerProfiles
     static let reclaimCriteria = "PurePT.reclaimCriteria"
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let rssFeeds = "PurePT.rssFeeds"
@@ -1439,11 +1488,11 @@ final class AppState {
 
     let loadedProfiles: [ServerProfile]
     let pendingMigrations: Set<UUID>
-    let failedLoads: Set<UUID>
+    let failedLoadsByID: [UUID: KeychainAccessFailure]
     if let profiles, !profiles.isEmpty {
       loadedProfiles = profiles
       pendingMigrations = []
-      failedLoads = []
+      failedLoadsByID = [:]
     } else {
       let result = Self.loadProfiles(
         from: userDefaults,
@@ -1451,10 +1500,20 @@ final class AppState {
       )
       loadedProfiles = result.profiles
       pendingMigrations = result.pendingMigrationIDs
-      failedLoads = result.failedLoadIDs
+      var classified = result.failedLoadsByID
+      for id in result.failedLoadIDs where classified[id] == nil {
+        classified[id] = KeychainAccessFailure(
+          kind: .other,
+          status: nil,
+          redactedMessage: L10n.string(
+            "Saved password could not be read from local Keychain. Retry access or replace it."
+          )
+        )
+      }
+      failedLoadsByID = classified
     }
     self.pendingCredentialMigrationIDs = pendingMigrations
-    self.failedCredentialLoadIDs = failedLoads
+    self.serverCredentialFailures = failedLoadsByID
     self.profiles = loadedProfiles
 
     let shouldPresentOnboarding = Self.shouldPresentOnboardingOnLaunch(userDefaults: userDefaults)
@@ -1490,6 +1549,13 @@ final class AppState {
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
+    do {
+      self.trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+    } catch {
+      self.trackerProfiles = []
+      self.trackerProfilesUnreadable = true
+      Self.logger.error("Could not load stored tracker profiles")
+    }
     self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
     self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)
@@ -1601,7 +1667,10 @@ final class AppState {
         ),
         style: .error
       )
-    } else if !failedLoads.isEmpty {
+    } else if !failedLoadsByID.isEmpty {
+      if let failure = failedLoadsByID[resolvedProfileID] {
+        connectionState = .disconnected(failure.redactedMessage)
+      }
       showNotice(
         L10n.string(
           "Could not read RPC password from Keychain. Re-enter password or check Keychain access."

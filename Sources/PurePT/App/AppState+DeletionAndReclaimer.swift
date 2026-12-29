@@ -79,10 +79,61 @@ extension AppState {
     return task
   }
 
+  /// Share tracker inspection across report rebuilds caused by ordinary progress updates.
+  private func refreshReclaimTrackers() async -> Bool {
+    let epoch = connectionEpoch
+    if let snapshot = removalReclaimer.trackerSnapshot, snapshot.epoch == epoch,
+      snapshot.expires > nowProvider(), snapshot.hosts == torrentsByID.mapValues(\.allTrackerHosts)
+    {
+      return true
+    }
+    if let active = removalReclaimer.trackerRefresh, active.epoch == epoch {
+      let success = await active.task.value
+      guard connectionEpoch == epoch, !Task.isCancelled else { return false }
+      // A replacement report can join a scan started before a torrent was added.
+      // Only reuse the result if it covered the current inventory.
+      if active.ids != Set(torrentsByID.keys) {
+        return await refreshReclaimTrackers()
+      }
+      return success
+    }
+
+    // A view task can be cancelled on the next poll. Keep this shared request alive
+    // independently, but cancel it when leaving the server.
+    let ids = Set(torrentsByID.keys)
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return false }
+      defer {
+        if self.removalReclaimer.trackerRefresh?.epoch == epoch {
+          self.removalReclaimer.trackerRefresh = nil
+        }
+      }
+      guard await self.verifiedTrackerTargets(self.torrents, epoch: epoch) != nil,
+        self.connectionEpoch == epoch, ids == Set(self.torrentsByID.keys),
+        !Task.isCancelled
+      else { return false }
+      // Match qBittorrent's one-minute tracker cache. Actual removals always fetch again.
+      self.removalReclaimer.trackerSnapshot = (
+        epoch, self.torrentsByID.mapValues(\.allTrackerHosts),
+        self.nowProvider().addingTimeInterval(60)
+      )
+      return true
+    }
+    removalReclaimer.trackerRefresh = (epoch, ids, task)
+    let success = await task.value
+    return success && connectionEpoch == epoch && !Task.isCancelled
+  }
+
   func loadReclaimReport(
     criteria: ReclaimCriteria? = nil,
     now: Date? = nil
   ) async -> ReclaimReport? {
+    if needsLinkedTrackerDetails,
+      cachedReclaimReportIfFresh(criteria: criteria, now: now) == nil,
+      !(await refreshReclaimTrackers())
+    {
+      return nil
+    }
     let usesLiveClock = (now == nil)
     let requestKey = currentReclaimReportRequestKey(criteria: criteria, now: now)
     if usesLiveClock, relativeDateReferenceMinute != requestKey.referenceNow {
@@ -105,6 +156,7 @@ extension AppState {
       let newToken = nextReclaimBuildToken
       let torrentsSnapshot = torrents
       let policySnapshot = hitAndRunPolicy
+      let trackerProfilesSnapshot = trackerProfiles
       let hrEvaluationsSnapshot = hitAndRunEvaluationsByID
       let existingGroups = reusablePayloadGroups(for: requestKey)
       let testHook = reclaimReportBuildHookForTesting
@@ -144,6 +196,7 @@ extension AppState {
             now: requestKey.referenceNow,
             hitAndRunEvaluationsByID: hrEvaluationsSnapshot,
             precomputedPayloadGroups: groups,
+            trackerProfiles: trackerProfilesSnapshot,
             checkCancellation: { try Task.checkCancellation() }
           )
           return ReclaimBuildOutput(
@@ -271,7 +324,8 @@ extension AppState {
       criteria: requestKey.criteria,
       now: requestKey.referenceNow,
       hitAndRunEvaluationsByID: hitAndRunEvaluationsByID,
-      precomputedPayloadGroups: groups
+      precomputedPayloadGroups: groups,
+      trackerProfiles: trackerProfiles
     )
     cachedReclaimReport = CachedReclaimReport(
       key: requestKey,
@@ -289,6 +343,7 @@ extension AppState {
     guard !orderedIDs.isEmpty else { return nil }
     let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
     guard liveTargets.count == orderedIDs.count else { return nil }
+    guard canVerifyTrackerProtection(for: liveTargets) else { return nil }
     let requiresWarning = liveTargets.contains {
       hitAndRunEvaluation(for: $0).requiresRemovalWarning
     }
@@ -319,6 +374,7 @@ extension AppState {
     guard !orderedIDs.isEmpty else { return nil }
     let liveTargets = orderedIDs.compactMap { torrentsByID[$0] }
     guard liveTargets.count == orderedIDs.count else { return nil }
+    guard canVerifyTrackerProtection(for: liveTargets) else { return nil }
     let epoch = connectionEpoch
     let payloadRevision = payloadGroupingRevision
     let requiresWarning = liveTargets.contains {
@@ -372,7 +428,8 @@ extension AppState {
   }
 
   func canConfirmReclaimRemoval(_ request: PendingRemovalRequest) async -> Bool {
-    guard request.reclaimConnectionEpoch == connectionEpoch,
+    guard canVerifyTrackerProtection(for: liveTorrents(for: request)),
+      request.reclaimConnectionEpoch == connectionEpoch,
       hasAllRemovalTargets(for: request),
       await loadReclaimReport() != nil,
       request.reclaimConnectionEpoch == connectionEpoch,

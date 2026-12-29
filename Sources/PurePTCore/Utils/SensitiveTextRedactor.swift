@@ -179,9 +179,14 @@ public enum SensitiveTextRedactor: Sendable {
     return try? NSRegularExpression(pattern: pattern)
   }()
 
+  // Handle grouped tracker credentials before colon and equals parsing splits the group.
+  private static let groupedPasskeyRegex = try? NSRegularExpression(
+    pattern: #"(?i)(\bpass[_-]?key[ \t]*[:=]?[ \t]*)(?:\([^\r\n)]*\)|\[[^\r\n\]]*\]|\{[^\r\n}]*\})"#
+  )
+
   private static let spaceKeyValueRegex: NSRegularExpression? = {
     let pattern =
-      #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+)"#
+      #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+(?:[\(\[\{][ \t]*)?)"#
       + #"(?:(['"])((?:\\.|(?!\3)"# + nonBackslashSingleLineChar + #")+)\3"#
       + #"|([^\s"',);\]{}#:=]+))"#
     return try? NSRegularExpression(pattern: pattern)
@@ -481,6 +486,7 @@ public enum SensitiveTextRedactor: Sendable {
     result = replaceRegex(authHeaderRegex, in: result, template: "$1REDACTED")
     let tokens = isTransferTitle ? transferTitleTokenRegex ?? bearerTokenRegex : bearerTokenRegex
     result = replaceRegex(tokens, in: result, template: "$1REDACTED")
+    result = replaceRegex(groupedPasskeyRegex, in: result, template: "$1REDACTED")
     result = redactJSONKeyValuePairs(in: result)
     result = redactColonKeyValuePairs(in: result)
     result = redactSpaceDelimitedSecrets(in: result)
@@ -488,10 +494,11 @@ public enum SensitiveTextRedactor: Sendable {
     return result
   }
 
-  // Fast-path scan checking whether input contains `/`, `:`, `=`, `@`, or whitespace.
+  // Scan for URL delimiters, whitespace or opening brackets before applying regexes.
   private static func mayContainSensitiveTokens(_ text: String) -> Bool {
     var hasNonASCII = false
     for byte in text.utf8 {
+      if byte == 0x28 || byte == 0x5B || byte == 0x7B { return true }
       if byte == 0x2F || byte == 0x3A || byte == 0x3D || byte == 0x40 || byte <= 0x20 {
         return true
       }
@@ -1128,9 +1135,36 @@ public enum SensitiveTextRedactor: Sendable {
     redactMatchedURLs(in: text, using: schemelessHostURLRegex)
   }
 
+  private static let trackerPasskeyRegex = try? NSRegularExpression(
+    pattern: #"(?i)(\bpass[_-]?key(?:\s+is\b)?[\s:：=]+)([a-z0-9_+/-]{12,})"#
+  )
+
+  /// Tracker messages can embed download URLs whose path contains a private key.
+  static func redactTrackerMessage(_ message: String) -> String {
+    var result = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    for regex in [urlMatchRegex, schemelessUserinfoURLRegex, schemelessHostURLRegex] {
+      result = redactMatchedURLs(in: result, using: regex, isKnownTrackerURL: true)
+    }
+    if let regex = trackerPasskeyRegex {
+      let range = NSRange(result.startIndex..., in: result)
+      for match in regex.matches(in: result, range: range).reversed() {
+        guard let token = Range(match.range(at: 2), in: result) else { continue }
+        if benignSecretStatusWords.contains(result[token].lowercased()),
+          let prefix = Range(match.range(at: 1), in: result),
+          !result[prefix].contains(where: { ":：=".contains($0) })
+        {
+          continue
+        }
+        result.replaceSubrange(token, with: "REDACTED")
+      }
+    }
+    return redactSensitiveText(redactSchemelessPaths(in: result, isKnownTrackerURL: true))
+  }
+
   private static func redactMatchedURLs(
     in text: String,
-    using regex: NSRegularExpression?
+    using regex: NSRegularExpression?,
+    isKnownTrackerURL: Bool = false
   ) -> String {
     guard let regex else { return text }
     let nsText = text as NSString
@@ -1142,7 +1176,7 @@ public enum SensitiveTextRedactor: Sendable {
       guard let range = Range(match.range, in: output) else { continue }
       let rawCandidate = String(output[range])
       let (urlPart, trailing) = splitTrailingPunctuation(rawCandidate)
-      let redacted = redactURL(urlPart, isKnownTrackerURL: false) + trailing
+      let redacted = redactURL(urlPart, isKnownTrackerURL: isKnownTrackerURL) + trailing
       if redacted != rawCandidate {
         output.replaceSubrange(range, with: redacted)
       }
@@ -1150,7 +1184,9 @@ public enum SensitiveTextRedactor: Sendable {
     return output
   }
 
-  private static func redactSchemelessPaths(in text: String) -> String {
+  private static func redactSchemelessPaths(in text: String, isKnownTrackerURL: Bool = false)
+    -> String
+  {
     guard let regex = schemelessPathRegex else { return text }
     let nsText = text as NSString
     let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -1161,7 +1197,7 @@ public enum SensitiveTextRedactor: Sendable {
       guard let range = Range(match.range, in: output) else { continue }
       let rawPath = String(output[range])
       let (pathPart, trailing) = splitTrailingPunctuation(rawPath)
-      let redacted = redactPath(pathPart, isKnownTrackerURL: false) + trailing
+      let redacted = redactPath(pathPart, isKnownTrackerURL: isKnownTrackerURL) + trailing
       if redacted != rawPath {
         output.replaceSubrange(range, with: redacted)
       }
@@ -1278,6 +1314,13 @@ public enum SensitiveTextRedactor: Sendable {
         let keyRange = Range(match.range(at: 1), in: text),
         isSensitiveParamName(String(text[keyRange]))
       {
+        // A rejected value can itself be a key, as in "passkey ( token ... )".
+        if let valueRange = Range(match.range(at: 5), in: text),
+          !isLikelySpaceDelimitedSecretToken(String(text[valueRange]))
+        {
+          searchLocation = match.range(at: 1).upperBound
+          continue
+        }
         matches.append(match)
         searchLocation = max(match.range.upperBound, searchLocation + 1)
       } else {
@@ -1308,9 +1351,7 @@ public enum SensitiveTextRedactor: Sendable {
         }
         let quote = String(output[quoteRange])
         output.replaceSubrange(fullRange, with: "\(key)\(sep)\(quote)REDACTED\(quote)")
-      } else if let valRange = Range(match.range(at: 5), in: output) {
-        let value = String(output[valRange])
-        guard isLikelySpaceDelimitedSecretToken(value) else { continue }
+      } else {
         output.replaceSubrange(fullRange, with: "\(key)\(sep)REDACTED")
       }
     }

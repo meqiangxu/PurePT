@@ -138,8 +138,8 @@ struct KeychainCredentialStoreTests {
     }
   }
 
-  @Test("ACL errSecAuthFailed on SecItemUpdate deletes stale item and re-adds cleanly")
-  func aclAuthFailedRecoversViaDeleteAndAdd() throws {
+  @Test("Default savePassword fails closed on errSecAuthFailed without deleting item")
+  func aclAuthFailedFailsClosedByDefault() throws {
     let log = MockKeychainCallLog()
     log.updateStatuses = [errSecAuthFailed]
     log.deleteStatuses = [errSecSuccess]
@@ -149,7 +149,29 @@ struct KeychainCredentialStoreTests {
       service: makeIsolatedService(),
       operations: makeInjectedOperations(log: log)
     )
-    try store.savePassword("secret-1", for: UUID())
+    #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)) {
+      try store.savePassword("secret-1", for: UUID())
+    }
+
+    #expect(
+      log.snapshotEvents() == [
+        "update(\(errSecAuthFailed))"
+      ]
+    )
+  }
+
+  @Test("Explicit replacePassword recovers from errSecAuthFailed via delete and re-add")
+  func replacePasswordRecoversFromAuthFailed() throws {
+    let log = MockKeychainCallLog()
+    log.updateStatuses = [errSecAuthFailed]
+    log.deleteStatuses = [errSecSuccess]
+    log.addStatuses = [errSecSuccess]
+
+    let store = KeychainCredentialStore(
+      service: makeIsolatedService(),
+      operations: makeInjectedOperations(log: log)
+    )
+    try store.replacePassword("secret-1", for: UUID())
 
     #expect(
       log.snapshotEvents() == [
@@ -191,7 +213,7 @@ struct KeychainCredentialStoreTests {
       operations: makeInjectedOperations(log: log)
     )
     #expect(throws: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)) {
-      try store.savePassword("secret-3", for: UUID())
+      try store.replacePassword("secret-3", for: UUID())
     }
   }
 
@@ -239,5 +261,56 @@ struct KeychainCredentialStoreTests {
 
     let invalidDataMessage = KeychainCredentialStoreError.invalidData.errorDescription ?? ""
     #expect(invalidDataMessage.contains("UTF-8"))
+  }
+
+  @Test("KeychainAccessFailure classifies denied, locked, cancelled, invalidData, and missing")
+  func classifiesKeychainFailures() {
+    let denied = KeychainAccessFailure.classify(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    #expect(denied?.kind == .denied)
+    #expect(denied?.status == errSecAuthFailed)
+
+    let locked = KeychainAccessFailure.classify(
+      KeychainCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed)
+    )
+    #expect(locked?.kind == .locked)
+    #expect(locked?.status == errSecInteractionNotAllowed)
+
+    let cancelled = KeychainAccessFailure.classify(
+      KeychainCredentialStoreError.unexpectedStatus(errSecUserCanceled)
+    )
+    #expect(cancelled?.kind == .cancelled)
+    #expect(cancelled?.status == errSecUserCanceled)
+
+    let invalidData = KeychainAccessFailure.classify(KeychainCredentialStoreError.invalidData)
+    #expect(invalidData?.kind == .invalidData)
+    #expect(invalidData?.status == nil)
+
+    let missingLog = MockKeychainCallLog()
+    missingLog.copyMatchingStatus = errSecItemNotFound
+    let store = KeychainCredentialStore(
+      service: makeIsolatedService(),
+      operations: makeInjectedOperations(log: missingLog)
+    )
+    let missingValue = try? store.loadPassword(for: UUID())
+    #expect(missingValue == nil)
+
+    let nonKeychain = KeychainAccessFailure.classify(URLError(.timedOut))
+    #expect(nonKeychain == nil)
+  }
+
+  @Test("CorePlatformAdapter produces distinct non-secret descriptions for Keychain statuses")
+  func platformAdapterKeychainCopyIsDistinct() {
+    let denied = CorePlatformAdapter.keychainErrorDescription(for: errSecAuthFailed)
+    let locked = CorePlatformAdapter.keychainErrorDescription(for: errSecInteractionNotAllowed)
+    let cancelled = CorePlatformAdapter.keychainErrorDescription(for: errSecUserCanceled)
+
+    #expect(denied.contains("denied"))
+    #expect(locked.contains("Unlock"))
+    #expect(cancelled.contains("cancelled"))
+    #expect(denied != locked)
+    #expect(locked != cancelled)
+    #expect(denied != cancelled)
   }
 }

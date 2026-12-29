@@ -554,6 +554,39 @@ struct Issue343MobileTorrentImporterTests {
     #expect(await backend.startedIDs.isEmpty)
   }
 
+  @Test(
+    "Delayed start rechecks daemon PT flags and reports an unconfirmed start",
+    arguments: [false, true])
+  func delayedStartSafety(timeout: Bool) async throws {
+    let backend = RecordingImportBackend(profile: Self.makeProfile())
+    let policy = MobileSafetyGuard(ptSafeModeEnabled: true)
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .torrentData(Self.makeMultiFileTorrentData()), startImmediately: true,
+      using: backend, safetyGuard: policy)
+    var selection = preview.fileSelection
+    selection.setPriority(.high, for: 0)
+    if timeout {
+      await backend.setStartError(URLError(.timedOut))
+    } else {
+      await backend.setPriorityHook { await backend.setPTSafe(false) }
+      await backend.setEnforceError(TransmissionRPCError.rpcError(result: "denied"))
+    }
+    let outcome = try await MobileTorrentImporter.submit(
+      preview: preview.withFileSelection(selection), using: backend, safetyGuard: policy)
+    guard case .added(_, let warning) = outcome else {
+      Issue.record("Expected a confirmed add")
+      return
+    }
+    #expect(await backend.lastAddedPaused == true)
+    #expect(await backend.events.contains("start") == timeout)
+    let expected =
+      timeout
+      ? L10n.string(
+        "Transfer added. It may already be running. Refresh Transfers to check its status.")
+      : L10n.string("Transfer added paused. Verify PT Safe Mode before starting it.")
+    #expect(warning == expected)
+  }
+
   @Test("PT Safe Mode blocks immediate start when unverified but allows paused add")
   func ptSafeModeBlocksImmediateStartOnly() async throws {
     let profile = Self.makeProfile()
@@ -1216,7 +1249,10 @@ struct Issue343MobileTorrentImporterTests {
 
   @Test(
     "qBittorrent uses exact v2 identity and keeps successful adds after start errors",
-    arguments: ["duplicate", "inventoryFailure", "priority", "startFailure", "rotatedAfterAdd"])
+    arguments: [
+      "duplicate", "inventoryFailure", "priority", "startFailure", "rotatedAfterAdd",
+      "policyOnRetry", "concurrentUpload", "unknownVersion", "failedVerification",
+    ])
   func qBittorrentImportGuards(scenario: String) async throws {
     let file = Self.bencodeDict([
       ("length", Self.bencodeInt(1024)),
@@ -1227,7 +1263,10 @@ struct Issue343MobileTorrentImporterTests {
       ("file tree", tree), ("meta version", Self.bencodeInt(2)),
       ("name", Self.bencodeString("one.bin")), ("piece length", Self.bencodeInt(16384)),
     ])
-    let selective = scenario == "startFailure" || scenario == "rotatedAfterAdd"
+    let concurrent = ["concurrentUpload", "unknownVersion", "failedVerification"].contains(scenario)
+    let policyOnRetry = scenario == "policyOnRetry"
+    let selective =
+      scenario == "startFailure" || scenario == "rotatedAfterAdd" || policyOnRetry || concurrent
     let data =
       selective
       ? Self.makeMultiFileTorrentData(includePadding: false)
@@ -1250,13 +1289,28 @@ struct Issue343MobileTorrentImporterTests {
             url: url, statusCode: 200,
             headers: ["Set-Cookie": "SID=test; Path=/"])
         )
-      case "version": reply = "v5.0.0"
-      case "webapiVersion": reply = "2.11.0"
-      case "preferences": reply = #"{"dht":false,"pex":false,"lsd":false,"save_path":"/srv/qb"}"#
+      case "version", "webapiVersion":
+        if scenario == "unknownVersion" {
+          status = 404
+        } else if path == "version" {
+          reply = concurrent ? "v5.2.2" : "v5.0.0"
+        } else {
+          reply = concurrent ? "2.15.1" : "2.11.0"
+        }
+      case "preferences":
+        reply =
+          policyOnRetry
+          ? #"{"dht":true,"pex":true,"lsd":true,"save_path":"/srv/qb"}"#
+          : #"{"dht":false,"pex":false,"lsd":false,"save_path":"/srv/qb"}"#
       case "speedLimitsMode": reply = "0"
       case "info":
         if scenario == "inventoryFailure" {
           throw URLError(.timedOut)
+        } else if concurrent && calls.snapshot().contains("add") {
+          if scenario == "failedVerification" { throw URLError(.timedOut) }
+          reply = """
+            [{"hash":"\(wire)","name":"other","state":"stoppedDL","tags":"other-client"}]
+            """
         } else if scenario == "duplicate" || calls.snapshot().contains("add") {
           reply = """
             [{"hash":"\(wire)","infohash_v2":"\(hash)","name":"one.bin","state":"stoppedDL"}]
@@ -1266,6 +1320,9 @@ struct Issue343MobileTorrentImporterTests {
         }
       case "add":
         calls.record(path)
+        if concurrent {
+          reply = #"{"added_torrent_ids":["\#(wire)"],"success_count":1,"failure_count":0}"#
+        }
         if scenario == "rotatedAfterAdd" {
           return (
             Data(reply.utf8),
@@ -1290,7 +1347,11 @@ struct Issue343MobileTorrentImporterTests {
       case "filePrio": calls.record(path)
       case "start", "resume":
         calls.record(body == "hashes=\(wire)" ? "start" : "wrong ID")
-        if selective { status = 500 }
+        if policyOnRetry && path == "start" {
+          status = 404
+        } else if selective {
+          status = 500
+        }
       default: break
       }
       return (Data(reply.utf8), Self.httpResponse(url: url, statusCode: status))
@@ -1298,7 +1359,7 @@ struct Issue343MobileTorrentImporterTests {
     let backend = QBittorrentBackend(
       profile: Self.makeProfile(engine: .qbittorrent),
       transport: transport)
-    let policy = MobileSafetyGuard()
+    let policy = MobileSafetyGuard(ptSafeModeEnabled: !policyOnRetry)
     let preview = try await MobileTorrentImporter.preparePreview(
       input: .torrentData(data), using: backend, safetyGuard: policy)
     var selection = preview.fileSelection
@@ -1316,8 +1377,18 @@ struct Issue343MobileTorrentImporterTests {
       return
     }
     let outcome = try await MobileTorrentImporter.submit(
-      preview: preview.withFileSelection(selection), using: backend, safetyGuard: policy)
-    if scenario == "duplicate" {
+      preview: preview.withFileSelection(selection), using: backend, safetyGuard: policy,
+      authorizeStart: { !policyOnRetry || !calls.snapshot().contains("start") })
+    if scenario == "failedVerification" {
+      #expect(outcome == .unconfirmedUpload)
+      #expect(calls.snapshot() == ["add"])
+    } else if concurrent {
+      guard case .duplicate = outcome else {
+        Issue.record("A competing client won the upload")
+        return
+      }
+      #expect(calls.snapshot() == ["add"])
+    } else if scenario == "duplicate" {
       #expect(preview.existingTaskMatch?.id.rawValue == wire)
       guard case .duplicate = outcome else {
         Issue.record("Missed duplicate")
@@ -1331,8 +1402,48 @@ struct Issue343MobileTorrentImporterTests {
       }
       #expect(result.id.rawValue == wire)
       #expect((warning != nil) == selective)
+      if policyOnRetry {
+        #expect(
+          warning == L10n.string("Transfer added paused. Verify PT Safe Mode before starting it."))
+      }
       let expected = scenario == "rotatedAfterAdd" ? ["add"] : ["add", "filePrio", "start"]
       #expect(calls.snapshot() == expected)
+    }
+  }
+
+  @Test("Mobile imports require coherent v1 file entries and piece counts")
+  func invalidFileEntries() throws {
+    let path = Self.bencodeList([Self.bencodeString("file")])
+    let zero = Self.bencodeDict([("length", Self.bencodeInt(0)), ("path", path)])
+    func torrent(_ files: [Data]) -> Data {
+      let info = Self.bencodeDict([
+        ("files", Self.bencodeList(files)),
+        ("name", Self.bencodeString("Bundle")),
+        ("piece length", Self.bencodeInt(16384)),
+        ("pieces", Self.bencodeString(String(repeating: "a", count: 20))),
+      ])
+      return Self.bencodeDict([("info", info)])
+    }
+    let valid = Self.bencodeDict([
+      ("length", Self.bencodeInt(1)),
+      ("path", Self.bencodeList([Self.bencodeString("valid")])),
+    ])
+    let prepared = try MobileTorrentImporter.parseInput(.torrentData(torrent([zero, valid])))
+    #expect(prepared.metadata?.files.count == 2)
+    let malformed = [
+      Self.bencodeDict([]),
+      Self.bencodeDict([("path", path)]),
+      Self.bencodeDict([("length", Self.bencodeInt(-1)), ("path", path)]),
+      Self.bencodeDict([("length", Self.bencodeInt(1))]),
+      Self.bencodeDict([("length", Self.bencodeInt(1)), ("path", Self.bencodeList([]))]),
+      Self.bencodeDict([("length", Self.bencodeInt(16384)), ("path", path)]),
+    ]
+    for entry in malformed {
+      let data = torrent([valid, entry])
+      #expect(try TorrentFileParser.parse(data: data).files.count == 2)
+      #expect(throws: MobileImportValidationError.self) {
+        try MobileTorrentImporter.parseInput(.torrentData(data))
+      }
     }
   }
 
@@ -1352,6 +1463,26 @@ struct Issue343MobileTorrentImporterTests {
         try MobileTorrentImporter.parseInput(.torrentData(data, sourceName: "fixture.torrent"))
       }
     }
+  }
+
+  @MainActor
+  @Test("A paused add cannot target a server removed during inventory")
+  func removedServerDuringInventory() async throws {
+    let profile = Self.makeProfile()
+    let backend = RecordingImportBackend(profile: profile)
+    let changes = CounterBox()
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: { _ in backend },
+      safetyGuardProvider: { MobileSafetyGuard() },
+      profileIsCurrent: { $0 == profile && changes.snapshot().isEmpty })
+    await coordinator.prepare(
+      input: .torrentData(Self.makeMultiFileTorrentData(name: "RemovedServer")),
+      profile: profile, startImmediately: false)
+    await backend.setInventoryHook { changes.record("removed") }
+    let outcome = await coordinator.submit(profile: profile)
+    #expect(outcome == nil)
+    #expect(coordinator.lastError == .serverChanged)
+    #expect(await backend.addCallCount == 0)
   }
 
   @MainActor

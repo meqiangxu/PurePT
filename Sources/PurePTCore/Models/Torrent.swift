@@ -1182,11 +1182,13 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     withInspectorDetails(files: files, fileStats: fileStats, peers: newPeers)
   }
 
-  /// Returns a copy with updated extended inspector fields (`files`, `fileStats`, `peers`).
+  /// Returns a copy with updated inspector fields and optional refreshed tracker stats.
   public func withInspectorDetails(
     files newFiles: [TorrentFile],
     fileStats newFileStats: [TorrentFileStat],
-    peers newPeers: [TorrentPeer]
+    peers newPeers: [TorrentPeer],
+    trackerStats newTrackerStats: [TrackerStat]? = nil,
+    confirmedPrivacy: Bool? = nil
   ) -> Torrent {
     var copy = Torrent(
       id: id,
@@ -1206,13 +1208,13 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       errorString: errorString,
       downloadDir: downloadDir,
       addedDate: addedDate,
-      trackerStats: trackerStats,
+      trackerStats: newTrackerStats ?? trackerStats,
       files: newFiles,
       fileStats: newFileStats,
       labels: labels,
       hashString: hashString,
-      isPrivate: isPrivate,
-      isPrivateUnknown: isPrivateUnknown,
+      isPrivate: confirmedPrivacy ?? isPrivate,
+      isPrivateUnknown: confirmedPrivacy == nil && isPrivateUnknown,
       sizeWhenDone: sizeWhenDone,
       recheckProgress: recheckProgress,
       peersConnected: peersConnected,

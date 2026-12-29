@@ -185,12 +185,12 @@ public enum TrackerURLValidator: Sendable {
     return isLower || isUpper || isDigit || ascii == 45
   }
 
-  private static func isValidIPv4Address(_ host: String) -> Bool {
+  static func isValidIPv4Address(_ host: String) -> Bool {
     var addr = in_addr()
     return host.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
   }
 
-  private static func isValidIPv6Address(_ host: String) -> Bool {
+  static func isValidIPv6Address(_ host: String) -> Bool {
     var addr = in6_addr()
     return host.withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
   }

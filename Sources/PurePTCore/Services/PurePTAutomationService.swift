@@ -1684,6 +1684,18 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
+  private func reportTorrents(using backend: any TorrentBackend) async throws -> [Torrent] {
+    let torrents = try await backend.getTorrents()
+    guard backend.engineKind == .qbittorrent, store.loadHitAndRunPolicy().isEnabled,
+      try store.loadTrackerProfilesStrict()?.contains(where: {
+        $0.linkedHitAndRunOverrideID != nil
+      }) == true
+    else { return torrents }
+    return try await DaemonSafetyOperations.loadTargetsWithTrackers(
+      torrents, using: backend, includePaused: true
+    )
+  }
+
   /// Fetches live daemon status, PT Safe status, Turtle Mode state, and H&R timers.
   public func getStatus(server: String? = nil) async throws -> RedactedStatusReport {
     let profile = try resolveProfile(matching: server)
@@ -1693,7 +1705,7 @@ public struct PurePTAutomationService: Sendable {
     let (config, speeds, torrents) = try await performRPC(profile: profile) {
       let fetchedConfig = try await backend.getSession()
       let fetchedSpeeds = try await backend.getTransferSpeeds()
-      let fetchedTorrents = try await backend.getTorrents()
+      let fetchedTorrents = try await reportTorrents(using: backend)
       return (fetchedConfig, fetchedSpeeds, fetchedTorrents)
     }
 
@@ -1709,12 +1721,14 @@ public struct PurePTAutomationService: Sendable {
     )
 
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
     let snapshot = WidgetStatusSnapshot.build(
       profile: profile,
       sessionStats: consistentStats,
       sessionConfig: config,
       torrents: torrents,
       hitAndRunPolicy: policy,
+      trackerProfiles: trackerProfiles,
       isConnected: true,
       now: nowProvider()
     )
@@ -1772,9 +1786,10 @@ public struct PurePTAutomationService: Sendable {
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
-      try await backend.getTorrents()
+      try await reportTorrents(using: backend)
     }
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
 
     let hasStatusFilter = normalizedStatus != nil && normalizedStatus != .all
     let hasSearchFilter = !(searchFilter?.isEmpty ?? true)
@@ -1796,7 +1811,7 @@ public struct PurePTAutomationService: Sendable {
       if filter.limit > 0 {
         for torrent in torrents.prefix(filter.limit) {
           onEvaluateHitAndRun?()
-          let evaluation = policy.evaluate(for: torrent)
+          let evaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
           onBuildSummary?()
           returned.append(Self.makeTorrentSummary(torrent, evaluation: evaluation))
         }
@@ -1841,7 +1856,7 @@ public struct PurePTAutomationService: Sendable {
         var evaluation: HitAndRunEvaluation?
         if let normalizedHNR {
           onEvaluateHitAndRun?()
-          let evaluated = policy.evaluate(for: torrent)
+          let evaluated = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
           guard evaluated.status == normalizedHNR else { continue }
           evaluation = evaluated
         }
@@ -1853,7 +1868,7 @@ public struct PurePTAutomationService: Sendable {
             resolvedEvaluation = evaluation
           } else {
             onEvaluateHitAndRun?()
-            resolvedEvaluation = policy.evaluate(for: torrent)
+            resolvedEvaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
           }
           onBuildSummary?()
           returned.append(Self.makeTorrentSummary(torrent, evaluation: resolvedEvaluation))
@@ -1929,14 +1944,16 @@ public struct PurePTAutomationService: Sendable {
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
     let torrents = try await performRPC(profile: profile) {
-      try await backend.getTorrents()
+      try await reportTorrents(using: backend)
     }
     let policy = store.loadHitAndRunPolicy()
+    let trackerProfiles = store.loadTrackerProfiles()
     let report = SeedingReclaimer.evaluate(
       torrents: torrents,
       hitAndRunPolicy: policy,
       criteria: criteria,
-      now: nowProvider()
+      now: nowProvider(),
+      trackerProfiles: trackerProfiles
     )
 
     let clampedLimit = min(max(1, limit), 500)
@@ -2090,7 +2107,10 @@ public struct PurePTAutomationService: Sendable {
     let torrents = try await performRPC(profile: profile) {
       try await backend.getTorrents()
     }
-    let policy = store.loadHitAndRunPolicy()
+    var policy = store.loadHitAndRunPolicy()
+    let shouldSpareProtected =
+      policy.isEnabled && !(includeProtected && policy.allowExternalPauseOfProtected)
+    var trackerProfiles = shouldSpareProtected ? try store.loadTrackerProfilesStrict() ?? [] : []
 
     let targets: [Torrent]
     let missingIDs: [String]
@@ -2103,10 +2123,23 @@ public struct PurePTAutomationService: Sendable {
       missingIDs = resolved.missingIDs
     }
 
+    let verifiedTargets: [Torrent]
+    if backend.engineKind == .qbittorrent,
+      trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
+    {
+      verifiedTargets = try await performRPC(profile: profile) {
+        try await DaemonSafetyOperations.loadTargetsWithTrackers(targets, using: backend)
+      }
+      policy = store.loadHitAndRunPolicy()
+      trackerProfiles = try store.loadTrackerProfilesStrict() ?? []
+    } else {
+      verifiedTargets = targets
+    }
     let partition = DaemonSafetyOperations.partitionForPause(
-      targets: targets,
+      targets: verifiedTargets,
       policy: policy,
-      includeProtected: includeProtected
+      includeProtected: includeProtected,
+      trackerProfiles: trackerProfiles
     )
     let toPauseIDs = partition.pausable.map(\.id)
     let alreadyPausedIDs = partition.alreadyPaused.map(\.id.rawValue)

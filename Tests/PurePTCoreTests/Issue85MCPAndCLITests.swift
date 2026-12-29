@@ -559,6 +559,13 @@ struct Issue85MCPAndCLITests {
     #expect(re2.skippedCooldown.count == 1)
     #expect(re2.skippedCooldown[0].retryAfterSeconds == 60)
 
+    env.defaults.set(Data("not-json".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+    await #expect(throws: PurePTStoreError.self) {
+      try await env.service.pauseTorrents(pauseAll: true)
+    }
+    #expect(await env.backend.stoppedBatches.isEmpty)
+    env.defaults.removeObject(forKey: AppPersistenceKeys.trackerProfiles)
+
     // 2. purept_pause_torrents blocks H&R protected torrent even with include_protected=true
     let pauseRaw = try #require(
       await env.mcp.handleLine(

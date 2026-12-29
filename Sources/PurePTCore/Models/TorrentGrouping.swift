@@ -50,7 +50,11 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
   }
 
   /// Returns true when `torrent` satisfies this filter under `policy`.
-  public func matches(_ torrent: Torrent, policy: HitAndRunPolicy) -> Bool {
+  public func matches(
+    _ torrent: Torrent,
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile] = []
+  ) -> Bool {
     switch self {
     case .all:
       return true
@@ -61,7 +65,7 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
     case .seeding:
       return torrent.status.isSeedingGroup
     case .hitAndRun:
-      return policy.evaluate(for: torrent).isProtected
+      return policy.evaluate(for: torrent, trackerProfiles: trackerProfiles).isProtected
     case .paused:
       return torrent.status.isPaused
     case .errors:

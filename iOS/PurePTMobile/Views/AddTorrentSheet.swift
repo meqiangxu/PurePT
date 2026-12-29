@@ -566,6 +566,16 @@ struct AddTorrentSheet: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
+    case .unconfirmedUpload:
+      Section {
+        Label(
+          L10n.string("Could not verify the new transfer."), systemImage: "questionmark.circle"
+        )
+        .foregroundStyle(.orange)
+        Text(L10n.string("Refresh Transfers before retrying. File settings were left unchanged."))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
     case .uncertainAfterConnectionLoss(_, let explanation):
       Section {
         Label(L10n.string("Connection Interrupted"), systemImage: "wifi.exclamationmark")

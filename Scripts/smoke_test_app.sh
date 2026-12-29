@@ -130,6 +130,65 @@ validate_bundle_structure() {
   codesign --verify --deep --strict --verbose=2 "${app_path}"
 }
 
+validate_binary_entitlements() {
+  local label="$1"
+  local bin_path="$2"
+  local forbid_app_groups="$3"
+  local raw_entitlements=""
+  if ! raw_entitlements="$(
+    codesign -d --entitlements - --xml "${bin_path}" 2>/dev/null
+  )"; then
+    err "Could not inspect signed entitlements on ${label}."
+    return 1
+  fi
+  if [[ -z "${raw_entitlements}" ]]; then
+    return 0
+  fi
+  if grep -Fq "<key>keychain-access-groups</key>" <<<"${raw_entitlements}"; then
+    err "${label} carries unexpected keychain-access-groups entitlement."
+    return 1
+  fi
+  if [[ "${forbid_app_groups}" -eq 1 ]] \
+    && grep -Fq "<key>com.apple.security.application-groups</key>" \
+      <<<"${raw_entitlements}"; then
+    local expected_group="${4:-}"
+    if [[ -z "${expected_group}" || "${expected_group}" == *'$('* ]] \
+      || ! python3 -c '
+import plistlib, sys
+entitlements = plistlib.load(sys.stdin.buffer)
+groups = entitlements["com.apple.security.application-groups"]
+sys.exit(groups != [sys.argv[1]])
+' "${expected_group}" <<<"${raw_entitlements}"; then
+      err "${label} carries unexpected com.apple.security.application-groups" \
+        "entitlement."
+      return 1
+    fi
+  fi
+}
+
+validate_helper_entitlements() {
+  local app_path="$1"
+  local helpers_dir="${app_path}/Contents/Helpers"
+  local helper_name
+  for helper_name in purept purept-mcp; do
+    validate_binary_entitlements \
+      "Helper ${helper_name}" "${helpers_dir}/${helper_name}" 1
+  done
+  local deny_groups=1
+  if [[ -d "${app_path}/Contents/PlugIns/PurePTWidgetExtension.appex" ]]; then
+    # The widget check validates the shared group against the host.
+    deny_groups=0
+  fi
+  # Developer ID hosts can carry the configured group even without a widget.
+  local group=""
+  group="$(
+    plist_print "${app_path}/Contents/Info.plist" ":PurePTAppGroupIdentifier" \
+      2>/dev/null || true
+  )"
+  validate_binary_entitlements "PurePT.app" "${app_path}" "${deny_groups}" \
+    "${group}"
+}
+
 validate_helper_binaries() {
   local app_path="$1"
   local info_plist="${app_path}/Contents/Info.plist"
@@ -1078,6 +1137,7 @@ main() {
   validate_bundle_structure "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
   validate_helper_binaries "${app_path}"
+  validate_helper_entitlements "${app_path}"
   validate_sparkle_framework "${app_path}" "${require_sparkle}"
   validate_resources "${app_path}/Contents/Resources" "${require_appintents}"
   validate_widget_extension \

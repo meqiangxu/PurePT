@@ -209,6 +209,8 @@ public struct SettingsRestorePlan: Equatable, Sendable {
   public let finalPTSafeModeEnabled: Bool
   /// Final Hit & Run policy.
   public let finalHitAndRunPolicy: HitAndRunPolicy
+  /// Restored site profiles, or `nil` to keep the local profiles.
+  public let finalTrackerProfiles: [TrackerProfile]?
   /// Final tracker quota alert policy.
   public let finalTrackerQuotaAlertPolicy: TrackerQuotaAlertPolicy
   /// Final disk reclaim criteria.
@@ -239,6 +241,7 @@ public struct SettingsRestorePlan: Equatable, Sendable {
     finalSelectedProfileID: UUID?,
     finalPTSafeModeEnabled: Bool,
     finalHitAndRunPolicy: HitAndRunPolicy,
+    finalTrackerProfiles: [TrackerProfile]? = nil,
     finalTrackerQuotaAlertPolicy: TrackerQuotaAlertPolicy,
     finalReclaimCriteria: ReclaimCriteria,
     finalConfirmBeforeDelete: Bool,
@@ -256,6 +259,7 @@ public struct SettingsRestorePlan: Equatable, Sendable {
     self.finalSelectedProfileID = finalSelectedProfileID
     self.finalPTSafeModeEnabled = finalPTSafeModeEnabled
     self.finalHitAndRunPolicy = finalHitAndRunPolicy
+    self.finalTrackerProfiles = finalTrackerProfiles
     self.finalTrackerQuotaAlertPolicy = finalTrackerQuotaAlertPolicy
     self.finalReclaimCriteria = finalReclaimCriteria
     self.finalConfirmBeforeDelete = finalConfirmBeforeDelete
@@ -317,6 +321,29 @@ public enum SettingsBackupRestoreEngine: Sendable {
 
   /// Validates schema version, record consistency, and internal profile/feed references.
   public static func validatePayload(_ payload: SettingsBackupPayload) throws {
+    _ = try validateAndPrepareProfiles(payload)
+  }
+
+  private static func prepareTrackers(
+    _ payload: SettingsBackupPayload, servers: [ServerProfile], remap: [UUID: UUID] = [:]
+  ) throws -> [TrackerProfile]? {
+    guard let trackers = try BackupSiteDefaultEntry.trackers(in: payload.siteDefaults) else {
+      return nil
+    }
+    let restored = TrackerProfileRestoreAdapter.prepareRestore(
+      archiveSection: TrackerProfilesArchiveSection(
+        trackerProfiles: trackers, hitAndRunPolicy: payload.hitAndRunPolicy),
+      existingProfiles: [], existingHitAndRunPolicy: HitAndRunPolicy(),
+      availableServers: servers, serverIDMap: remap)
+    guard restored.duplicateHostConflicts.isEmpty else {
+      throw SettingsBackupError.validationFailed("Ambiguous tracker profiles in backup.")
+    }
+    return restored.profiles
+  }
+
+  private static func validateAndPrepareProfiles(
+    _ payload: SettingsBackupPayload
+  ) throws -> [TrackerProfile]? {
     guard payload.schemaVersion <= SettingsBackupPayload.currentSchemaVersion else {
       throw SettingsBackupError.unsupportedSchemaVersion(payload.schemaVersion)
     }
@@ -359,6 +386,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
     {
       throw SettingsBackupError.validationFailed("Selected profile ID does not exist in backup.")
     }
+    return try prepareTrackers(
+      payload, servers: payload.serverProfiles.map { $0.toServerProfile() })
   }
 
   /// Builds a complete offline restore preview without mutating live stores or Keychain.
@@ -390,11 +419,39 @@ public enum SettingsBackupRestoreEngine: Sendable {
     } catch {
       throw SettingsBackupError.corruptedArchive("Could not decode backup payload JSON.")
     }
-    try validatePayload(payload)
-
+    // Show the routing holds that the import will apply, even if the archive
+    // has the same raw profile fields as a locally approved destination.
+    let incoming = try validateAndPrepareProfiles(payload)
     _ = try runIsolatedRehearsal(payload: payload)
-    let diffItems = buildDiffItems(payload: payload, liveSnapshot: liveSnapshot)
-    let safetyWeakenings = detectSafetyWeakenings(payload: payload, liveSnapshot: liveSnapshot)
+    let localTrackers = try BackupSiteDefaultEntry.trackers(in: liveSnapshot.siteDefaults) ?? []
+    // Import linked profiles and the overrides they reference as a single choice.
+    // A legacy backup must not detach locally configured tracker profiles.
+    let keepLocal = incoming == nil && !localTrackers.isEmpty
+    let localRules = TrackerProfilesArchiveSection(
+      trackerProfiles: localTrackers, hitAndRunPolicy: liveSnapshot.hitAndRunPolicy)
+    let incomingRules =
+      keepLocal
+      ? localRules
+      : TrackerProfilesArchiveSection(
+        trackerProfiles: incoming ?? [], hitAndRunPolicy: payload.hitAndRunPolicy)
+    let diffItems = buildDiffItems(
+      payload: payload, liveSnapshot: liveSnapshot, localRules: localRules,
+      incomingRules: incomingRules)
+    let nextTrackers = incomingRules.trackerProfiles ?? []
+    let linksChanged =
+      localTrackers.contains { $0.linkedHitAndRunOverrideID != nil }
+      && (localTrackers.map(\.hostRules) != nextTrackers.map(\.hostRules)
+        || localTrackers.map(\.linkedHitAndRunOverrideID)
+          != nextTrackers.map(\.linkedHitAndRunOverrideID)
+        || localTrackers.contains { profile in
+          guard let id = profile.linkedHitAndRunOverrideID else { return false }
+          let oldRule = localRules.hitAndRunPolicy?.trackerOverrides.first { $0.id == id }
+          let newRule = incomingRules.hitAndRunPolicy?.trackerOverrides.first { $0.id == id }
+          return oldRule != newRule
+        })
+    let safetyWeakenings = detectSafetyWeakenings(
+      payload: payload, liveSnapshot: liveSnapshot, preserveRules: keepLocal,
+      linksChanged: linksChanged)
     let folderWarnings = detectFolderWarnings(
       payload: payload,
       homeDirectoryPath: homeDirectoryPath,
@@ -648,10 +705,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       shouldUseBackup(id: "policy:confirmBeforeDelete")
       ? payload.confirmBeforeDelete
       : live.confirmBeforeDelete
-    let finalHitAndRunPolicy =
-      shouldUseBackup(id: "policy:hitAndRun")
-      ? payload.hitAndRunPolicy
-      : live.hitAndRunPolicy
+    let importRules = shouldUseBackup(id: "policy:hitAndRun")
+    let finalHitAndRunPolicy = importRules ? payload.hitAndRunPolicy : live.hitAndRunPolicy
+    let finalTrackers =
+      importRules
+      ? try prepareTrackers(payload, servers: finalProfiles, remap: profileIDRemap) : nil
     let finalQuotaPolicy =
       shouldUseBackup(id: "policy:trackerQuota")
       ? payload.trackerQuotaAlertPolicy
@@ -739,6 +797,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       finalSelectedProfileID: finalSelectedProfileID,
       finalPTSafeModeEnabled: finalPTSafeMode,
       finalHitAndRunPolicy: finalHitAndRunPolicy,
+      finalTrackerProfiles: finalTrackers,
       finalTrackerQuotaAlertPolicy: finalQuotaPolicy,
       finalReclaimCriteria: finalReclaimCriteria,
       finalConfirmBeforeDelete: finalConfirmBeforeDelete,
@@ -805,6 +864,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
     }
     profileStore.setPTSafeModeEnabled(payload.ptSafeModeEnabled)
     try profileStore.saveHitAndRunPolicy(payload.hitAndRunPolicy)
+    let trackers = try BackupSiteDefaultEntry.trackers(in: payload.siteDefaults)
+    if let trackers { try profileStore.saveTrackerProfiles(trackers) }
 
     let feeds = payload.rssFeeds.map { $0.toRSSFeed() }
     try rssStore.saveFeeds(feeds)
@@ -818,6 +879,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
     }
     guard loadedProfiles == profiles, rssStore.loadFeeds() == feeds,
       profileStore.selectedProfileID() == payload.selectedProfileID,
+      try profileStore.loadTrackerProfilesStrict() == trackers,
       try profileStore.inspectHitAndRunPolicyReadOnly() == payload.hitAndRunPolicy
     else {
       throw SettingsBackupError.validationFailed("Rehearsal record count mismatch.")
@@ -827,7 +889,9 @@ public enum SettingsBackupRestoreEngine: Sendable {
 
   private static func buildDiffItems(
     payload: SettingsBackupPayload,
-    liveSnapshot: LiveSettingsSnapshot
+    liveSnapshot: LiveSettingsSnapshot,
+    localRules: TrackerProfilesArchiveSection,
+    incomingRules: TrackerProfilesArchiveSection
   ) -> [RestoreDiffItem] {
     var items: [RestoreDiffItem] = []
 
@@ -960,9 +1024,10 @@ public enum SettingsBackupRestoreEngine: Sendable {
       items: &items,
       id: "policy:hitAndRun",
       category: "policy",
-      title: L10n.string("Hit & Run Policy"),
-      local: liveSnapshot.hitAndRunPolicy, incoming: payload.hitAndRunPolicy,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      title: L10n.string("Hit & Run Policy and Tracker Profiles"),
+      local: localRules, incoming: incomingRules,
+      isClean: liveSnapshot.serverProfiles.isEmpty && localRules.trackerProfiles?.isEmpty == true
+        && liveSnapshot.hitAndRunPolicy == HitAndRunPolicy()
     )
     appendScalarDiff(
       items: &items,
@@ -1015,7 +1080,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
     )
 
     if let siteDefaults = payload.siteDefaults, !siteDefaults.isEmpty {
-      for entry in siteDefaults {
+      for entry in siteDefaults where entry.key != BackupSiteDefaultEntry.trackerKey {
         items.append(
           RestoreDiffItem(
             id: "siteDefault:\(entry.id)",
@@ -1103,7 +1168,9 @@ public enum SettingsBackupRestoreEngine: Sendable {
 
   private static func detectSafetyWeakenings(
     payload: SettingsBackupPayload,
-    liveSnapshot: LiveSettingsSnapshot
+    liveSnapshot: LiveSettingsSnapshot,
+    preserveRules: Bool,
+    linksChanged: Bool
   ) -> [SafetyWeakeningWarning] {
     var warnings: [SafetyWeakeningWarning] = []
 
@@ -1127,16 +1194,20 @@ public enum SettingsBackupRestoreEngine: Sendable {
       )
     }
 
-    if isHitAndRunPolicyWeaker(
-      incoming: payload.hitAndRunPolicy, than: liveSnapshot.hitAndRunPolicy)
+    if !preserveRules,
+      linksChanged
+        || isHitAndRunPolicyWeaker(
+          incoming: payload.hitAndRunPolicy, than: liveSnapshot.hitAndRunPolicy)
     {
       warnings.append(
         SafetyWeakeningWarning(
           id: "weak:hitAndRun",
           title: L10n.string("Hit & Run protection would be weakened"),
-          detail: L10n.string(
-            "Backup disables H&R checks, lowers seed/ratio targets, or removes tracker overrides."
-          )
+          detail: linksChanged
+            ? L10n.string("Restoring tracker profiles may change which aliases are protected.")
+            : L10n.string(
+              "Backup disables H&R checks, lowers seed/ratio targets, or removes tracker overrides."
+            )
         )
       )
     }

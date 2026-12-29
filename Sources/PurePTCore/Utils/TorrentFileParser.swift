@@ -238,7 +238,7 @@ public enum TorrentFileParser {
           pieces.count.isMultiple(of: 20)
         else { throw ParseError.invalidBencode }
         if let length = info["length"]?.intValue {
-          guard length >= 0 else { throw ParseError.invalidBencode }
+          guard length >= 0, info["files"] == nil else { throw ParseError.invalidBencode }
         } else {
           guard case .list(let files) = info["files"], !files.isEmpty else {
             throw ParseError.invalidBencode
@@ -297,6 +297,14 @@ public enum TorrentFileParser {
         guard case .dictionary(let fileDict) = item else {
           throw ParseError.invalidBencode
         }
+        if requirePayload {
+          guard let length = fileDict["length"]?.intValue, length >= 0,
+            length <= Int64.max - sum,
+            case .list(let path) = fileDict["path.utf-8"] ?? fileDict["path"],
+            !path.isEmpty,
+            path.allSatisfy({ nonEmptyString($0.stringValue).map(isValidPathComponent) == true })
+          else { throw ParseError.invalidBencode }
+        }
         let safeLength = max(0, fileDict["length"]?.intValue ?? 0)
         let attr = fileDict["attr"]?.stringValue ?? ""
         let isPadding = attr.contains("p")
@@ -326,6 +334,13 @@ public enum TorrentFileParser {
       parsedFiles = []
       hasKnownFileLayout = false
       filePathsIncludeRoot = false
+    }
+
+    if requirePayload, info["pieces"] != nil {
+      // Count padding in v1 and hybrid payloads. Avoid overflow for extreme file lengths.
+      guard let pieceLength, pieceLength > 0, totalSize > 0,
+        Int64(pieceCount) == 1 + (totalSize - 1) / pieceLength
+      else { throw ParseError.invalidBencode }
     }
 
     return TorrentFileMetadata(
@@ -409,7 +424,7 @@ public enum TorrentFileParser {
       .sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
   }
 
-  private static func isValidV2PathComponent(_ component: String) -> Bool {
+  private static func isValidPathComponent(_ component: String) -> Bool {
     guard !component.isEmpty,
       component != ".",
       component != "..",
@@ -446,7 +461,7 @@ public enum TorrentFileParser {
         stack.append(frame)
       }
 
-      guard isValidV2PathComponent(key) else {
+      guard isValidPathComponent(key) else {
         return ([], 0, false)
       }
       guard case .dictionary(let childDict) = childValue else {

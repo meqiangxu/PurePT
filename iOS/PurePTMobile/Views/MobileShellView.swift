@@ -10,6 +10,8 @@ struct MobileShellView: View {
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var isAddTorrentPresented = false
   @State private var removalTarget: UUID?
+  @State private var inspectorOwner = MobileShellModel.InspectorOwner()
+  @State private var isTaskDetailPresented: Bool = false
 
   let model: MobileShellModel
 
@@ -79,18 +81,25 @@ struct MobileShellView: View {
           redactedEndpoint: saved.redactedEndpoint,
           coordinator: model.makeImportCoordinator(),
           onCompleted: { outcome in
-            if case .added = outcome {
+            switch outcome {
+            case .added, .uncertainAfterConnectionLoss, .unconfirmedUpload:
               Task {
                 await model.transferBrowser.refreshNow(forceFullSync: true)
               }
-            } else if case .uncertainAfterConnectionLoss = outcome {
-              Task {
-                await model.transferBrowser.refreshNow(forceFullSync: true)
-              }
+            case .duplicate, .cancelled:
+              break
             }
           }
         )
       }
+    }
+    .sheet(
+      isPresented: $isTaskDetailPresented,
+      onDismiss: {
+        model.dismissInspector(owner: inspectorOwner)
+      }
+    ) {
+      TaskDetailView(controller: model.taskController)
     }
     .confirmationDialog(
       L10n.string("Remove Saved Server?"),
@@ -156,6 +165,12 @@ struct MobileShellView: View {
         onEnforcePTSafeMode: {
           Task {
             await model.enforcePTSafeModeNow()
+          }
+        },
+        canInspectTask: model.inspectorOwner == nil && !model.taskController.isCommandPending,
+        onInspectTask: { torrentID in
+          if model.inspectTask(torrentID: torrentID, owner: inspectorOwner) {
+            isTaskDetailPresented = true
           }
         }
       )

@@ -11,6 +11,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let ptSafeModeEnabled = "PurePT.ptSafeModeEnabled"
   /// Encoded `HitAndRunPolicy` configuration.
   public static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
+  /// Encoded array of configured `TrackerProfile` values.
+  public static let trackerProfiles = "PurePT.trackerProfiles"
   /// Persisted `AppLanguageMode` raw string.
   public static let languageMode = AppLanguageMode.userDefaultsKey
   /// Persisted per-torrent re-announce cooldown timestamps for CLI/MCP rate limiting.
@@ -156,16 +158,20 @@ public struct ProfileLoadResult: Equatable, Sendable {
   public let pendingMigrationIDs: Set<UUID>
   /// Profile IDs whose credential lookup failed during load.
   public let failedLoadIDs: Set<UUID>
+  /// Classified Keychain access failures keyed by profile ID.
+  public let failedLoadsByID: [UUID: KeychainAccessFailure]
 
   /// Creates a profile load summary.
   public init(
     profiles: [ServerProfile],
     pendingMigrationIDs: Set<UUID>,
-    failedLoadIDs: Set<UUID>
+    failedLoadIDs: Set<UUID>,
+    failedLoadsByID: [UUID: KeychainAccessFailure] = [:]
   ) {
     self.profiles = profiles
     self.pendingMigrationIDs = pendingMigrationIDs
     self.failedLoadIDs = failedLoadIDs
+    self.failedLoadsByID = failedLoadsByID
   }
 }
 
@@ -357,6 +363,7 @@ public struct PurePTStore: Sendable {
     let hadLegacyPasswordKey = Self.containsLegacyPasswordKey(in: data)
     var pendingMigrationIDs = Set<UUID>()
     var failedLoadIDs = Set<UUID>()
+    var failedLoadsByID: [UUID: KeychainAccessFailure] = [:]
 
     for index in decoded.indices {
       let profileID = decoded[index].id
@@ -378,6 +385,9 @@ public struct PurePTStore: Sendable {
           }
         } catch {
           failedLoadIDs.insert(profileID)
+          if let failure = KeychainAccessFailure.classify(error) {
+            failedLoadsByID[profileID] = failure
+          }
           let idString = profileID.uuidString
           let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
           Self.logger.error(
@@ -396,7 +406,8 @@ public struct PurePTStore: Sendable {
     return ProfileLoadResult(
       profiles: decoded,
       pendingMigrationIDs: pendingMigrationIDs,
-      failedLoadIDs: failedLoadIDs
+      failedLoadIDs: failedLoadIDs,
+      failedLoadsByID: failedLoadsByID
     )
   }
 
@@ -1153,6 +1164,79 @@ public struct PurePTStore: Sendable {
       )
     }
     defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.hitAndRunPolicy)
+  }
+
+  /// Loads persisted tracker profiles, returning an empty array when absent or corrupt.
+  public func loadTrackerProfiles() -> [TrackerProfile] {
+    do {
+      return try loadTrackerProfilesStrict() ?? []
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to decode stored tracker profiles: \(redacted, privacy: .public)")
+      return []
+    }
+  }
+
+  // Check stored identities and ownership independently of current server availability.
+  private static func validateStoredTrackerProfiles(_ profiles: [TrackerProfile]) throws {
+    var ids = Set<UUID>()
+    var rules = Set<TrackerHostRule>()
+    for profile in profiles {
+      guard ids.insert(profile.id).inserted else {
+        throw TrackerProfileValidationError.duplicateProfileID
+      }
+      guard !profile.displayName.isEmpty else {
+        throw TrackerProfileValidationError.emptyDisplayName
+      }
+      guard !profile.hostRules.isEmpty else { throw TrackerProfileValidationError.noHostRules }
+      for rule in profile.hostRules {
+        guard rule.isValid, rules.insert(rule).inserted else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+      }
+    }
+  }
+
+  /// Strictly loads persisted tracker profiles, returning `nil` when absent.
+  ///
+  /// Throws `PurePTStoreError.decodingFailed` when stored JSON is corrupt.
+  public func loadTrackerProfilesStrict() throws -> [TrackerProfile]? {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let value = defaultsBox.defaults.object(forKey: AppPersistenceKeys.trackerProfiles) else {
+      return nil
+    }
+    guard let data = value as? Data else {
+      throw PurePTStoreError.decodingFailed(CocoaError(.fileReadCorruptFile).localizedDescription)
+    }
+    do {
+      let profiles = try JSONDecoder().decode([TrackerProfile].self, from: data)
+      try Self.validateStoredTrackerProfiles(profiles)
+      return profiles
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+  }
+
+  /// Persists tracker profiles to `UserDefaults`.
+  public func saveTrackerProfiles(_ profiles: [TrackerProfile]) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    // A lenient read may have returned an empty list for unreadable data.
+    _ = try loadTrackerProfilesStrict()
+    let data: Data
+    do {
+      try Self.validateStoredTrackerProfiles(profiles)
+      data = try JSONEncoder().encode(profiles)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.trackerProfiles)
   }
 
   /// Loads the persisted UI language mode.
