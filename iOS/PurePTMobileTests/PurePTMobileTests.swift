@@ -1039,7 +1039,14 @@ struct PurePTMobileTests {
     await model.transferBrowser.refreshNow(forceFullSync: true)
     let firstID = try #require(model.transferBrowser.visibleRows.first?.id)
 
-    model.inspectTask(torrentID: firstID)
+    let owner = MobileShellModel.InspectorOwner()
+    let other = MobileShellModel.InspectorOwner()
+    let opened = model.inspectTask(torrentID: firstID, owner: owner)
+    #expect(opened)
+    let replaced = model.inspectTask(torrentID: firstID, owner: other)
+    #expect(!replaced)
+    model.dismissInspector(owner: other)
+    #expect(model.inspectorOwner === owner)
     await model.taskController.refreshDetail()
     #expect(model.taskController.detail?.id == firstID)
 

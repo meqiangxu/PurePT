@@ -129,6 +129,7 @@ struct TransferBrowserView: View {
   let onOpenServerSettings: () -> Void
   let onOpenSafety: () -> Void
   let onEnforcePTSafeMode: () -> Void
+  let canInspectTask: Bool
   let onInspectTask: (TorrentID) -> Void
 
   private var searchBinding: Binding<String> {
@@ -335,9 +336,10 @@ struct TransferBrowserView: View {
           isSelected: browser.selectedTorrentID == row.id
         )
         .onTapGesture {
-          browser.selectTorrent(row.id)
+          guard canInspectTask else { return }
           onInspectTask(row.id)
         }
+        .disabled(!canInspectTask)
       }
       .listStyle(.plain)
       .refreshable {

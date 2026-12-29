@@ -37,6 +37,9 @@ final class MobileShellModel {
   let usesStubBackend: Bool
   let transferBrowser: RemoteTransferBrowser
   let taskController: RemoteTaskController
+  // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
+  final class InspectorOwner {}
+  private(set) weak var inspectorOwner: InspectorOwner?
 
   private(set) var ptSafeModeEnabled: Bool
   private(set) var hitAndRunPolicy: HitAndRunPolicy
@@ -126,17 +129,27 @@ final class MobileShellModel {
   }
 
   /// Opens the single-task inspector for `torrentID` on the currently saved server.
-  func inspectTask(torrentID: TorrentID) {
-    guard let saved = savedServer, saved.credentialLoadWarning == nil else { return }
+  func inspectTask(torrentID: TorrentID, owner: InspectorOwner) -> Bool {
+    guard inspectorOwner == nil, !taskController.isCommandPending,
+      let saved = savedServer, saved.credentialLoadWarning == nil,
+      let initialTorrent = transferBrowser.torrent(for: torrentID)
+    else { return false }
+    inspectorOwner = owner
     transferBrowser.selectTorrent(torrentID)
     let backend = environment.backendFactory(saved.profile)
-    let initialTorrent = transferBrowser.torrent(for: torrentID)
     taskController.open(
       torrentID: torrentID,
       initialTorrent: initialTorrent,
       server: saved.profile,
       backend: backend
     )
+    return true
+  }
+
+  func dismissInspector(owner: InspectorOwner) {
+    guard inspectorOwner === owner else { return }
+    taskController.close()
+    inspectorOwner = nil
   }
 
   /// Builds a purchase-state-independent `MobileSafetyGuard` from the current local policies.

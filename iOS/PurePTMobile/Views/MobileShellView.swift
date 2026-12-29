@@ -9,6 +9,7 @@ struct MobileShellView: View {
   @State private var selectedTab: ShellSection = .transfers
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var removalTarget: UUID?
+  @State private var inspectorOwner = MobileShellModel.InspectorOwner()
   @State private var isTaskDetailPresented: Bool = false
 
   let model: MobileShellModel
@@ -75,7 +76,7 @@ struct MobileShellView: View {
     .sheet(
       isPresented: $isTaskDetailPresented,
       onDismiss: {
-        model.taskController.close()
+        model.dismissInspector(owner: inspectorOwner)
       }
     ) {
       TaskDetailView(controller: model.taskController)
@@ -143,9 +144,11 @@ struct MobileShellView: View {
             await model.enforcePTSafeModeNow()
           }
         },
+        canInspectTask: model.inspectorOwner == nil && !model.taskController.isCommandPending,
         onInspectTask: { torrentID in
-          model.inspectTask(torrentID: torrentID)
-          isTaskDetailPresented = true
+          if model.inspectTask(torrentID: torrentID, owner: inspectorOwner) {
+            isTaskDetailPresented = true
+          }
         }
       )
     case .safety:

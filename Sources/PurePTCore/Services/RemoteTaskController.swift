@@ -68,11 +68,11 @@ public struct TaskTrackerPresentation: Identifiable, Equatable, Sendable {
   public let redactedLastAnnounceResult: String
   /// Unix timestamp of the next scheduled announce (`0` when unknown).
   public let nextAnnounceTime: TimeInterval
-  /// Formatted seeder count, or `"—"` when unavailable.
+  /// Formatted seeder count with a dash for unavailable data.
   public let seederCountText: String
-  /// Formatted leecher count, or `"—"` when unavailable.
+  /// Formatted leecher count with a dash for unavailable data.
   public let leecherCountText: String
-  /// Formatted completed download count, or `"—"` when unavailable.
+  /// Formatted completed download count with a dash for unavailable data.
   public let downloadCountText: String
   /// Offline diagnosis matched against `TrackerErrorDictionary`, if failing and recognized.
   public let errorDiagnosis: TrackerErrorDiagnosis?
@@ -573,7 +573,7 @@ public final class RemoteTaskController {
     detailLoadGeneration &+= 1
     let loadGen = detailLoadGeneration
     detailLoadTask = Task { @MainActor [weak self] in
-      await self?.loadDetail(expectedGeneration: expectedGen, loadGeneration: loadGen)
+      _ = await self?.loadDetail(expectedGeneration: expectedGen, loadGeneration: loadGen)
     }
   }
 
@@ -642,6 +642,13 @@ public final class RemoteTaskController {
     else {
       return nil
     }
+    // Transmission may reuse numeric IDs after a restart. Only hashes bind mutations.
+    guard !torrentID.isFallbackTransmissionID else {
+      feedback = .failed(
+        message: L10n.string("The selected task changed. Action was cancelled safely.")
+      )
+      return nil
+    }
     if let expectedTorrentID, expectedTorrentID != torrentID {
       feedback = .failed(
         message: L10n.string("The selected task changed. Action was cancelled safely.")
@@ -668,8 +675,12 @@ public final class RemoteTaskController {
   private func boundSafetyGuard() -> MobileSafetyGuard {
     var engine = safetyGuardProvider()
     let generation = sessionGeneration
+    let policy = engine.hitAndRunPolicy
+    let safeMode = engine.ptSafeModeEnabled
     engine.selectionIsCurrent = { [weak self] snapshot in
-      self?.matchesSelection(snapshot, generation: generation) == true
+      guard let self, self.matchesSelection(snapshot, generation: generation) else { return false }
+      let current = self.safetyGuardProvider()
+      return current.hitAndRunPolicy == policy && current.ptSafeModeEnabled == safeMode
     }
     return engine
   }
@@ -953,9 +964,14 @@ public final class RemoteTaskController {
     }
 
     // An external client may have paused or removed the task since the last load.
-    await refreshDetail()
+    detailLoadTask?.cancel()
+    detailLoadGeneration &+= 1
+    let preflight = detailLoadGeneration
+    let loaded = await loadDetail(expectedGeneration: expectedGen, loadGeneration: preflight)
     guard expectedGen == sessionGeneration else { return }
-    guard detail?.canReannounce == true, detailError == nil else {
+    guard loaded, preflight == detailLoadGeneration, detail?.canReannounce == true,
+      detailError == nil
+    else {
       feedback = .failed(
         message: detailError ?? detail?.reannounceUnavailableReason
           ?? L10n.string("Reannounce is unavailable for this task.")
@@ -977,7 +993,8 @@ public final class RemoteTaskController {
     )
 
     do {
-      guard expectedGen == sessionGeneration,
+      guard !Task.isCancelled, expectedGen == sessionGeneration,
+        preflight == detailLoadGeneration,
         activeTorrentID == context.torrentID,
         activeServer?.id == context.server.id
       else {
@@ -1275,12 +1292,13 @@ public final class RemoteTaskController {
 
   // MARK: - Detail Loading
 
-  private func loadDetail(expectedGeneration: UInt64, loadGeneration: UInt64) async {
+  @discardableResult
+  private func loadDetail(expectedGeneration: UInt64, loadGeneration: UInt64) async -> Bool {
     guard let torrentID = activeTorrentID,
       let server = activeServer,
       let backend = activeBackend
     else {
-      return
+      return false
     }
 
     isLoadingDetail = true
@@ -1293,11 +1311,11 @@ public final class RemoteTaskController {
 
     let snapshot = await backend.profileSnapshot
     guard expectedGeneration == sessionGeneration, loadGeneration == detailLoadGeneration else {
-      return
+      return false
     }
     guard matchesSelection(snapshot, generation: expectedGeneration) else {
       detailError = L10n.string("The active server changed. Action was cancelled safely.")
-      return
+      return false
     }
     let binding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(backend)),
@@ -1313,13 +1331,13 @@ public final class RemoteTaskController {
       )
       guard expectedGeneration == sessionGeneration && loadGeneration == detailLoadGeneration
       else {
-        return
+        return false
       }
       guard let torrent = fetched.first(where: { $0.id == torrentID }) else {
         latestTorrent = nil
         detail = nil
         detailError = L10n.string("This task is no longer available on the server.")
-        return
+        return false
       }
       latestTorrent = torrent
       detail = makeDetail(
@@ -1329,16 +1347,18 @@ public final class RemoteTaskController {
         filesLoaded: true
       )
       detailError = nil
+      return true
     } catch is CancellationError {
-      return
+      return false
     } catch let urlError as URLError where urlError.code == .cancelled {
-      return
+      return false
     } catch {
       guard expectedGeneration == sessionGeneration && loadGeneration == detailLoadGeneration
       else {
-        return
+        return false
       }
       detailError = SafetyRedactor.redactError(error, secrets: [server.password])
+      return false
     }
   }
 

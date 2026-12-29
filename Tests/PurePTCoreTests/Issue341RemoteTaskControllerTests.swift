@@ -840,6 +840,65 @@ struct Issue341RemoteTaskControllerTests {
     #expect((await backend.removeCalls).isEmpty)
   }
 
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func cancelledPreflightAndPolicyDriftBlockDispatch(engine: EngineKind) async {
+    let target = makeFixtureTorrent()
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await backend.setGetTorrentsError(CancellationError())
+    await controller.reannounce()
+    await backend.setGetTorrentsError(URLError(.cancelled))
+    await controller.reannounce()
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect(controller.pendingAction == nil)
+    await backend.setGetTorrentsError(nil)
+
+    controller.safetyGuardProvider = {
+      var policy = HitAndRunPolicy()
+      policy.isEnabled = false
+      return MobileSafetyGuard(hitAndRunPolicy: policy)
+    }
+    await controller.prepareRemoval()
+    #expect(controller.removalConfirmation?.isConfirmDisabled == false)
+    await backend.onNextInventory {
+      await MainActor.run {
+        controller.safetyGuardProvider = {
+          var policy = HitAndRunPolicy()
+          policy.isEnabled = true
+          return MobileSafetyGuard(hitAndRunPolicy: policy)
+        }
+      }
+    }
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+    #expect(controller.feedback?.isError == true)
+  }
+
+  @Test
+  @MainActor
+  func reusedNumericTransmissionIDCannotTargetReplacement() async {
+    let hash = TorrentID.fallback(transmissionID: 1).rawValue
+    let target = makeFixtureTorrent(hash: hash)
+    let backend = TaskControllerTestBackend(engine: .transmission, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await backend.setTorrents([
+      makeFixtureTorrent(hash: hash, name: "Replacement", isPrivate: false)
+    ])
+    await controller.pause()
+    await controller.reannounce()
+    await controller.prepareRemoval()
+    #expect((await backend.stopCalls).isEmpty)
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect(controller.removalConfirmation == nil)
+  }
+
   @Test("rawErrorCandidate ignores unannounced tracker message when error code is zero")
   func rawErrorCandidateIgnoresUnannouncedWhenErrorZero() {
     let torrent = Torrent(
