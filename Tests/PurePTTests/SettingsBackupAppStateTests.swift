@@ -686,7 +686,7 @@ struct SettingsBackupAppStateTests {
     backupStorage: SettingsBackupStorage,
     fleetMonitor: FleetMonitor
   ) -> AppState {
-    AppState(
+    let state = AppState(
       transport: transport,
       userDefaults: defaults,
       autoStartPolling: true,
@@ -709,6 +709,10 @@ struct SettingsBackupAppStateTests {
       backupStorage: backupStorage,
       fleetMonitor: fleetMonitor
     )
+    // Keep active polling at the configured interval even on headless runners.
+    // Set the initial visibility directly so no manual refresh counts as a poll.
+    state.isMenuBarPopoverVisible = true
+    return state
   }
 
   private func seedMixedDefaults(
