@@ -1172,6 +1172,12 @@ final class AppState {
   var trackerGroups: [TrackerGroup] = []
   var labelGroups: [LabelGroup] = []
   var knownLabels: [String] = []
+  var serverCategories: [TorrentCategory] = []
+  var categoryGroups: [CategoryGroup] = []
+  var isSidebarCategoriesExpanded: Bool = true
+  var isCategoryManagerPresented: Bool = false
+  var categoryManagerEditingName: String?
+  var categoryErrorMessage: String?
   var discoveredDownloadDirs: [DiscoveredDownloadDirectory] = []
   var hasAnyTorrents: Bool = false
   var hasSelectedTorrents: Bool = false
@@ -1829,6 +1835,9 @@ final class AppState {
         guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
         if !isOnboardingPresented {
           startPolling()
+          if supportsCategories {
+            await refreshCategories()
+          }
         }
         await checkLocalDaemonStatus()
         await refreshNotificationAuthorizationState()
@@ -1838,6 +1847,9 @@ final class AppState {
         startPolling()
       }
       Task { [weak self] in
+        if let self, self.supportsCategories, !self.isOnboardingPresented {
+          await self.refreshCategories()
+        }
         await self?.checkLocalDaemonStatus()
         await self?.refreshNotificationAuthorizationState()
       }

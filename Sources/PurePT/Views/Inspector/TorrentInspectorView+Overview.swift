@@ -95,6 +95,10 @@ extension TorrentInspectorView {
 
       bandwidthAndQueueCard(for: torrent)
 
+      if appState.supportsCategories {
+        categoryCard(for: [torrent])
+      }
+
       labelsCard(for: [torrent])
 
       // Save path card

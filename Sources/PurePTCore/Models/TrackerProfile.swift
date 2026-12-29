@@ -266,6 +266,15 @@ public struct TrackerProfile: Codable, Identifiable, Hashable, Sendable {
   public var downloadDirectoryPreset: String?
   /// Normalized, case-preserving deduplicated labels applied on import.
   public var labels: [String]
+  /// Optional daemon category name (e.g., for qBittorrent) exposed independently of `labels`.
+  public var category: String? {
+    didSet {
+      let normalized = TorrentCategoryUtility.normalizeName(category)
+      if category != normalized {
+        category = normalized
+      }
+    }
+  }
   /// Default paused behavior for imports matching this profile.
   public var pausedPreference: TrackerPausedPreference
   /// Optional link to an existing `TrackerHitAndRunOverride.id`.
@@ -289,6 +298,8 @@ public struct TrackerProfile: Codable, Identifiable, Hashable, Sendable {
     case downloadDirectoryPreset
     /// Default labels key.
     case labels
+    /// Optional category key.
+    case category
     /// Paused preference key.
     case pausedPreference
     /// Linked H&R override ID key.
@@ -307,6 +318,7 @@ public struct TrackerProfile: Codable, Identifiable, Hashable, Sendable {
     serverID: UUID? = nil,
     downloadDirectoryPreset: String? = nil,
     labels: [String] = [],
+    category: String? = nil,
     pausedPreference: TrackerPausedPreference = .inherit,
     linkedHitAndRunOverrideID: UUID? = nil,
     unattendedRoutingEnabled: Bool = false,
@@ -318,6 +330,7 @@ public struct TrackerProfile: Codable, Identifiable, Hashable, Sendable {
     self.serverID = serverID
     self.downloadDirectoryPreset = Self.normalizePresetPath(downloadDirectoryPreset)
     self.labels = Self.normalizeLabels(labels)
+    self.category = TorrentCategoryUtility.normalizeName(category)
     self.pausedPreference = pausedPreference
     self.linkedHitAndRunOverrideID = linkedHitAndRunOverrideID
     let uniqueHolds = Self.deduplicateHoldReasons(routingHoldReasons)
@@ -348,6 +361,8 @@ public struct TrackerProfile: Codable, Identifiable, Hashable, Sendable {
     self.downloadDirectoryPreset = Self.normalizePresetPath(rawPreset)
     let rawLabels = try container.decodeIfPresent([String].self, forKey: .labels) ?? []
     self.labels = Self.normalizeLabels(rawLabels)
+    let rawCategory = try container.decodeIfPresent(String.self, forKey: .category)
+    self.category = TorrentCategoryUtility.normalizeName(rawCategory)
     self.pausedPreference =
       try container.decodeIfPresent(TrackerPausedPreference.self, forKey: .pausedPreference)
       ?? .inherit

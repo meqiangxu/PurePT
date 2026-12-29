@@ -110,6 +110,8 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
   public let supportsLPDControl: Bool
   /// Whether the daemon supports manual tracker reannounce requests.
   public let supportsReannounce: Bool
+  /// Whether the daemon supports independent categories with save paths (e.g., qBittorrent).
+  public let supportsCategories: Bool
 
   /// True when the backend supports full PT Safe Mode verification across DHT, PEX, and LPD/LSD.
   public var supportsFullPTSafeModeVerification: Bool {
@@ -133,7 +135,8 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
     supportsDHTControl: Bool = true,
     supportsPEXControl: Bool = true,
     supportsLPDControl: Bool = true,
-    supportsReannounce: Bool = true
+    supportsReannounce: Bool = true,
+    supportsCategories: Bool = false
   ) {
     self.supportsLocationChangeWithoutMove = supportsLocationChangeWithoutMove
     self.supportsTorrentBandwidthPriority = supportsTorrentBandwidthPriority
@@ -145,6 +148,7 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
     self.supportsPEXControl = supportsPEXControl
     self.supportsLPDControl = supportsLPDControl
     self.supportsReannounce = supportsReannounce
+    self.supportsCategories = supportsCategories
   }
 
   /// Returns the capability descriptor for `engine`.
@@ -157,7 +161,8 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
         supportsHonorsSessionLimits: true,
         supportedFilePriorities: [.low, .normal, .high],
         supportsSeparateSeedQueueToggle: true,
-        supportsArbitraryTurtleScheduleDays: true
+        supportsArbitraryTurtleScheduleDays: true,
+        supportsCategories: false
       )
     case .qbittorrent:
       return BackendCapabilities(
@@ -166,7 +171,8 @@ public struct BackendCapabilities: Equatable, Hashable, Sendable {
         supportsHonorsSessionLimits: false,
         supportedFilePriorities: [.normal, .high],
         supportsSeparateSeedQueueToggle: false,
-        supportsArbitraryTurtleScheduleDays: false
+        supportsArbitraryTurtleScheduleDays: false,
+        supportsCategories: true
       )
     }
   }

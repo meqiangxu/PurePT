@@ -12,6 +12,29 @@ extension QBittorrentBackend {
     filesUnwanted: [Int],
     canSubmit: TorrentAddCheck? = nil
   ) async throws -> AddTorrentResult {
+    try await addTorrent(
+      metainfoBase64: metainfoBase64,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      category: nil,
+      autoManaged: nil,
+      filesUnwanted: filesUnwanted,
+      canSubmit: canSubmit
+    )
+  }
+
+  /// Adds a torrent from base64-encoded `.torrent` metainfo with optional category & autoTMM.
+  public func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck? = nil
+  ) async throws -> AddTorrentResult {
     guard let torrentData = Data(base64Encoded: metainfoBase64, options: .ignoreUnknownCharacters),
       !torrentData.isEmpty
     else {
@@ -20,6 +43,7 @@ extension QBittorrentBackend {
 
     let metadata = try? TorrentFileParser.parse(data: torrentData)
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
+    let normalizedCategory = TorrentCategoryUtility.normalizeName(category)
     let normalizedUnwanted = try Self.validateNonNegativeFileIndices(filesUnwanted)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -57,7 +81,12 @@ extension QBittorrentBackend {
     var fields = pauseFieldsForAddTorrent(paused: effectivePaused)
     if let trimmedDir, !trimmedDir.isEmpty {
       fields.append(("savepath", trimmedDir))
-      fields.append(("autoTMM", "false"))
+      fields.append(("autoTMM", autoManaged == true ? "true" : "false"))
+    } else if let autoManaged {
+      fields.append(("autoTMM", autoManaged ? "true" : "false"))
+    }
+    if let normalizedCategory {
+      fields.append(("category", normalizedCategory))
     }
     if !normalizedLabels.isEmpty {
       fields.append(("tags", normalizedLabels.joined(separator: ",")))
@@ -147,6 +176,27 @@ extension QBittorrentBackend {
     labels: [String],
     canSubmit: TorrentAddCheck? = nil
   ) async throws -> AddTorrentResult {
+    try await addTorrent(
+      filenameOrMagnet: filenameOrMagnet,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      category: nil,
+      autoManaged: nil,
+      canSubmit: canSubmit
+    )
+  }
+
+  /// Adds a torrent from a magnet URI or URL via `torrents/add` with optional category & autoTMM.
+  public func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    canSubmit: TorrentAddCheck? = nil
+  ) async throws -> AddTorrentResult {
     let trimmed = filenameOrMagnet.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       throw TransmissionRPCError.invalidArgument(
@@ -154,6 +204,7 @@ extension QBittorrentBackend {
     }
 
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
+    let normalizedCategory = TorrentCategoryUtility.normalizeName(category)
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
 
     try validateBoundProfile()
@@ -166,7 +217,12 @@ extension QBittorrentBackend {
     fields.append(contentsOf: pauseFieldsForAddTorrent(paused: paused))
     if let trimmedDir, !trimmedDir.isEmpty {
       fields.append(("savepath", trimmedDir))
-      fields.append(("autoTMM", "false"))
+      fields.append(("autoTMM", autoManaged == true ? "true" : "false"))
+    } else if let autoManaged {
+      fields.append(("autoTMM", autoManaged ? "true" : "false"))
+    }
+    if let normalizedCategory {
+      fields.append(("category", normalizedCategory))
     }
     if !normalizedLabels.isEmpty {
       fields.append(("tags", normalizedLabels.joined(separator: ",")))
@@ -831,6 +887,176 @@ extension QBittorrentBackend {
       }
     }
     return normalized
+  }
+
+  // MARK: - Category Management
+
+  /// Fetches server-configured categories from `GET torrents/categories`.
+  public func getCategories() async throws -> [TorrentCategory] {
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let data = try await requestData(
+      endpoint: "torrents/categories",
+      method: "GET",
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    let decoded = try decodeJSON([String: QBittorrentCategoryDTO].self, from: data)
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    var result: [String: TorrentCategory] = [:]
+    result.reserveCapacity(decoded.count)
+    for (key, dto) in decoded {
+      guard
+        let name = TorrentCategoryUtility.normalizeName(dto.name)
+          ?? TorrentCategoryUtility.normalizeName(key)
+      else { continue }
+      let savePath = TorrentCategoryUtility.normalizeSavePath(dto.savePath)
+      result[name] = TorrentCategory(name: name, savePath: savePath)
+    }
+    cache.categoriesByName = result
+    return result.values.sorted {
+      $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    }
+  }
+
+  /// Creates a new qBittorrent category via `POST torrents/createCategory`.
+  public func createCategory(name: String, savePath: String) async throws {
+    guard let normalizedName = TorrentCategoryUtility.normalizeName(name) else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Category name cannot be empty."))
+    }
+    let normalizedPath = TorrentCategoryUtility.normalizeSavePath(savePath)
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    _ = try await postForm(
+      endpoint: "torrents/createCategory",
+      fields: [("category", normalizedName), ("savePath", normalizedPath)],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    cache.categoriesByName[normalizedName] = TorrentCategory(
+      name: normalizedName,
+      savePath: normalizedPath
+    )
+  }
+
+  /// Updates an existing qBittorrent category's save path via `POST torrents/editCategory`.
+  public func editCategory(name: String, savePath: String) async throws {
+    guard let normalizedName = TorrentCategoryUtility.normalizeName(name) else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Category name cannot be empty."))
+    }
+    let normalizedPath = TorrentCategoryUtility.normalizeSavePath(savePath)
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    _ = try await postForm(
+      endpoint: "torrents/editCategory",
+      fields: [("category", normalizedName), ("savePath", normalizedPath)],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    cache.categoriesByName[normalizedName] = TorrentCategory(
+      name: normalizedName,
+      savePath: normalizedPath
+    )
+  }
+
+  /// Removes one or more categories via `POST torrents/removeCategories`.
+  public func removeCategories(names: [String]) async throws {
+    let normalized = names.compactMap { TorrentCategoryUtility.normalizeName($0) }
+    guard !normalized.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Category name cannot be empty."))
+    }
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    _ = try await postForm(
+      endpoint: "torrents/removeCategories",
+      fields: [("categories", normalized.joined(separator: "\n"))],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let removedSet = Set(normalized)
+    for name in normalized {
+      cache.categoriesByName.removeValue(forKey: name)
+    }
+    for (hash, snapshot) in cache.torrentsByHash {
+      if let cat = snapshot.category, removedSet.contains(cat) {
+        cache.torrentsByHash[hash]?.category = nil
+      }
+    }
+  }
+
+  /// Assigns or clears (`nil`/empty) the category on `ids` via `POST torrents/setCategory`.
+  public func setTorrentCategory(ids: [TorrentID], category: String?) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    let normalizedCategory: String?
+    if let category {
+      let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        normalizedCategory = nil
+      } else {
+        guard let valid = TorrentCategoryUtility.normalizeName(trimmed) else {
+          throw TransmissionRPCError.invalidArgument(
+            L10n.string("Category name cannot contain line breaks.")
+          )
+        }
+        normalizedCategory = valid
+      }
+    } else {
+      normalizedCategory = nil
+    }
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    _ = try await postForm(
+      endpoint: "torrents/setCategory",
+      fields: [("hashes", joinHashes(ids)), ("category", normalizedCategory ?? "")],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    for id in ids {
+      cache.torrentsByHash[id.rawValue]?.category = normalizedCategory
+    }
+  }
+
+  /// Explicitly enables or disables automatic torrent management via `torrents/setAutoManagement`.
+  public func setTorrentAutoManagement(ids: [TorrentID], enabled: Bool) async throws {
+    guard !ids.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Torrent IDs cannot be empty."))
+    }
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    _ = try await postForm(
+      endpoint: "torrents/setAutoManagement",
+      fields: [("hashes", joinHashes(ids)), ("enable", enabled ? "true" : "false")],
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    for id in ids {
+      cache.torrentsByHash[id.rawValue]?.autoTMM = enabled
+    }
   }
 
   /// Relocates the download directory for `ids` via `torrents/setLocation`.

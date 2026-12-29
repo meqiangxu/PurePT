@@ -235,6 +235,10 @@ extension AppState {
       return filter.matches(torrent, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
     case .tracker(let host):
       return torrent.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
+    case .category(let category):
+      return torrent.hasCategory(category)
+    case .uncategorized:
+      return torrent.isUncategorized
     case .label(let label):
       return torrent.hasLabel(label)
     }
@@ -383,6 +387,7 @@ extension AppState {
       || pendingRemoval != nil
       || pendingPauseConfirmation != nil
       || isLabelEditorPresented
+      || isCategoryManagerPresented
       || isMoveDataSheetPresented
       || isDiskReclaimerPresented
       || isCreateTorrentSheetPresented

@@ -132,6 +132,21 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      isPresented: $state.isCategoryManagerPresented,
+      onDismiss: {
+        appState.categoryManagerEditingName = nil
+        appState.categoryErrorMessage = nil
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      CategoryManagerSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
       isPresented: $state.isMoveDataSheetPresented,
       onDismiss: {
         appState.moveDataTargetIDs = []
