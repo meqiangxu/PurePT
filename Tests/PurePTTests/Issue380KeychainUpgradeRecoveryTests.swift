@@ -1,9 +1,9 @@
 import Foundation
-import PurePTCore
 import Security
 import Testing
 
 @testable import PurePT
+@testable import PurePTCore
 
 private actor Issue380RecordingRPCTransport: RPCTransport {
   private var requestCountValue = 0
@@ -984,5 +984,210 @@ struct Issue380KeychainUpgradeRecoveryTests {
       #expect(message.contains("\(errSecInteractionNotAllowed)"))
       #expect(credentials.snapshot()[profile.id] == "top-secret")
     }
+  }
+
+  @Test("Manual Fleet refresh skips Keychain-blocked servers and resumes after retry")
+  @MainActor
+  func manualFleetRefreshExcludesCredentialBlockedServers() async throws {
+    @MainActor
+    final class NoopUpdater: InAppUpdating {
+      let isActive = true
+      let canCheckForUpdates = true
+      var automaticallyChecksForUpdates = false
+      var updateCheckInterval: TimeInterval = 0
+      var lastUpdateCheckDate: Date?
+      var onStateChange: (@MainActor () -> Void)?
+      func startIfNeeded() -> Bool { true }
+      func checkForUpdates() {}
+      func checkForUpdatesInBackground() {}
+    }
+
+    actor HostRecordingTransport: RPCTransport {
+      private var recorded: [(host: String, authorization: String?)] = []
+      private var gateByHost: [String: BoundedRequestGate] = [:]
+
+      func setGate(_ gate: BoundedRequestGate?, for host: String) {
+        gateByHost[host] = gate
+      }
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let host = request.url?.host ?? ""
+        recorded.append((host, request.value(forHTTPHeaderField: "Authorization")))
+        if let gate = gateByHost[host] {
+          try await gate.enterAndWait()
+        }
+        guard
+          let response = HTTPURLResponse(
+            url: request.url ?? URL(fileURLWithPath: "/"),
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: nil
+          )
+        else {
+          throw URLError(.badServerResponse)
+        }
+        let body = request.httpBody ?? Data()
+        let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let method = json["method"] as? String ?? ""
+        let payload: [String: Any]
+        switch method {
+        case "session-get":
+          payload = [
+            "result": "success",
+            "arguments": [
+              "version": "4.0.6",
+              "rpc-version": 17,
+              "download-dir": "/downloads",
+              "dht-enabled": false,
+              "pex-enabled": false,
+              "lpd-enabled": false,
+            ],
+          ]
+        case "session-stats":
+          payload = [
+            "result": "success",
+            "arguments": [
+              "activeTorrentCount": 0,
+              "downloadSpeed": 0,
+              "pausedTorrentCount": 0,
+              "torrentCount": 0,
+              "uploadSpeed": 0,
+            ],
+          ]
+        default:
+          payload = ["result": "success", "arguments": ["torrents": []]]
+        }
+        return (try JSONSerialization.data(withJSONObject: payload), response)
+      }
+
+      func requestCount(for host: String) -> Int {
+        recorded.filter { $0.host == host }.count
+      }
+
+      func authorizations(for host: String) -> [String?] {
+        recorded.filter { $0.host == host }.map(\.authorization)
+      }
+    }
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("issue426-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "issue426-fleet-refresh")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profileA = makeProfile(name: "Healthy A", host: "127.0.0.1")
+    let profileB = makeProfile(name: "Blocked B", host: "127.0.0.2")
+    let profileC = makeProfile(name: "Healthy C", host: "127.0.0.3")
+    let initialStore = PurePTStore(
+      userDefaults: defaults,
+      credentialStore: InMemoryCredentialStore()
+    )
+    try initialStore.saveProfiles([profileA, profileB, profileC])
+    initialStore.setSelectedProfileID(profileA.id)
+    defaults.set(true, forKey: AppState.Keys.hasCompletedOnboarding)
+    defaults.set(false, forKey: AppState.Keys.autoCheckForUpdates)
+
+    let credentials = InMemoryCredentialStore(
+      initialPasswords: [
+        profileA.id: "secret-a",
+        profileB.id: "secret-b",
+        profileC.id: "secret-c",
+      ],
+      forcedLoadErrorsByProfileID: [
+        profileB.id: KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      ]
+    )
+    let transport = HostRecordingTransport()
+    let fleetMonitor = FleetMonitor(
+      transport: transport,
+      requestTimeout: 2.0,
+      sleepHandler: { _ in try await Task.sleep(for: .seconds(60)) }
+    )
+    let state = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: true,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: credentials,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssFileURL: tempDir.appendingPathComponent("rss-feeds-v1.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: NoopUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget-snapshot.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader(),
+      fleetMonitor: fleetMonitor
+    )
+    defer { state.stopPolling() }
+    #expect(state.serverCredentialFailures[profileB.id]?.kind == .denied)
+
+    state.reconcileFleetMonitor()
+    let cachedBeforeRefresh = await state.cachedFleetSnapshotsForTesting()
+    #expect(cachedBeforeRefresh[profileB.id] == nil)
+    #expect(cachedBeforeRefresh[profileC.id] != nil)
+
+    await state.refreshFleetNow()
+    #expect(await transport.requestCount(for: profileA.host) > 0)
+    #expect(await transport.requestCount(for: profileC.host) > 0)
+    #expect(await transport.requestCount(for: profileB.host) == 0)
+    #expect(state.backgroundFleetSnapshots[profileB.id] == nil)
+    #expect(state.backgroundFleetSnapshots[profileC.id]?.isConnected == true)
+
+    await state.enforceFleetPTSafeMode(for: profileB.id)
+    #expect(await transport.requestCount(for: profileB.host) == 0)
+
+    // A restore hold still blocks B even after credentials recover.
+    state.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [profileB.id])
+    credentials.setForcedLoadError(nil, for: profileB.id)
+    #expect(state.retryServerCredentialAccess(for: profileB.id))
+    #expect(state.serverCredentialFailures[profileB.id] == nil)
+    state.reconcileFleetMonitor()
+    let cachedWhileHeld = await state.cachedFleetSnapshotsForTesting()
+    #expect(cachedWhileHeld[profileB.id] == nil)
+    await state.refreshFleetNow()
+    #expect(await transport.requestCount(for: profileB.host) == 0)
+    #expect(state.backgroundFleetSnapshots[profileB.id] == nil)
+
+    // Clearing the restore hold lets B resume with its loaded password.
+
+    state.restoreSafetyHold = RestoreSafetyHoldState()
+    state.reconcileFleetMonitor()
+    let cachedAfterUnblock = await state.cachedFleetSnapshotsForTesting()
+    #expect(cachedAfterUnblock[profileB.id] != nil)
+    await state.refreshFleetNow()
+    let expectedAuthB = "Basic \(Data("admin:secret-b".utf8).base64EncodedString())"
+    #expect(await transport.requestCount(for: profileB.host) > 0)
+    let authsB = await transport.authorizations(for: profileB.host)
+    #expect(!authsB.isEmpty)
+    #expect(authsB.allSatisfy { $0 == expectedAuthB })
+    #expect(state.backgroundFleetSnapshots[profileB.id]?.isConnected == true)
+
+    // Mid-flight credential failure drops the in-flight snapshot update instead of caching it.
+    await state.setFleetPausedInBackgroundForTesting(true)
+    let gate = BoundedRequestGate(operation: "in-flight fleet refresh for C")
+    await transport.setGate(gate, for: profileC.host)
+    let refreshTask = Task { @MainActor in
+      await state.refreshFleetNow()
+    }
+    try await gate.waitUntilEntered()
+    state.serverCredentialFailures[profileC.id] = KeychainAccessFailure(
+      kind: .denied,
+      status: errSecAuthFailed,
+      redactedMessage: "Keychain access denied."
+    )
+    await gate.release()
+    await refreshTask.value
+    await transport.setGate(nil, for: profileC.host)
+    #expect(state.backgroundFleetSnapshots[profileC.id] == nil)
   }
 }

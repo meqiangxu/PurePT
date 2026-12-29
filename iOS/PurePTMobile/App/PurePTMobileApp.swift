@@ -10,6 +10,8 @@ struct PurePTMobileApp: App {
   var body: some Scene {
     WindowGroup {
       MobileShellView(model: model)
+        .preferredColorScheme(model.appearanceMode.colorScheme)
+        .environment(\.locale, model.languageMode.effectiveLocale)
         .onChange(of: scenePhase, initial: true) { _, newPhase in
           model.handleSceneActivity(Self.mapScenePhase(newPhase))
         }

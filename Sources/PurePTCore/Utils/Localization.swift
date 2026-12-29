@@ -746,4 +746,15 @@ public enum L10n: Sendable {
   {
     runtime.format(key, locale: locale, overrideMode: scopedLanguageMode, arguments: arguments)
   }
+
+  /// Selects a localized singular or plural format template based on `count` and formats it.
+  public static func plural(
+    _ count: Int,
+    singular: String,
+    plural: String,
+    locale: String? = nil
+  ) -> String {
+    let key = count == 1 || count == -1 ? singular : plural
+    return format(key, locale: locale, Int64(count))
+  }
 }
