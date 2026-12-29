@@ -1019,12 +1019,16 @@ extension AppState {
     // Both backends throw CancellationError on a rejected attempt. Keep the reason from
     // that attempt even if the connection changes again before the error reaches us.
     var rejection: RSSAddItemOutcome?
-    let canSubmit: TorrentAddCheck = { @MainActor in
-      rejection = preparationFailure()
-      if rejection == nil, !paused, !self.isDaemonVerifiedPTSafeForAutoAdd {
-        rejection = blockedBySafeMode()
+    func makeBoundCanSubmit(for plan: ImportRoutingPlan) -> TorrentAddCheck {
+      { @MainActor in
+        rejection = preparationFailure()
+        if rejection == nil, !plan.routesAwayFromFallbackServer, !plan.paused,
+          !self.isDaemonVerifiedPTSafeForAutoAdd
+        {
+          rejection = blockedBySafeMode()
+        }
+        return rejection == nil
       }
-      return rejection == nil
     }
 
     func recheckRuleOffMainActor() async -> RSSAddItemOutcome? {
@@ -1061,34 +1065,74 @@ extension AppState {
     }
 
     let trimmedDir = rule?.downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let targetDir = (trimmedDir?.isEmpty == false) ? trimmedDir : sessionConfig?.downloadDir
-    let labels = rule?.labels ?? []
+    let explicitRuleDir = (trimmedDir?.isEmpty == false) ? trimmedDir : nil
+    let ruleLabels = rule?.labels ?? []
+    let explicitRulePaused: Bool? = (rule?.addPaused == true) ? true : nil
+    let routingEntryPoint: ImportRoutingEntryPoint = source.isManual ? .rssManualAdd : .rssAutoAdd
 
     do {
       let result: AddTorrentResult
       if scheme == "magnet" {
-        result = try await addTorrent(
+        let routingDecision = resolveImportRouting(
+          entryPoint: routingEntryPoint,
+          trackerInputs: ImportRoutingResolver.extractTrackerHosts(fromSource: rawDownloadURL),
+          explicitDownloadDir: explicitRuleDir,
+          explicitLabels: ruleLabels,
+          explicitPaused: explicitRulePaused,
+          defaultPaused: paused
+        )
+        guard case .ready(let plan) = routingDecision else {
+          let detail =
+            routingDecision.hold?.reason.localizedDescription
+            ?? L10n.string("Import held for review.")
+          return .failed(
+            L10n.format(
+              "RSS held %@ (%@): %@",
+              SensitiveTextRedactor.redactSensitiveText(item.title),
+              SensitiveTextRedactor.redactSensitiveText(source.feed.name),
+              detail
+            )
+          )
+        }
+        result = try await addTorrentRouted(
+          plan: plan,
           filenameOrMagnet: rawDownloadURL,
-          downloadDir: targetDir,
-          paused: paused,
-          labels: labels,
           refreshAfterAdd: source.isManual,
           showSafetyWarning: false,
-          canSubmit: canSubmit,
+          canSubmit: makeBoundCanSubmit(for: plan),
           isCurrent: isCurrent
         )
       } else {
         let metadata = try await rssFeedFetcher.downloadTorrentMetadata(url: downloadURL)
         if let obsolete = await recheckRuleOffMainActor() { return obsolete }
         if let failure = preparationFailure() { return failure }
-        result = try await addTorrent(
+        let routingDecision = resolveImportRouting(
+          entryPoint: routingEntryPoint,
+          trackerInputs: ImportRoutingResolver.extractTrackerHosts(from: metadata),
+          explicitDownloadDir: explicitRuleDir,
+          explicitLabels: ruleLabels,
+          explicitPaused: explicitRulePaused,
+          defaultPaused: paused
+        )
+        guard case .ready(let plan) = routingDecision else {
+          let detail =
+            routingDecision.hold?.reason.localizedDescription
+            ?? L10n.string("Import held for review.")
+          return .failed(
+            L10n.format(
+              "RSS held %@ (%@): %@",
+              SensitiveTextRedactor.redactSensitiveText(item.title),
+              SensitiveTextRedactor.redactSensitiveText(source.feed.name),
+              detail
+            )
+          )
+        }
+        result = try await addTorrentRouted(
+          plan: plan,
           metainfoBase64: metadata.metainfoBase64,
-          downloadDir: targetDir,
-          paused: paused,
-          labels: labels,
           refreshAfterAdd: source.isManual,
           showSafetyWarning: false,
-          canSubmit: canSubmit,
+          canSubmit: makeBoundCanSubmit(for: plan),
           isCurrent: isCurrent
         )
       }

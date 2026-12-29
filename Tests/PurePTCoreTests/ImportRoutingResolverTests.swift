@@ -1,0 +1,612 @@
+import Foundation
+import Testing
+
+@testable import PurePTCore
+
+@Suite("ImportRoutingResolver")
+struct ImportRoutingResolverTests {
+  private static func makeServer(
+    id: UUID = UUID(),
+    name: String,
+    engine: EngineKind = .transmission,
+    host: String = "127.0.0.1",
+    port: Int = 9091,
+    presets: [String] = []
+  ) -> ServerProfile {
+    ServerProfile(
+      id: id,
+      name: name,
+      host: host,
+      port: port,
+      downloadDirPresets: presets,
+      engine: engine
+    )
+  }
+
+  private static func makeTrackerProfile(
+    name: String,
+    hosts: [String],
+    serverID: UUID?,
+    preset: String? = nil,
+    labels: [String] = [],
+    pausedPreference: TrackerPausedPreference = .inherit,
+    unattendedRoutingEnabled: Bool = false,
+    routingHoldReasons: [TrackerRoutingHoldReason] = []
+  ) -> TrackerProfile {
+    TrackerProfile(
+      displayName: name,
+      hostRules: hosts.map { TrackerHostRule(host: $0, matchKind: .exact) },
+      serverID: serverID,
+      downloadDirectoryPreset: preset,
+      labels: labels,
+      pausedPreference: pausedPreference,
+      unattendedRoutingEnabled: unattendedRoutingEnabled,
+      routingHoldReasons: routingHoldReasons
+    )
+  }
+
+  private func resolveDecision(
+    entryPoint: ImportRoutingEntryPoint,
+    trackerInputs: [String] = [],
+    explicitServerQuery: String? = nil,
+    explicitServerID: UUID? = nil,
+    explicitDownloadDir: String? = nil,
+    explicitCategory: String? = nil,
+    explicitLabels: [String] = [],
+    explicitPaused: Bool? = nil,
+    defaultPaused: Bool = false,
+    enableTrackerProfileRouting: Bool = true,
+    watchFolderDefaultDir: String? = nil,
+    fallback: ServerProfile,
+    servers: [ServerProfile],
+    trackerProfiles: [TrackerProfile],
+    sessionDirs: [UUID: String] = [:],
+    heldServerIDs: Set<UUID> = [],
+    categoryCapability: @escaping @Sendable (ServerProfile) -> ImportCategoryCapability = { _ in
+      .unsupported
+    }
+  ) -> ImportRoutingDecision {
+    ImportRoutingResolver.resolve(
+      ImportRoutingRequest(
+        entryPoint: entryPoint,
+        trackerInputs: trackerInputs,
+        explicitServerQuery: explicitServerQuery,
+        explicitServerID: explicitServerID,
+        explicitDownloadDir: explicitDownloadDir,
+        explicitCategory: explicitCategory,
+        explicitLabels: explicitLabels,
+        explicitPaused: explicitPaused,
+        defaultPaused: defaultPaused,
+        enableTrackerProfileRouting: enableTrackerProfileRouting,
+        watchFolderDefaultDir: watchFolderDefaultDir,
+        fallbackServer: fallback,
+        servers: servers,
+        trackerProfiles: trackerProfiles,
+        hitAndRunPolicy: HitAndRunPolicy(),
+        sessionDownloadDirsByServerID: sessionDirs,
+        heldServerIDs: heldServerIDs,
+        categoryCapability: categoryCapability
+      )
+    )
+  }
+
+  @Test("Extract tracker hosts only from magnet tr= and never dn= or HTTP filename")
+  func extractTrackerHostsIsStrict() {
+    let magnet =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&dn=tracker.secret-site.example.2026"
+      + "&tr=https%3A%2F%2Fannounce.alpha.example%2Fpasskey123%2Fannounce"
+      + "&tr=udp%3A%2F%2Ftracker.beta.example%3A6969%2Fannounce"
+    let extracted = ImportRoutingResolver.extractTrackerHosts(fromSource: magnet)
+    #expect(extracted == ["announce.alpha.example", "tracker.beta.example"])
+
+    let httpURL = "https://cdn.example/downloads/tracker.alpha.example-release.torrent"
+    #expect(ImportRoutingResolver.extractTrackerHosts(fromSource: httpURL).isEmpty)
+  }
+
+  @Test(
+    "Table-driven routing across entry points and engines",
+    arguments: [
+      ImportRoutingEntryPoint.interactiveSheet,
+      .browserHandoff,
+      .watchFolderAutoAdd,
+      .rssAutoAdd,
+      .rssManualAdd,
+      .cli,
+    ]
+  )
+  func routesMatchedTrackerToConfiguredServerAndPreset(entryPoint: ImportRoutingEntryPoint) {
+    let serverA = Self.makeServer(
+      name: "Default-TX",
+      engine: .transmission,
+      port: 9091,
+      presets: ["/data/default"]
+    )
+    let serverB = Self.makeServer(
+      name: "Archive-QBT",
+      engine: .qbittorrent,
+      port: 8080,
+      presets: ["/mnt/archive/movies"]
+    )
+    let siteProfile = Self.makeTrackerProfile(
+      name: "AlphaSite",
+      hosts: ["tracker.alpha.example"],
+      serverID: serverB.id,
+      preset: "/mnt/archive/movies",
+      labels: ["Movies", "Alpha"],
+      pausedPreference: .addPaused,
+      unattendedRoutingEnabled: true
+    )
+
+    let decision = resolveDecision(
+      entryPoint: entryPoint,
+      trackerInputs: ["https://tracker.alpha.example/secret-token/announce"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteProfile]
+    )
+
+    guard case .ready(let plan) = decision else {
+      Issue.record("Expected ready plan for \(entryPoint)")
+      return
+    }
+    #expect(plan.targetServer.id == serverB.id)
+    #expect(plan.routesAwayFromFallbackServer == true)
+    #expect(plan.downloadDir == "/mnt/archive/movies")
+    #expect(plan.labels == ["Movies", "Alpha"])
+    #expect(plan.paused == true)
+    #expect(plan.matchedHost == "tracker.alpha.example")
+    #expect(plan.matchedProfile?.id == siteProfile.id)
+  }
+
+  @Test("Explicit server, path, labels and paused state override profile defaults")
+  func explicitOverridesWin() {
+    let serverA = Self.makeServer(name: "Server A", port: 9091, presets: ["/data/a"])
+    let serverB = Self.makeServer(name: "Server B", port: 9092, presets: ["/data/b"])
+    let profile = Self.makeTrackerProfile(
+      name: "BetaSite",
+      hosts: ["tracker.beta.example"],
+      serverID: serverB.id,
+      preset: "/data/b",
+      labels: ["ProfileLabel"],
+      pausedPreference: .addPaused,
+      unattendedRoutingEnabled: true
+    )
+
+    let decision = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.beta.example"],
+      explicitServerQuery: "Server A",
+      explicitDownloadDir: "/custom/override",
+      explicitLabels: ["ExplicitLabel"],
+      explicitPaused: false,
+      fallback: serverB,
+      servers: [serverA, serverB],
+      trackerProfiles: [profile]
+    )
+
+    guard case .ready(let plan) = decision else {
+      Issue.record("Expected ready plan")
+      return
+    }
+    #expect(plan.targetServer.id == serverA.id)
+    #expect(plan.downloadDir == "/custom/override")
+    #expect(plan.labels == ["ExplicitLabel"])
+    #expect(plan.paused == false)
+    #expect(plan.reason == .explicitServer(serverName: "Server A"))
+  }
+
+  @Test("Preserves selected server when no tracker profile matches")
+  func preservesFallbackWhenUnmatched() {
+    let serverA = Self.makeServer(name: "Selected", port: 9091)
+    let serverB = Self.makeServer(name: "Other", port: 9092)
+    let profile = Self.makeTrackerProfile(
+      name: "GammaSite",
+      hosts: ["tracker.gamma.example"],
+      serverID: serverB.id,
+      unattendedRoutingEnabled: true
+    )
+
+    let decision = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profile],
+      sessionDirs: [serverA.id: "/downloads/selected"]
+    )
+
+    guard case .ready(let plan) = decision else {
+      Issue.record("Expected ready plan")
+      return
+    }
+    #expect(plan.targetServer.id == serverA.id)
+    #expect(plan.routesAwayFromFallbackServer == false)
+    #expect(plan.downloadDir == "/downloads/selected")
+    #expect(plan.reason == .selectedServerFallback)
+  }
+
+  @Test("Held profile from backup restore never falls back to active server")
+  func heldProfileBlocksFallback() {
+    let serverA = Self.makeServer(name: "Active", port: 9091)
+    let serverB = Self.makeServer(name: "RestoredTarget", port: 9092)
+    let heldProfile = Self.makeTrackerProfile(
+      name: "RestoredSite",
+      hosts: ["tracker.restored.example"],
+      serverID: serverB.id,
+      unattendedRoutingEnabled: true,
+      routingHoldReasons: [.restoredPendingReview]
+    )
+
+    for entryPoint in [
+      ImportRoutingEntryPoint.interactiveSheet,
+      .watchFolderAutoAdd,
+      .rssAutoAdd,
+      .cli,
+    ] {
+      let decision = resolveDecision(
+        entryPoint: entryPoint,
+        trackerInputs: ["tracker.restored.example"],
+        fallback: serverA,
+        servers: [serverA, serverB],
+        trackerProfiles: [heldProfile]
+      )
+      guard case .held(let hold) = decision else {
+        Issue.record("Expected held decision for \(entryPoint)")
+        continue
+      }
+      if case .profileOnHold(let name, let reasons) = hold.reason {
+        #expect(name == "RestoredSite")
+        #expect(reasons == [.restoredPendingReview])
+      } else {
+        Issue.record("Unexpected hold reason: \(hold.reason)")
+      }
+    }
+  }
+
+  @Test("Unattended cross-server routing requires opt-in")
+  func unattendedRoutingRequiresOptIn() {
+    let serverA = Self.makeServer(name: "Active", port: 9091)
+    let serverB = Self.makeServer(name: "Remote", port: 9092)
+    let profile = Self.makeTrackerProfile(
+      name: "NoOptInSite",
+      hosts: ["tracker.nooptin.example"],
+      serverID: serverB.id,
+      unattendedRoutingEnabled: false
+    )
+
+    let autoDecision = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.nooptin.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profile]
+    )
+    #expect(autoDecision.hold?.reason == .unattendedOptInRequired(profileName: "NoOptInSite"))
+
+    let interactiveDecision = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.nooptin.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profile]
+    )
+    #expect(interactiveDecision.plan?.targetServer.id == serverB.id)
+  }
+
+  @Test("Conflicting matches, missing targets, and unsafe paths hold for review")
+  func conflictsMissingAndUnsafePathsHold() {
+    let serverA = Self.makeServer(name: "A", port: 9091, presets: ["/data/a"])
+    let serverB = Self.makeServer(name: "B", port: 9092, presets: ["/data/b"])
+    let missingServerID = UUID()
+
+    let p1 = Self.makeTrackerProfile(
+      name: "SiteOne",
+      hosts: ["tracker.one.example"],
+      serverID: serverA.id,
+      preset: "/data/a",
+      unattendedRoutingEnabled: true
+    )
+    let p2 = Self.makeTrackerProfile(
+      name: "SiteTwo",
+      hosts: ["tracker.two.example"],
+      serverID: serverB.id,
+      preset: "/data/b",
+      unattendedRoutingEnabled: true
+    )
+    let missingServerProfile = Self.makeTrackerProfile(
+      name: "GoneServer",
+      hosts: ["tracker.gone.example"],
+      serverID: missingServerID
+    )
+    let missingPresetProfile = Self.makeTrackerProfile(
+      name: "GonePreset",
+      hosts: ["tracker.nopreset.example"],
+      serverID: serverB.id,
+      preset: "/removed/mount"
+    )
+
+    let conflict = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.one.example", "tracker.two.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [p1, p2]
+    )
+    guard case .held(let conflictHold) = conflict,
+      case .conflictingProfiles = conflictHold.reason
+    else {
+      Issue.record("Expected conflictingProfiles hold")
+      return
+    }
+
+    let missingServer = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.gone.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [missingServerProfile]
+    )
+    #expect(
+      missingServer.hold?.reason == .unavailableServer(description: missingServerID.uuidString))
+
+    let missingPreset = resolveDecision(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.nopreset.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [missingPresetProfile]
+    )
+    #expect(missingPreset.hold?.reason == .unavailableDestination(path: "/removed/mount"))
+
+    let unsafePath = resolveDecision(
+      entryPoint: .interactiveSheet,
+      explicitDownloadDir: "/data/bad\npath",
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: []
+    )
+    guard case .held(let unsafeHold) = unsafePath,
+      case .unsafeDestination = unsafeHold.reason
+    else {
+      Issue.record("Expected unsafeDestination hold")
+      return
+    }
+  }
+
+  @Test("Missing category capability holds explicit category without blocking ordinary imports")
+  func categoryCapabilityHandling() {
+    let server = Self.makeServer(name: "QBT", engine: .qbittorrent, port: 8080)
+
+    let ordinary = resolveDecision(
+      entryPoint: .interactiveSheet,
+      fallback: server,
+      servers: [server],
+      trackerProfiles: []
+    )
+    #expect(ordinary.isReady == true)
+
+    let explicitUnsupported = resolveDecision(
+      entryPoint: .interactiveSheet,
+      explicitCategory: "Movies",
+      fallback: server,
+      servers: [server],
+      trackerProfiles: [],
+      categoryCapability: { _ in .unsupported }
+    )
+    #expect(
+      explicitUnsupported.hold?.reason == .missingCategoryCapability(category: "Movies")
+    )
+
+    let explicitSupported = resolveDecision(
+      entryPoint: .interactiveSheet,
+      explicitCategory: "Movies",
+      fallback: server,
+      servers: [server],
+      trackerProfiles: [],
+      categoryCapability: { _ in .supported }
+    )
+    #expect(explicitSupported.plan?.category == "Movies")
+  }
+
+  @Test("ImportTargetBinding detects mid-preflight server revision changes")
+  func bindingDetectsRevisionDrift() {
+    let server = Self.makeServer(name: "Seedbox", port: 9091, presets: ["/data/seedbox"])
+    let decision = resolveDecision(
+      entryPoint: .interactiveSheet,
+      fallback: server,
+      servers: [server],
+      trackerProfiles: []
+    )
+    guard let plan = decision.plan else {
+      Issue.record("Expected ready plan")
+      return
+    }
+    #expect(plan.binding.matches(liveProfile: server) == true)
+
+    var modifiedPresets = server
+    modifiedPresets.downloadDirPresets = ["/data/other"]
+    #expect(plan.binding.matches(liveProfile: modifiedPresets) == false)
+
+    var modifiedPort = server
+    modifiedPort.port = 9099
+    #expect(plan.binding.matches(liveProfile: modifiedPort) == false)
+
+    var modifiedPassword = server
+    modifiedPassword.password = "rotated-secret"
+    #expect(plan.binding.matches(liveProfile: modifiedPassword) == false)
+  }
+
+  @Test("Same-server unattended routing requires opt-in when profile has overrides")
+  func sameServerUnattendedOptInRequired() {
+    let server = Self.makeServer(name: "Active", port: 9091, presets: ["/data/special"])
+    let profile = Self.makeTrackerProfile(
+      name: "SameServerSite",
+      hosts: ["tracker.same.example"],
+      serverID: server.id,
+      preset: "/data/special",
+      labels: ["Movies"],
+      pausedPreference: .addPaused,
+      unattendedRoutingEnabled: false
+    )
+
+    let autoDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["tracker.same.example"],
+      fallback: server,
+      servers: [server],
+      trackerProfiles: [profile]
+    )
+    #expect(autoDecision.hold?.reason == .unattendedOptInRequired(profileName: "SameServerSite"))
+  }
+
+  @Test("Cross-server Watch Folder import does not inherit selected server watchFolderDefaultDir")
+  func crossServerWatchFolderDoesNotLeakDefaultDir() {
+    let serverA = Self.makeServer(name: "Selected", port: 9091, presets: ["/data/watch-a"])
+    let serverB = Self.makeServer(name: "Remote", port: 9092, presets: ["/data/remote"])
+    let profile = Self.makeTrackerProfile(
+      name: "RemoteSite",
+      hosts: ["tracker.remote.example"],
+      serverID: serverB.id,
+      preset: nil,
+      unattendedRoutingEnabled: true
+    )
+
+    let decision = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.remote.example"],
+      watchFolderDefaultDir: "/data/watch-a",
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profile]
+    )
+    guard case .ready(let plan) = decision else {
+      Issue.record("Expected ready plan")
+      return
+    }
+    #expect(plan.targetServer.id == serverB.id)
+    #expect(plan.downloadDir == nil)
+  }
+
+  @Test("Explicit server query matches trimmed exact and unambiguous substring like PurePTStore")
+  func explicitServerSubstringAndTrimmedMatch() {
+    let mini = Self.makeServer(name: "Mac Mini Box", port: 9091)
+    let nas = Self.makeServer(name: "NAS Storage", port: 9092)
+
+    let sub = resolveDecision(
+      entryPoint: .cli,
+      explicitServerQuery: " mini ",
+      fallback: nas,
+      servers: [mini, nas],
+      trackerProfiles: []
+    )
+    #expect(sub.plan?.targetServer.id == mini.id)
+  }
+
+  @Test("PurePTURLRouter parses optional server and category params")
+  func urlRouterParsesServerAndCategory() throws {
+    let url = try #require(
+      URL(
+        string:
+          "purept://add?magnet=magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+          + "&server=Archive-QBT&category=Movies&paused=true"
+      )
+    )
+    let result = PurePTURLRouter.parse(url)
+    guard case .success(.openAddTorrent(let prefill)) = result else {
+      Issue.record("Expected openAddTorrent action, got \(result)")
+      return
+    }
+    #expect(prefill.server == "Archive-QBT")
+    #expect(prefill.category == "Movies")
+    #expect(prefill.startPaused == true)
+  }
+
+  @Test("PurePTCLIParser supports --route-by-tracker and --category flags")
+  func cliParserSupportsRoutingFlags() throws {
+    let command = try PurePTCLIParser.parse([
+      "add",
+      "sample.torrent",
+      "--route-by-tracker",
+      "--category",
+      "TV",
+      "--json",
+    ])
+    #expect(
+      command
+        == .add(
+          source: "sample.torrent",
+          server: nil,
+          downloadDir: nil,
+          paused: false,
+          labels: [],
+          category: "TV",
+          routeByTracker: true,
+          json: true
+        )
+    )
+  }
+
+  @Test("PurePTAutomationService routed add fails closed on corrupt JSON and held servers")
+  func automationServiceRoutedAddSafetyChecks() async throws {
+    let isolated = try CoreTestUserDefaults.makeIsolated(scope: "import-routing-automation")
+    defer {
+      CoreTestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+    }
+
+    let store = PurePTStore(userDefaults: isolated.defaults)
+    let magnet =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.alpha.example%2Fannounce"
+
+    let service = PurePTAutomationService(
+      store: store,
+      backendFactory: { profile in
+        TransmissionRPCClient(profile: profile)
+      }
+    )
+
+    // 1. Corrupt server profiles JSON fails closed with routingHeld.
+    isolated.defaults.set(Data("not-json".utf8), forKey: AppPersistenceKeys.profiles)
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await service.addTorrent(
+        source: magnet,
+        paused: true,
+        routeByTracker: true
+      )
+    }
+
+    // 2. Fresh/empty defaults resolves defaultLocal (does not fail with No server matches).
+    // Explicit unsupported category must hold cleanly with missingCategoryCapability.
+    isolated.defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+    do {
+      _ = try await service.addTorrent(
+        server: ServerProfile.defaultLocal.name,
+        source: magnet,
+        paused: true,
+        category: "Movies"
+      )
+      Issue.record("Expected routingHeld for unsupported category")
+    } catch let error as PurePTAutomationError {
+      guard case .routingHeld(let detail) = error else {
+        Issue.record("Expected routingHeld, got \(error)")
+        return
+      }
+      #expect(detail.contains("Movies"))
+    }
+
+    // 3. Held defaultLocal server fails closed.
+    let holdState = RestoreSafetyHoldState(
+      heldProfileIDs: [ServerProfile.defaultLocal.id]
+    )
+    holdState.save(to: isolated.defaults)
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await service.addTorrent(
+        server: ServerProfile.defaultLocal.name,
+        source: magnet,
+        paused: true,
+        routeByTracker: true
+      )
+    }
+  }
+}

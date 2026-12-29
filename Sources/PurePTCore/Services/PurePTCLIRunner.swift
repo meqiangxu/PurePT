@@ -38,6 +38,8 @@ public enum PurePTCLICommand: Equatable, Sendable {
     downloadDir: String?,
     paused: Bool,
     labels: [String],
+    category: String? = nil,
+    routeByTracker: Bool = false,
     json: Bool
   )
   /// Rate-limited re-announce for errored or explicit torrent IDs.
@@ -51,7 +53,7 @@ public enum PurePTCLICommand: Equatable, Sendable {
       .status(_, let json),
       .errors(_, let json),
       .turtle(_, _, let json),
-      .add(_, _, _, _, _, let json),
+      .add(_, _, _, _, _, _, _, let json),
       .reannounce(_, _, _, let json):
       return json
     }
@@ -202,6 +204,8 @@ public enum PurePTCLIParser: Sendable {
     var downloadDir: String?
     var paused = false
     var labels: [String] = []
+    var category: String?
+    var routeByTracker = false
     var json = false
     var endOfOptions = false
     var idx = 0
@@ -223,11 +227,18 @@ public enum PurePTCLIParser: Sendable {
           paused = true
           idx += 1
           continue
+        } else if arg == "--route-by-tracker" {
+          routeByTracker = true
+          idx += 1
+          continue
         } else if let value = try consumeOption("--server", args: args, index: &idx) {
           server = value
           continue
         } else if let value = try consumeOption("--dir", args: args, index: &idx) {
           downloadDir = value
+          continue
+        } else if let value = try consumeOption("--category", args: args, index: &idx) {
+          category = value
           continue
         } else if let value = try consumeOption("--label", args: args, index: &idx) {
           labels.append(contentsOf: TorrentLabelUtility.parseInput(value))
@@ -258,6 +269,8 @@ public enum PurePTCLIParser: Sendable {
       downloadDir: downloadDir,
       paused: paused,
       labels: TorrentLabelUtility.normalizeList(labels),
+      category: category,
+      routeByTracker: routeByTracker,
       json: json
     )
   }
@@ -397,7 +410,8 @@ public struct PurePTCLIRunner: Sendable {
       errors [--server <name|id>] [--json]
       turtle [status|on|off|toggle] [--server <name|id>] [--json]
       add <file.torrent|magnet:?...|http(s)://...> [--server <name|id>]
-          [--dir <path>] [--paused] [--label <tag> | --labels <tags>] [--json]
+          [--dir <path>] [--category <name>] [--paused] [--label <tag> | --labels <tags>]
+          [--route-by-tracker] [--json]
       reannounce [<id>...] [--errors] [--server <name|id>] [--json]
       version | --version | -v
       help | --help | -h
@@ -461,13 +475,18 @@ public struct PurePTCLIRunner: Sendable {
         }
         return PurePTCLIOutput(exitCode: 0, stdout: formatTurtle(result))
 
-      case .add(let source, let server, let downloadDir, let paused, let labels, let json):
+      case .add(
+        let source, let server, let downloadDir, let paused, let labels, let category,
+        let routeByTracker, let json
+      ):
         let result = try await service.addTorrent(
           server: server,
           source: source,
           downloadDir: downloadDir,
           paused: paused,
-          labels: labels
+          labels: labels,
+          category: category,
+          routeByTracker: routeByTracker
         )
         if json {
           let payload = try PurePTAutomationService.encodeRedactedJSON(result, prettyPrinted: true)
@@ -573,7 +592,16 @@ public struct PurePTCLIRunner: Sendable {
   private func formatAdd(_ result: RedactedAddTorrentResult) -> String {
     let status = result.paused ? "paused" : "started"
     let duplicateNote = result.isDuplicate ? " (duplicate)" : ""
-    return "\(result.serverName): Added '\(result.torrentName)' (\(status))\(duplicateNote)\n"
+    let routeNote: String
+    if let profileName = result.matchedProfileName {
+      routeNote = " [profile: \(profileName)]"
+    } else if let reason = result.routingReason {
+      routeNote = " [route: \(reason)]"
+    } else {
+      routeNote = ""
+    }
+    return "\(result.serverName): Added '\(result.torrentName)' (\(status))\(duplicateNote)"
+      + "\(routeNote)\n"
   }
 
   private func formatReannounce(_ result: RedactedReannounceResult) -> String {

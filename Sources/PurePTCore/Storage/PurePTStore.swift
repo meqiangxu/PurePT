@@ -1244,6 +1244,11 @@ public struct PurePTStore: Sendable {
     AppLanguageMode.loadPersisted(from: defaultsBox.defaults)
   }
 
+  /// Loads all persisted server profiles strictly, throwing if the stored JSON is corrupt.
+  public func loadStoredProfilesStrict() throws -> [ServerProfile] {
+    try loadPersistedProfilesStrict()
+  }
+
   private func loadPersistedProfilesStrict() throws -> [ServerProfile] {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
