@@ -981,6 +981,7 @@ extension AppState {
           serverID: selectedProfile.id,
           profileName: selectedProfile.name,
           hitAndRunPolicy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles,
           settings: pushNotificationSettings,
           now: now
         )
@@ -997,6 +998,7 @@ extension AppState {
           serverID: selectedProfile.id,
           profileName: selectedProfile.name,
           hitAndRunPolicy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles,
           settings: pushNotificationSettings,
           now: now
         )
@@ -1010,6 +1012,7 @@ extension AppState {
             serverID: selectedProfile.id,
             profileName: selectedProfile.name,
             hitAndRunPolicy: hitAndRunPolicy,
+            trackerProfiles: trackerProfiles,
             settings: pushNotificationSettings,
             now: now
           )

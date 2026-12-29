@@ -142,6 +142,31 @@ public struct HitAndRunRule: Codable, Equatable, Hashable, Sendable {
     effectiveMinimumSeedSeconds != nil && effectiveTargetRatio != nil
   }
 
+  /// Returns `true` when this rule could weaken protection compared to `baseline`.
+  public func couldRelaxProtection(comparedTo baseline: HitAndRunRule) -> Bool {
+    guard baseline.hasActiveTargets else { return false }
+    guard hasActiveTargets else { return true }
+
+    // Each way to clear the candidate must also clear the baseline. Compare the
+    // actual thresholds here, since evaluation applies the same tolerance to both ratios.
+    let hoursSuffice =
+      baseline.effectiveMinimumSeedSeconds.map {
+        (effectiveMinimumSeedSeconds ?? 0) >= $0
+      } ?? false
+    let ratioSuffices =
+      baseline.effectiveTargetRatio.map {
+        (effectiveTargetRatio ?? 0) >= $0
+      } ?? false
+    if hasBothTargets && conditionMode == .either {
+      return !baseline.hasBothTargets || baseline.conditionMode != .either
+        || !hoursSuffice || !ratioSuffices
+    }
+    if baseline.hasBothTargets && baseline.conditionMode == .both {
+      return !hoursSuffice || !ratioSuffices
+    }
+    return !hoursSuffice && !ratioSuffices
+  }
+
   /// Localized one-line summary of the active rule targets.
   public var summaryLabel: String {
     guard isEnabled else { return L10n.string("Exempt (Off)") }
@@ -199,15 +224,19 @@ public struct TrackerHitAndRunOverride: Codable, Identifiable, Equatable, Hashab
     rule = try c.decodeIfPresent(HitAndRunRule.self, forKey: .rule) ?? .defaultPTRule
   }
 
+  static func hostInputWithoutScheme(_ raw: String) -> String {
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard let colon = value.firstIndex(where: { ":/?#@".contains($0) }),
+      value[colon...].hasPrefix("://")
+    else { return value }
+    return String(value[value.index(colon, offsetBy: 3)...])
+  }
+
   /// Normalizes a tracker domain, IP literal, or full announce URL into a clean host without
   /// scheme, credentials, port, path, or query parameters (preventing passkey leaks).
   public static func normalizeHost(_ raw: String) -> String {
-    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var candidate = hostInputWithoutScheme(raw)
     guard !candidate.isEmpty else { return "" }
-
-    if let schemeRange = candidate.range(of: "://") {
-      candidate = String(candidate[schemeRange.upperBound...])
-    }
     if let boundary = candidate.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
       candidate = String(candidate[..<boundary])
     }
@@ -268,19 +297,12 @@ public struct TrackerHitAndRunOverride: Codable, Identifiable, Equatable, Hashab
   }
 
   private static func isValidIPv6Literal(_ text: String) -> Bool {
-    guard text.contains(":"), !text.isEmpty else { return false }
-    return text.unicodeScalars.allSatisfy { scalar in
-      switch scalar.value {
-      case 0x30...0x39, 0x61...0x66, 0x3A, 0x2E:  // 0-9, a-f, ':', '.'
-        return true
-      default:
-        return false
-      }
-    }
+    !text.utf8.contains(0) && TrackerURLValidator.isValidIPv6Address(text)
   }
 
   private static func isValidDNSOrIPv4Host(_ host: String) -> Bool {
     guard !host.isEmpty else { return false }
+    if isIPLiteral(host) { return TrackerURLValidator.isValidIPv4Address(host) }
     let labels = host.split(separator: ".", omittingEmptySubsequences: false)
     guard !labels.isEmpty else { return false }
     for label in labels {
@@ -740,6 +762,55 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     return nil
   }
 
+  /// Evaluates H&R protection for `torrent`, checking direct overrides before linked profiles.
+  public func evaluate(
+    for torrent: Torrent,
+    trackerProfiles: [TrackerProfile]
+  ) -> HitAndRunEvaluation {
+    guard isEnabled else {
+      return .notApplicable(for: torrent)
+    }
+
+    if matchedOverride(for: torrent.allTrackerHosts) != nil || trackerProfiles.isEmpty {
+      return evaluate(for: torrent)
+    }
+
+    let resolution = TrackerProfileResolver.resolve(
+      rawTrackers: torrent.allTrackerHosts,
+      profiles: trackerProfiles,
+      servers: [],
+      hitAndRunPolicy: self
+    )
+    let matches: [TrackerProfileMatch]
+    switch resolution {
+    case .unmatched:
+      return evaluate(for: torrent)
+    case .matched(let match):
+      matches = [match]
+    case .conflict(_, let conflicting):
+      // Routing needs review, but all applicable obligations still count.
+      matches = conflicting
+    }
+
+    let defaultApplies =
+      (!privateTorrentsOnly || torrent.isPrivate || torrent.isPrivateUnknown)
+      && defaultRule.hasActiveTargets
+    var firstResult: HitAndRunEvaluation?
+    for match in matches {
+      guard let linkedID = match.profile.linkedHitAndRunOverrideID,
+        let link = trackerOverrides.first(where: { $0.id == linkedID }),
+        link.rule.hasActiveTargets
+      else { continue }
+      if defaultApplies && link.rule.couldRelaxProtection(comparedTo: defaultRule) {
+        continue
+      }
+      let result = evaluate(for: torrent, resolvedRule: link.rule, matchedHost: link.trackerHost)
+      if result.requiresRemovalWarning || result.isProtected { return result }
+      if firstResult == nil { firstResult = result }
+    }
+    return firstResult ?? evaluate(for: torrent)
+  }
+
   /// Evaluates the H&R protection status for the given torrent.
   public func evaluate(for torrent: Torrent) -> HitAndRunEvaluation {
     guard isEnabled else {
@@ -765,6 +836,15 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       resolvedRule = defaultRule
       matchedHost = nil
     }
+
+    return evaluate(for: torrent, resolvedRule: resolvedRule, matchedHost: matchedHost)
+  }
+
+  private func evaluate(
+    for torrent: Torrent,
+    resolvedRule: HitAndRunRule,
+    matchedHost: String?
+  ) -> HitAndRunEvaluation {
 
     let seededSeconds = max(0, torrent.secondsSeeding)
     let requiredSeconds = resolvedRule.effectiveMinimumSeedSeconds

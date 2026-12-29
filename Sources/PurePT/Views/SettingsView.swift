@@ -78,6 +78,8 @@ struct SettingsView: View {
     switch appState.selectedSettingsTab {
     case .servers:
       return L10n.string("Unsaved Server Changes")
+    case .trackers:
+      return L10n.string("Unsaved Tracker Profile Changes")
     case .daemon:
       return L10n.string("Unsaved Daemon Settings")
     case .bandwidth:
@@ -121,6 +123,14 @@ struct SettingsView: View {
         ServersSettingsTab(
           onDirtyStateChanged: { registration in
             dirtyRegistrations[.servers] = registration
+          }
+        )
+      }
+
+      settingsTabItem(.trackers, languageMode: languageMode) {
+        TrackersSettingsTab(
+          onDirtyStateChanged: { registration in
+            dirtyRegistrations[.trackers] = registration
           }
         )
       }

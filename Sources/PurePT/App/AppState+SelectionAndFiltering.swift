@@ -151,6 +151,7 @@ extension AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     let isFrozen = isLiveSortOrderFrozen
     if let cached = cachedFilteredTorrents {
       return cached
@@ -231,7 +232,7 @@ extension AppState {
     case .status(.hitAndRun):
       return hitAndRunEvaluation(for: torrent).isProtected
     case .status(let filter):
-      return filter.matches(torrent, policy: hitAndRunPolicy)
+      return filter.matches(torrent, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
     case .tracker(let host):
       return torrent.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
     case .label(let label):
@@ -289,6 +290,7 @@ extension AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     _ = isLiveSortOrderFrozen
     return filteredTorrentIDSet()
   }
@@ -302,6 +304,7 @@ extension AppState {
     _ = sortOption
     _ = sortAscending
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     _ = isLiveSortOrderFrozen
     if let cached = cachedSelectedTorrents {
       return cached
@@ -1026,27 +1029,49 @@ extension AppState {
     for override in hitAndRunPolicy.trackerOverrides where !override.trackerHost.isEmpty {
       seen.insert(override.trackerHost)
     }
+    for profile in trackerProfiles {
+      for rule in profile.hostRules where !rule.host.isEmpty {
+        seen.insert(rule.host)
+      }
+    }
     return seen.sorted()
   }
 
   func hitAndRunEvaluation(for torrent: Torrent) -> HitAndRunEvaluation {
     _ = hitAndRunPolicy
+    _ = trackerProfiles
     if let cached = hitAndRunEvaluationsByID[torrent.id],
       cached.secondsSeeding == max(0, torrent.secondsSeeding),
       cached.currentRatio.bitPattern == torrent.uploadRatio.bitPattern
     {
       return cached
     }
-    return hitAndRunPolicy.evaluate(for: torrent)
+    return hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
   }
 
-  func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) {
+  @discardableResult
+  func upsertTrackerOverride(_ override: TrackerHitAndRunOverride) -> Bool {
     let normalized = TrackerHitAndRunOverride.normalizeHost(override.trackerHost)
-    guard !normalized.isEmpty else { return }
+    guard !normalized.isEmpty else { return false }
     var updatedOverride = override
     updatedOverride.trackerHost = normalized
 
     var list = hitAndRunPolicy.trackerOverrides
+    if let existing = list.first(where: { $0.trackerHost == normalized }),
+      existing.id != override.id
+    {
+      if !list.contains(where: { $0.id == override.id }) {
+        // Adding the same host updates the rule without invalidating its links.
+        updatedOverride = TrackerHitAndRunOverride(
+          id: existing.id, trackerHost: normalized, rule: override.rule
+        )
+      } else if trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID == existing.id }) {
+        showNotice(
+          L10n.string("This host has a linked H&R rule. Edit that rule directly."), style: .error
+        )
+        return false
+      }
+    }
     let rawInsertIndex =
       list.firstIndex(where: { $0.id == updatedOverride.id })
       ?? list.firstIndex(where: { $0.trackerHost == normalized })
@@ -1059,10 +1084,89 @@ extension AppState {
     let targetIndex = min(max(0, rawInsertIndex - removedBeforeInsert), list.endIndex)
     list.insert(updatedOverride, at: targetIndex)
     hitAndRunPolicy.trackerOverrides = list
+    return true
   }
 
   func removeTrackerOverride(id: UUID) {
     hitAndRunPolicy.trackerOverrides.removeAll { $0.id == id }
+  }
+
+  /// Known session download directories keyed by server profile ID for destination checks.
+  var sessionDownloadDirsByServerID: [UUID: String] {
+    guard let downloadDir = sessionConfig?.downloadDir,
+      let normalized = DownloadDirectoryCatalog.normalizePath(downloadDir)
+    else {
+      return [:]
+    }
+    return [selectedProfileID: normalized]
+  }
+
+  @discardableResult
+  func upsertTrackerProfile(
+    _ profile: TrackerProfile,
+    confirmProtectionChange: (String) -> Bool = { _ in false }
+  ) -> Result<TrackerProfile, TrackerProfileValidationError> {
+    let validation = TrackerProfileValidator.validate(
+      profile,
+      existingProfiles: trackerProfiles,
+      servers: profiles,
+      sessionDownloadDirsByServerID: sessionDownloadDirsByServerID
+    )
+    guard case .success(let sanitized) = validation else {
+      return validation
+    }
+    let displaced = TrackerProfileValidator.displacedProtections(
+      by: sanitized, existingProfiles: trackerProfiles, policy: hitAndRunPolicy
+    )
+    if !displaced.isEmpty {
+      let warning = TrackerProfileValidationError.weakerAliasProtection(displaced)
+      guard confirmProtectionChange(warning.localizedDescription) else {
+        return .failure(warning)
+      }
+    }
+    var updated = trackerProfiles
+    if let index = updated.firstIndex(where: { $0.id == sanitized.id }) {
+      updated[index] = sanitized
+    } else {
+      updated.append(sanitized)
+    }
+    if let failure = persistTrackerProfiles(updated) {
+      return .failure(failure)
+    }
+    return .success(sanitized)
+  }
+
+  @discardableResult
+  func removeTrackerProfile(id: UUID) -> Bool {
+    persistTrackerProfiles(trackerProfiles.filter { $0.id != id }) == nil
+  }
+
+  func holdChangedTrackerDestinations(previousServers: [ServerProfile]) {
+    guard !trackerProfiles.isEmpty else { return }
+    var updated = trackerProfiles
+    for index in updated.indices {
+      guard let id = updated[index].serverID,
+        let old = previousServers.first(where: { $0.id == id }),
+        !profiles.contains(where: { $0.id == id && $0.matchesEndpoint(of: old) })
+      else { continue }
+      updated[index].unattendedRoutingEnabled = false
+      if !updated[index].routingHoldReasons.contains(.unresolvedDestination) {
+        updated[index].routingHoldReasons.append(.unresolvedDestination)
+      }
+    }
+    if updated != trackerProfiles {
+      persistTrackerProfiles(updated)
+    }
+  }
+
+  func resolveTrackerPreview(rawTrackers: [String]) -> TrackerResolutionResult {
+    TrackerProfileResolver.resolve(
+      rawTrackers: rawTrackers,
+      profiles: trackerProfiles,
+      servers: profiles,
+      hitAndRunPolicy: hitAndRunPolicy,
+      sessionDownloadDirsByServerID: sessionDownloadDirsByServerID
+    )
   }
 
   var isPTSafe: Bool? {

@@ -194,6 +194,10 @@ struct PurePTIntentProfileStore: Sendable {
     store.loadHitAndRunPolicy()
   }
 
+  func loadTrackerProfilesStrict() throws -> [TrackerProfile]? {
+    try store.loadTrackerProfilesStrict()
+  }
+
   func allServerProfileEntities() -> [ServerProfileEntity] {
     let profiles = loadStoredProfiles()
     let activeID = activeProfileID(in: profiles)
@@ -496,12 +500,25 @@ struct PurePTIntentService: Sendable {
       )
     }
 
+    // Reject unreadable settings before contacting the daemon. Recheck after the
+    // fetch because the user can edit both rules and links while it is in flight.
+    _ = try profileStore.loadTrackerProfilesStrict()
     let outcome = try await performRPC(for: profile, using: resolved) {
-      let torrents = try await client.getTorrents()
+      var torrents = try await client.getTorrents()
+      var trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+      if client.engineKind == .qbittorrent,
+        trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
+      {
+        torrents = try await DaemonSafetyOperations.loadTargetsWithTrackers(
+          torrents, using: client
+        )
+        trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+      }
       let partition = DaemonSafetyOperations.partitionForPause(
         targets: torrents,
-        policy: policy,
-        includeProtected: false
+        policy: profileStore.loadHitAndRunPolicy(),
+        includeProtected: false,
+        trackerProfiles: trackerProfiles
       )
       let nonProtectedIDs = partition.pausable.map(\.id)
 

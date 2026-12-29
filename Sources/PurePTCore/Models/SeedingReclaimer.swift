@@ -456,7 +456,8 @@ public enum SeedingReclaimer {
     criteria: ReclaimCriteria = ReclaimCriteria(),
     now: Date = Date(),
     hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation]? = nil,
-    precomputedPayloadGroups: [TorrentID: TorrentID]? = nil
+    precomputedPayloadGroups: [TorrentID: TorrentID]? = nil,
+    trackerProfiles: [TrackerProfile] = []
   ) -> ReclaimReport {
     evaluate(
       torrents: torrents,
@@ -465,6 +466,7 @@ public enum SeedingReclaimer {
       now: now,
       hitAndRunEvaluationsByID: hitAndRunEvaluationsByID,
       precomputedPayloadGroups: precomputedPayloadGroups,
+      trackerProfiles: trackerProfiles,
       checkCancellation: {}
     )
   }
@@ -477,6 +479,7 @@ public enum SeedingReclaimer {
     now: Date = Date(),
     hitAndRunEvaluationsByID: [TorrentID: HitAndRunEvaluation]? = nil,
     precomputedPayloadGroups: [TorrentID: TorrentID]? = nil,
+    trackerProfiles: [TrackerProfile] = [],
     checkCancellation: () throws -> Void
   ) rethrows -> ReclaimReport {
     try checkCancellation()
@@ -534,7 +537,7 @@ public enum SeedingReclaimer {
       {
         hnrEvaluation = cached
       } else {
-        hnrEvaluation = hitAndRunPolicy.evaluate(for: torrent)
+        hnrEvaluation = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       }
       let isHitAndRunLocked =
         hnrEvaluation.requiresRemovalWarning

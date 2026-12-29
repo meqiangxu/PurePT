@@ -111,6 +111,7 @@ public struct SettingsRestoreCommitter: Sendable {
     AppPersistenceKeys.selectedProfileID,
     AppPersistenceKeys.ptSafeModeEnabled,
     AppPersistenceKeys.hitAndRunPolicy,
+    AppPersistenceKeys.trackerProfiles,
     AppPersistenceKeys.trackerQuotaAlertPolicy,
     AppPersistenceKeys.reclaimCriteria,
     AppPersistenceKeys.confirmBeforeDelete,
@@ -218,6 +219,9 @@ public struct SettingsRestoreCommitter: Sendable {
       }
       profileStore.setPTSafeModeEnabled(plan.finalPTSafeModeEnabled)
       try profileStore.saveHitAndRunPolicy(plan.finalHitAndRunPolicy)
+      if let trackers = plan.finalTrackerProfiles {
+        try profileStore.saveTrackerProfiles(trackers)
+      }
 
       let encoder = JSONEncoder()
       userDefaults.set(

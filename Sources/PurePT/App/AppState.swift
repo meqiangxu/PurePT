@@ -24,7 +24,10 @@ final class AppState {
 
   var profiles: [ServerProfile] {
     didSet {
-      if !isApplyingSettingsRestore { persistProfiles() }
+      if !isApplyingSettingsRestore {
+        holdChangedTrackerDestinations(previousServers: oldValue)
+        persistProfiles()
+      }
       rebuildProfilesByID()
       discardInvalidWatchImports()
       syncFleetTelemetryCaches()
@@ -125,7 +128,32 @@ final class AppState {
         invalidateFilteredTorrentsCache()
         syncStructuralSummaryCaches()
         reconcileInspectedSelection()
-        pushEventTracker.rebaselineHitAndRunStatuses(torrents, policy: hitAndRunPolicy)
+        pushEventTracker.rebaselineHitAndRunStatuses(
+          torrents,
+          policy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles
+        )
+        publishWidgetSnapshotIfNeeded(forceImmediate: true)
+      }
+    }
+  }
+
+  var trackerProfilesUnreadable = false
+  var trackerProfiles: [TrackerProfile] {
+    didSet {
+      if trackerProfiles != oldValue {
+        reclaimInputsRevision &+= 1
+        cachedReclaimReport = nil
+        cancelActiveReclaimReportBuild()
+        rebuildHitAndRunEvaluations()
+        invalidateFilteredTorrentsCache()
+        syncStructuralSummaryCaches()
+        reconcileInspectedSelection()
+        pushEventTracker.rebaselineHitAndRunStatuses(
+          torrents,
+          policy: hitAndRunPolicy,
+          trackerProfiles: trackerProfiles
+        )
         publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
     }
@@ -1229,6 +1257,7 @@ final class AppState {
     static let ptSafeModeEnabled = AppPersistenceKeys.ptSafeModeEnabled
     static let confirmBeforeDelete = "PurePT.confirmBeforeDelete"
     static let hitAndRunPolicy = AppPersistenceKeys.hitAndRunPolicy
+    static let trackerProfiles = AppPersistenceKeys.trackerProfiles
     static let reclaimCriteria = "PurePT.reclaimCriteria"
     static let watchFolderSettings = "PurePT.watchFolderSettings"
     static let rssFeeds = "PurePT.rssFeeds"
@@ -1520,6 +1549,13 @@ final class AppState {
     self.confirmBeforeDelete =
       userDefaults.object(forKey: Keys.confirmBeforeDelete) as? Bool ?? true
     self.hitAndRunPolicy = Self.loadHitAndRunPolicy(from: userDefaults)
+    do {
+      self.trackerProfiles = try profileStore.loadTrackerProfilesStrict() ?? []
+    } catch {
+      self.trackerProfiles = []
+      self.trackerProfilesUnreadable = true
+      Self.logger.error("Could not load stored tracker profiles")
+    }
     self.reclaimCriteria = Self.loadReclaimCriteria(from: userDefaults)
     self.notificationSettings = Self.loadNotificationSettings(from: userDefaults)
     self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)

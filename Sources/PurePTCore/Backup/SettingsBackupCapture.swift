@@ -124,6 +124,9 @@ public enum SettingsBackupCaptureService: Sendable {
     let selectedProfileID = profileStore.selectedProfileID()
     let ptSafeModeEnabled = profileStore.isPTSafeModeEnabled()
     let hitAndRunPolicy = try profileStore.inspectHitAndRunPolicyReadOnly() ?? HitAndRunPolicy()
+    let siteDefaults = try profileStore.loadTrackerProfilesStrict()?.map {
+      try BackupSiteDefaultEntry(tracker: $0)
+    }
     let trackerQuotaAlertPolicy =
       try decodeOptionalJSON(
         TrackerQuotaAlertPolicy.self,
@@ -346,7 +349,7 @@ public enum SettingsBackupCaptureService: Sendable {
       notifications: notifications,
       pushNotifications: pushNotifications,
       generalPreferences: generalPreferences,
-      siteDefaults: nil,
+      siteDefaults: siteDefaults,
       profileIDsWithCredentials: profileIDsWithCredentials,
       rssFeedIDsWithURLs: rssFeedIDsWithURLs,
       pushChannelIDsWithSecrets: pushChannelIDsWithSecrets,
@@ -368,7 +371,7 @@ public enum SettingsBackupCaptureService: Sendable {
       notifications: notifications,
       pushNotifications: backupPush,
       generalPreferences: generalPreferences,
-      siteDefaults: nil,
+      siteDefaults: siteDefaults,
       exclusions: .standard,
       credentialsRequiringReentry: credentialReentryItems
     )

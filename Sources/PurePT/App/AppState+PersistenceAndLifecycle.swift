@@ -168,6 +168,40 @@ extension AppState {
     }
   }
 
+  /// An unreadable profile list can hide a linked rule even on a public torrent.
+  func canVerifyTrackerProtection(for targets: @autoclosure () -> [Torrent]) -> Bool {
+    guard trackerProfilesUnreadable, hitAndRunPolicy.isEnabled,
+      hitAndRunPolicy.trackerOverrides.contains(where: { $0.rule.hasActiveTargets }),
+      targets().contains(where: {
+        !$0.allTrackerHosts.isEmpty
+          && hitAndRunPolicy.matchedOverride(for: $0.allTrackerHosts) == nil
+      })
+    else { return true }
+    showNotice(
+      L10n.string(
+        "Cannot verify H&R protection. Restore tracker profiles before pausing or removing."
+      ), style: .error
+    )
+    return false
+  }
+
+  @discardableResult
+  func persistTrackerProfiles(_ updated: [TrackerProfile]) -> TrackerProfileValidationError? {
+    do {
+      try profileStore.saveTrackerProfiles(updated)
+      trackerProfilesUnreadable = false
+      trackerProfiles = updated
+      return nil
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let errorDesc = SensitiveTextRedactor.redactSensitiveText(rawDetail)
+      Self.logger.error("Failed to save tracker profiles: \(errorDesc, privacy: .public)")
+      let failure = TrackerProfileValidationError.persistenceFailed(errorDesc)
+      showNotice(failure.localizedDescription, style: .error)
+      return failure
+    }
+  }
+
   static func loadReclaimCriteria(from userDefaults: UserDefaults) -> ReclaimCriteria {
     guard let data = userDefaults.data(forKey: Keys.reclaimCriteria),
       let decoded = try? JSONDecoder().decode(ReclaimCriteria.self, from: data)
@@ -512,8 +546,8 @@ extension AppState {
       // Checked via applyIncrementalHitAndRunUpdate to avoid duplicate policy evaluation.
       return true
     case .status(let filter):
-      return filter.matches(previous, policy: hitAndRunPolicy)
-        == filter.matches(next, policy: hitAndRunPolicy)
+      return filter.matches(previous, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
+        == filter.matches(next, policy: hitAndRunPolicy, trackerProfiles: trackerProfiles)
     case .tracker(let host):
       let prevMatches = previous.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       let nextMatches = next.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
@@ -1469,7 +1503,7 @@ extension AppState {
     var protectedCount = 0
     var warningChanged = torrents.count != hitAndRunEvaluationsByID.count
     for torrent in torrents {
-      let evaluation = hitAndRunPolicy.evaluate(for: torrent)
+      let evaluation = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       if !warningChanged {
         let previous = hitAndRunEvaluationsByID[torrent.id]
         if previous == nil
@@ -1514,7 +1548,7 @@ extension AppState {
       let previousEval = hitAndRunEvaluationsByID[torrent.id]
       let oldWasProtected = previousEval?.isProtected ?? false
       let oldRequiredWarning = previousEval?.requiresRemovalWarning ?? false
-      let newEval = hitAndRunPolicy.evaluate(for: torrent)
+      let newEval = hitAndRunPolicy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
       hitAndRunEvaluationsByID[torrent.id] = newEval
       if previousEval == nil || oldWasProtected != newEval.isProtected {
         protectedStatusChanged = true

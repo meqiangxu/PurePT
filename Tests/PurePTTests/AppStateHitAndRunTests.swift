@@ -389,6 +389,41 @@ struct AppStateHitAndRunTests {
     #expect(state.torrentPendingRemoval == nil)
   }
 
+  @Test("Unreadable tracker links cannot silently bypass pause and removal protection")
+  func unreadableTrackerLinks() async throws {
+    let (defaults, suiteName) = try Self.makeIsolatedDefaults()
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    defaults.set(Data("not-json".utf8), forKey: AppPersistenceKeys.trackerProfiles)
+    let profile = ServerProfile(name: "NAS", host: "192.168.1.30", port: 9091)
+    let transport = HitAndRunMockTransport(torrentsJSON: Self.sampleTorrentsJSON)
+    let state = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await state.refresh(forceSessionFetch: true)
+
+    state.hitAndRunPolicy = HitAndRunPolicy(
+      isEnabled: true, defaultRule: HitAndRunRule(isEnabled: false),
+      trackerOverrides: [TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)]
+    )
+    let target = try #require(state.torrents.first { $0.id == .fallback(transmissionID: 1) })
+    await state.pauseNonProtectedTorrents(from: [target])
+    #expect(state.actionNotice?.style == .error)
+    await state.pauseTorrents([target])
+    await state.pauseAllTorrents()
+    await state.removeTorrents([target], deleteLocalData: false)
+    #expect(state.actionNotice?.style == .error)
+    #expect(!transport.calls.contains { ["torrent-stop", "torrent-remove"].contains($0.method) })
+
+    state.hitAndRunPolicy.isEnabled = false
+    await state.pauseNonProtectedTorrents(from: [target])
+    #expect(transport.calls.contains { $0.method == "torrent-stop" })
+  }
+
   @Test("Pause guardrail counts only running protected torrents and bypass sends nil ids")
   func testPauseGuardrailToastConfirmationAndBypass() async throws {
     let (defaults, suiteName) = try Self.makeIsolatedDefaults()
