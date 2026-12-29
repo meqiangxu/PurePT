@@ -1336,7 +1336,8 @@ final class AppState {
     transferHistoryStore: (any TransferHistoryStoring)? = nil,
     widgetSnapshotStore: WidgetSnapshotStore? = nil,
     widgetCenterReloader: (any WidgetCenterReloading)? = nil,
-    backupStorage: SettingsBackupStorage? = nil
+    backupStorage: SettingsBackupStorage? = nil,
+    fleetMonitor: FleetMonitor? = nil
   ) {
     self.mainWindowOpener = mainWindowOpener
     self.widgetSnapshotStore =
@@ -1346,7 +1347,7 @@ final class AppState {
       ?? (autoStartPolling ? LiveWidgetCenterReloader() : NoopWidgetCenterReloader())
     self.userDefaults = userDefaults
     self.rpcTransport = transport
-    let resolvedFleetMonitor = FleetMonitor(transport: transport)
+    let resolvedFleetMonitor = fleetMonitor ?? FleetMonitor(transport: transport)
     self.transferHistoryStore =
       transferHistoryStore
       ?? (autoStartPolling
@@ -1836,19 +1837,32 @@ final class AppState {
       startBackgroundUpdateChecks()
     }
     if reconciledProfile != nil {
-      let epoch = connectionEpoch
-      Task { [weak self] in
-        guard let self else { return }
-        guard await self.syncClientProfileIfNeeded(for: epoch) else { return }
-        guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+      if restoreSafetyHold.isProfileHeld(selectedProfileID) {
         if !isOnboardingPresented {
           startPolling()
-          if supportsCategories {
-            await refreshCategories()
-          }
+        } else {
+          connectionState = .disconnected(
+            L10n.string("Paused after restore. Review connection settings before reconnecting.")
+          )
         }
-        await checkLocalDaemonStatus()
-        await refreshNotificationAuthorizationState()
+        Task { [weak self] in
+          await self?.refreshNotificationAuthorizationState()
+        }
+      } else {
+        let epoch = connectionEpoch
+        Task { [weak self] in
+          guard let self else { return }
+          guard await self.syncClientProfileIfNeeded(for: epoch) else { return }
+          guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
+          if !isOnboardingPresented {
+            startPolling()
+            if supportsCategories {
+              await refreshCategories()
+            }
+          }
+          await checkLocalDaemonStatus()
+          await refreshNotificationAuthorizationState()
+        }
       }
     } else {
       if !isOnboardingPresented {
