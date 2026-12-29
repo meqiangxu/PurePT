@@ -524,6 +524,118 @@ struct ImportRoutingResolverTests {
     #expect(prefill.startPaused == true)
   }
 
+  @Test("PurePTURLRouter rejects malformed server and category overrides instead of falling back")
+  func urlRouterRejectsMalformedServerAndCategory() throws {
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    let fallback = Self.makeServer(name: "Fallback", port: 9091)
+    let other = Self.makeServer(name: "NAS 2", port: 9092)
+
+    let malformedServers = [
+      "NAS%0A2",
+      "NAS%0D%0A2",
+      "NAS%002",
+      "NAS%092",
+      "%0ANAS",
+      "NAS%0A",
+      "%0A",
+      "NAS%0A2&server=Fallback",
+      "Fallback&server=NAS%0A2",
+    ]
+    for rawServer in malformedServers {
+      let url = try #require(URL(string: "purept://add?magnet=\(magnet)&server=\(rawServer)"))
+      let parsed = PurePTURLRouter.parse(url)
+      #expect(parsed == .failure(.invalidServer))
+      var resolvedPlan: ImportRoutingPlan?
+      if case .success(.openAddTorrent(let prefill)) = parsed {
+        resolvedPlan =
+          resolveDecision(
+            entryPoint: .browserHandoff,
+            explicitServerQuery: prefill.server,
+            explicitCategory: prefill.category,
+            fallback: fallback,
+            servers: [fallback, other],
+            trackerProfiles: []
+          ).plan
+      }
+      #expect(resolvedPlan == nil)
+    }
+
+    let malformedCategories = [
+      "Movies%0AHD",
+      "Movies%0D%0AHD",
+      "Movies%00HD",
+      "Movies%09HD",
+      "%0AMovies",
+      "Movies%0A",
+      "%0A",
+      "Movies%0AHD&category=TV",
+      "TV&category=Movies%0AHD",
+    ]
+    for rawCategory in malformedCategories {
+      let url = try #require(
+        URL(string: "purept://add?magnet=\(magnet)&category=\(rawCategory)")
+      )
+      let parsed = PurePTURLRouter.parse(url)
+      #expect(parsed == .failure(.invalidCategory))
+      var resolvedPlan: ImportRoutingPlan?
+      if case .success(.openAddTorrent(let prefill)) = parsed {
+        resolvedPlan =
+          resolveDecision(
+            entryPoint: .browserHandoff,
+            explicitServerQuery: prefill.server,
+            explicitCategory: prefill.category,
+            fallback: fallback,
+            servers: [fallback, other],
+            trackerProfiles: [],
+            categoryCapability: { _ in .unsupported }
+          ).plan
+      }
+      #expect(resolvedPlan == nil)
+    }
+
+    // Omitted, empty, and whitespace-only fields without control characters still use defaults.
+    for querySuffix in ["", "&server=&category=", "&server=%20%20&category=%20%20"] {
+      let url = try #require(URL(string: "purept://add?magnet=\(magnet)\(querySuffix)"))
+      guard case .success(.openAddTorrent(let prefill)) = PurePTURLRouter.parse(url) else {
+        Issue.record("Expected success for querySuffix=\(querySuffix)")
+        continue
+      }
+      #expect(prefill.server == nil)
+      #expect(prefill.category == nil)
+      let decision = resolveDecision(
+        entryPoint: .browserHandoff,
+        explicitServerQuery: prefill.server,
+        explicitCategory: prefill.category,
+        fallback: fallback,
+        servers: [fallback, other],
+        trackerProfiles: [],
+        categoryCapability: { _ in .unsupported }
+      )
+      #expect(decision.plan?.targetServer.id == fallback.id)
+      #expect(decision.plan?.reason == .selectedServerFallback)
+    }
+
+    // Surrounding spaces remain valid and are trimmed.
+    let spacedURL = try #require(
+      URL(string: "purept://add?magnet=\(magnet)&server=%20Fallback%20&category=%20Movies%20")
+    )
+    guard case .success(.openAddTorrent(let spacedPrefill)) = PurePTURLRouter.parse(spacedURL)
+    else {
+      Issue.record("Expected openAddTorrent for space-padded server/category")
+      return
+    }
+    #expect(spacedPrefill.server == "Fallback")
+    #expect(spacedPrefill.category == "Movies")
+
+    // Localized descriptions exist in all supported languages.
+    for mode in [AppLanguageMode.english, .spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        #expect(PurePTURLRouteError.invalidServer.errorDescription?.isEmpty == false)
+        #expect(PurePTURLRouteError.invalidCategory.errorDescription?.isEmpty == false)
+      }
+    }
+  }
+
   @Test("PurePTCLIParser supports --route-by-tracker and --category flags")
   func cliParserSupportsRoutingFlags() throws {
     let command = try PurePTCLIParser.parse([

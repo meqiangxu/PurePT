@@ -44859,6 +44859,28 @@
         }
       }
     },
+    "The PurePT URL contains an invalid category.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The PurePT URL contains an invalid category."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La URL de PurePT contiene una categoría no válida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT URL 包含无效的分类。"
+          }
+        }
+      }
+    },
     "The PurePT URL contains an invalid download directory path.": {
       "localizations": {
         "en": {
@@ -44899,6 +44921,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "PurePT URL 包含无效或不支持的种子目标 URL。"
+          }
+        }
+      }
+    },
+    "The PurePT URL contains an invalid server override.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The PurePT URL contains an invalid server override."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La URL de PurePT contiene una anulación de servidor no válida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT URL 包含无效的服务器覆盖参数。"
           }
         }
       }
