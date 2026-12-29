@@ -773,7 +773,8 @@ public final class RemoteTransferBrowser {
         try Task.checkCancellation()
         let response = try await Self.fetchDelta(
           from: backend, shouldFullSync: shouldFullSync,
-          resolveTrackers: hitAndRunPolicy.isEnabled && !hitAndRunPolicy.trackerOverrides.isEmpty
+          resolveTrackers: hitAndRunPolicy.isEnabled && !hitAndRunPolicy.trackerOverrides.isEmpty,
+          inspectAllErrors: shouldFullSync && activeFilter == .errors
         )
         let session = await backend.sessionSyncState
 
@@ -944,7 +945,7 @@ public final class RemoteTransferBrowser {
 
   private nonisolated static func fetchDelta(
     from backend: any TorrentBackend,
-    shouldFullSync: Bool, resolveTrackers: Bool
+    shouldFullSync: Bool, resolveTrackers: Bool, inspectAllErrors: Bool
   ) async throws -> TorrentDeltaResponse {
     let snapshot = await backend.profileSnapshot
     let binding = BackendProfileBinding(
@@ -953,8 +954,10 @@ public final class RemoteTransferBrowser {
       expectedEpoch: snapshot.epoch
     )
     return try await BackendProfileBinding.withBinding(binding) {
-      if resolveTrackers, let qb = backend as? QBittorrentBackend {
-        return try await qb.performSyncMainData(resetToFull: shouldFullSync, resolveTrackers: true)
+      if resolveTrackers || inspectAllErrors, let qb = backend as? QBittorrentBackend {
+        return try await qb.performSyncMainData(
+          resetToFull: shouldFullSync, resolveTrackers: resolveTrackers,
+          inspectAllErrors: inspectAllErrors)
       }
       if shouldFullSync {
         return try await backend.getTorrentDelta(

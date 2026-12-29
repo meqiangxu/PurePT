@@ -1788,6 +1788,53 @@ public struct PurePTAutomationService: Sendable {
     public let observedAt: Date
   }
 
+  struct MobileTransferSnapshot: Sendable {
+    let observedAt: Date
+    let uploadSpeedBytesPerSecond: Int64
+    let downloadSpeedBytesPerSecond: Int64
+    let activeTorrentCount: Int
+    let totalTorrentCount: Int
+    let isTurtleModeEnabled: Bool
+  }
+
+  // Match RemoteTransferBrowser's full sync without coupling rates to H&R inspection.
+  func mobileTransferSnapshot(for profile: ServerProfile, timeout: TimeInterval) async throws
+    -> MobileTransferSnapshot
+  {
+    let backend = await backend(for: profile)
+    return try await Self.withOptionalTimeout(timeout) {
+      let session = try await DaemonSafetyOperations.readSafetySession(
+        using: backend, timeout: timeout)
+      let response = try await backend.getTorrentDelta(target: .all)
+      guard !response.hasUnresolvedIdentityChanges else {
+        throw TransmissionRPCError.decodingError("Incomplete transfer snapshot")
+      }
+      let rows = response.torrents
+      var upload: Int64? = 0
+      var download: Int64? = 0
+      var active = 0
+      for row in rows {
+        upload = row.telemetry.upload ? upload.map { $0 &+ row.rateUpload } : nil
+        download = row.telemetry.download ? download.map { $0 &+ row.rateDownload } : nil
+        if row.isActive { active += 1 }
+      }
+      let rates = response.rateAvailability
+      guard let up = (rates.upload ? response.sessionStats?.uploadSpeed : nil) ?? upload,
+        let down = (rates.download ? response.sessionStats?.downloadSpeed : nil) ?? download
+      else {
+        throw TransmissionRPCError.decodingError("Incomplete transfer rates")
+      }
+      return MobileTransferSnapshot(
+        observedAt: nowProvider(),
+        uploadSpeedBytesPerSecond: up,
+        downloadSpeedBytesPerSecond: down,
+        activeTorrentCount: active,
+        totalTorrentCount: rows.count,
+        isTurtleModeEnabled: session.altSpeedEnabled
+      )
+    }
+  }
+
   internal struct StatusSnapshotResult: Sendable {
     let report: RedactedStatusReport
     let observedAt: Date
@@ -1802,7 +1849,14 @@ public struct PurePTAutomationService: Sendable {
   ) async throws -> StatusSnapshotResult {
     let resolvedBackend = await backend(for: profile)
     let policy = policyOverride ?? store.loadHitAndRunPolicy()
-    let trackerProfiles = trackerProfilesOverride ?? store.loadTrackerProfiles()
+    let trackerProfiles: [TrackerProfile]
+    if let trackerProfilesOverride {
+      trackerProfiles = trackerProfilesOverride
+    } else if profile.engine == .qbittorrent && policy.isEnabled {
+      trackerProfiles = try store.loadTrackerProfilesStrict() ?? []
+    } else {
+      trackerProfiles = store.loadTrackerProfiles()
+    }
     // Sequential RPC calls ensure HTTP 409 / SID session negotiation coalesces cleanly.
     let (config, speeds, torrents) = try await Self.withOptionalTimeout(timeout) {
       let fetchedConfig: SessionConfig
@@ -1940,13 +1994,18 @@ public struct PurePTAutomationService: Sendable {
     let protectedEvaluations = evaluations.filter(\.evaluation.isProtected).map(\.evaluation)
     let protectedCount = protectedEvaluations.count
 
-    let unmetDurationSeconds =
+    let nearestTimed =
       protectedEvaluations
       .filter { $0.requiredSeedSeconds != nil && !$0.isDurationMet }
-      .map { max(Int64(0), $0.remainingSeedSeconds) }
-    let nearestRemainingSeconds = unmetDurationSeconds.min()
+      .min { $0.remainingSeedSeconds < $1.remainingSeedSeconds }
+    let nearestRemainingSeconds = nearestTimed?.remainingSeedSeconds
 
     let localizedSummary: () -> String? = {
+      if let nearestTimed, nearestTimed.appliedRule?.conditionMode == .both,
+        !nearestTimed.isRatioMet
+      {
+        return nearestTimed.shortRemainingSummary
+      }
       if let nearestDuration = nearestRemainingSeconds {
         let formatted = Formatters.hoursDuration(nearestDuration)
         return formatted.isEmpty ? nil : formatted
@@ -1977,8 +2036,7 @@ public struct PurePTAutomationService: Sendable {
       && (!policy.trackerOverrides.isEmpty
         || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil }))
     let hasIncompleteTrackerMetadata =
-      profile.engine == .qbittorrent
-      && hasApplicableOverrides
+      hasApplicableOverrides
       && snapshot.torrents.contains(where: {
         !$0.telemetry.trackerStats
           || !$0.trackerStats.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
@@ -2011,11 +2069,22 @@ public struct PurePTAutomationService: Sendable {
     for profile: ServerProfile,
     torrentIDs: [String]? = nil,
     locale: String = L10n.currentLocale,
-    timeout: TimeInterval? = nil
+    timeout: TimeInterval? = nil,
+    requireCompleteTrackers: Bool = true
   ) async throws -> ErrorDiagnosisBreakdown {
     let resolvedBackend = await backend(for: profile)
     let torrents = try await Self.withOptionalTimeout(timeout) {
-      try await resolvedBackend.getTorrents()
+      guard requireCompleteTrackers, resolvedBackend.engineKind == .qbittorrent else {
+        return try await resolvedBackend.getTorrents()
+      }
+      // The ordinary qB list probes only a subset of trackers. Read the inventory
+      // once and verify every tracker without fetching unrelated inspector fields.
+      if let qb = resolvedBackend as? QBittorrentBackend {
+        return try await qb.mobileErrorTorrents()
+      }
+      let rows = try await resolvedBackend.getTorrents()
+      return try await DaemonSafetyOperations.loadTargetsWithTrackers(
+        rows, using: resolvedBackend, includePaused: true)
     }
     let observedAt = nowProvider()
 
@@ -2038,7 +2107,7 @@ public struct PurePTAutomationService: Sendable {
         torrent.displayErrorMessage ?? L10n.string("Unknown error", locale: normalizedLocale)
       let redactedMessage = SensitiveTextRedactor.redactSensitiveText(rawMessage)
       let matched = errorDictionary.diagnose(rawError: redactedMessage, locale: normalizedLocale)
-      if torrent.error == 3 || matched?.category == "local" {
+      if torrent.error == 3 {
         localErrorCount += 1
       } else {
         trackerErrorCount += 1
@@ -2244,7 +2313,8 @@ public struct PurePTAutomationService: Sendable {
         for: profile,
         torrentIDs: torrentIDs,
         locale: locale,
-        timeout: nil
+        timeout: nil,
+        requireCompleteTrackers: false
       ).report
     }
   }

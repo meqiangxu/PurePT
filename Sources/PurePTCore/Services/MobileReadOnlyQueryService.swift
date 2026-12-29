@@ -349,6 +349,11 @@ public struct MobileReadOnlyQueryService: Sendable {
     return age > staleThreshold
   }
 
+  private func availabilityForSnapshot(observedAt: Date, count: Int) -> MobileQueryAvailability {
+    if isObservationStale(observedAt) { return .stale }
+    return count == 0 ? .empty : .live
+  }
+
   /// Queries transfer rates, active/total task counts, and Turtle Mode state.
   public func getTransferStatus(locale: String? = nil) async -> MobileTransferStatusResult {
     let resolvedLocale = L10n.normalizeLocale(locale ?? L10n.currentLocale)
@@ -359,15 +364,18 @@ public struct MobileReadOnlyQueryService: Sendable {
     case .ready(let profile):
       let observation = NetworkErrorObservation.Box()
       do {
-        let snapshot = try await NetworkErrorObservation.$current.withValue(observation) {
-          try await automationService.getStatusSnapshot(
+        let report = try await NetworkErrorObservation.$current.withValue(observation) {
+          try await automationService.mobileTransferSnapshot(
             for: profile,
             timeout: requestTimeout
           )
         }
-        let report = snapshot.report
-        let availability: MobileQueryAvailability =
-          report.totalTorrentCount == 0 ? .empty : .live
+        if let failure = await accessFailure(afterQueryFor: profile) {
+          return makeUnavailableTransferStatus(
+            availability: failure, locale: resolvedLocale)
+        }
+        let availability = availabilityForSnapshot(
+          observedAt: report.observedAt, count: report.totalTorrentCount)
         let uploadText = Formatters.compactSpeed(report.uploadSpeedBytesPerSecond)
         let downloadText = Formatters.compactSpeed(report.downloadSpeedBytesPerSecond)
         let dialog = Self.transferStatusDialog(
@@ -382,7 +390,7 @@ public struct MobileReadOnlyQueryService: Sendable {
         Self.logOutcome(query: "transfer_status", availability: availability)
         return MobileTransferStatusResult(
           availability: availability,
-          observedAt: snapshot.observedAt,
+          observedAt: report.observedAt,
           uploadSpeedBytesPerSecond: report.uploadSpeedBytesPerSecond,
           downloadSpeedBytesPerSecond: report.downloadSpeedBytesPerSecond,
           uploadSpeedText: uploadText,
@@ -401,6 +409,10 @@ public struct MobileReadOnlyQueryService: Sendable {
         if failure == .offline || failure == .timedOut,
           let cached = await cachedSnapshotIfUsable(for: profile.id)
         {
+          if let failure = await accessFailure(afterQueryFor: profile) {
+            return makeUnavailableTransferStatus(
+              availability: failure, locale: resolvedLocale)
+          }
           let uploadText = Formatters.compactSpeed(cached.uploadSpeedBytesPerSecond)
           let downloadText = Formatters.compactSpeed(cached.downloadSpeedBytesPerSecond)
           let dialog = Self.transferStatusDialog(
@@ -450,9 +462,13 @@ public struct MobileReadOnlyQueryService: Sendable {
             timeout: requestTimeout
           )
         }
+        if let failure = await accessFailure(afterQueryFor: profile) {
+          return makeUnavailableErrorCheck(
+            availability: failure, locale: resolvedLocale)
+        }
         let affectedCount = breakdown.report.errorCount
-        let availability: MobileQueryAvailability =
-          breakdown.totalTorrentCount == 0 ? .empty : .live
+        let availability = availabilityForSnapshot(
+          observedAt: breakdown.observedAt, count: breakdown.totalTorrentCount)
         let canOpen = affectedCount > 0
         let dialog = Self.errorCheckDialog(
           availability: availability,
@@ -484,6 +500,10 @@ public struct MobileReadOnlyQueryService: Sendable {
           let trackerCount = cached.trackerErrorCount,
           let localCount = cached.localErrorCount
         {
+          if let failure = await accessFailure(afterQueryFor: profile) {
+            return makeUnavailableErrorCheck(
+              availability: failure, locale: resolvedLocale)
+          }
           let canOpen = affected > 0
           let dialog = Self.errorCheckDialog(
             availability: .stale,
@@ -537,6 +557,10 @@ public struct MobileReadOnlyQueryService: Sendable {
           let cached = await cachedSnapshotIfUsable(for: profile.id),
           let cachedAssessment = cached.ptSafeAssessment
         {
+          if let failure = await accessFailure(afterQueryFor: profile) {
+            return makeUnavailablePTSafety(
+              availability: failure, locale: resolvedLocale)
+          }
           return buildPTSafetyResult(
             from: cachedAssessment,
             availability: .stale,
@@ -548,11 +572,15 @@ public struct MobileReadOnlyQueryService: Sendable {
         return makeUnavailablePTSafety(availability: failure, locale: resolvedLocale)
       }
 
+      if let failure = await accessFailure(afterQueryFor: profile) {
+        return makeUnavailablePTSafety(
+          availability: failure, locale: resolvedLocale)
+      }
       let assessment = assessmentOutcome.assessment
       let availability: MobileQueryAvailability
       switch assessment.state {
       case .verified, .unsafe:
-        availability = .live
+        availability = isObservationStale(assessmentOutcome.observedAt) ? .stale : .live
       case .unavailable:
         availability = .unknown
       }
@@ -616,6 +644,10 @@ public struct MobileReadOnlyQueryService: Sendable {
             timeout: requestTimeout
           )
         }
+        if let failure = await accessFailure(afterQueryFor: profile) {
+          return makeUnavailableHitAndRun(
+            availability: failure, ruleStatus: .unknown, locale: resolvedLocale)
+        }
         if snapshot.hasIncompleteTrackerMetadata {
           Self.logOutcome(query: "hr_protection", availability: .unknown)
           return MobileHitAndRunResult(
@@ -630,8 +662,8 @@ public struct MobileReadOnlyQueryService: Sendable {
             accessibleSummary: Self.hitAndRunUnknownRulesDialog(locale: resolvedLocale)
           )
         }
-        let availability: MobileQueryAvailability =
-          snapshot.totalCount == 0 ? .empty : .live
+        let availability = availabilityForSnapshot(
+          observedAt: snapshot.observedAt, count: snapshot.totalCount)
         let dialog = Self.hitAndRunDialog(
           availability: availability,
           protectedCount: snapshot.protectedCount,
@@ -661,6 +693,10 @@ public struct MobileReadOnlyQueryService: Sendable {
           cached.hitAndRunRuleStatus == .configured,
           let protectedCount = cached.protectedHitAndRunCount
         {
+          if let failure = await accessFailure(afterQueryFor: profile) {
+            return makeUnavailableHitAndRun(
+              availability: failure, ruleStatus: .unknown, locale: resolvedLocale)
+          }
           let dialog = Self.hitAndRunDialog(
             availability: .stale,
             protectedCount: protectedCount,
@@ -681,10 +717,14 @@ public struct MobileReadOnlyQueryService: Sendable {
             accessibleSummary: dialog
           )
         }
+        if let blocked = await accessFailure(afterQueryFor: profile) {
+          return makeUnavailableHitAndRun(
+            availability: blocked, ruleStatus: .unknown, locale: resolvedLocale)
+        }
         Self.logOutcome(query: "hr_protection", availability: failure)
         return makeUnavailableHitAndRun(
           availability: failure,
-          ruleStatus: failure == .unknown ? .unknown : .configured,
+          ruleStatus: failure == .offline || failure == .timedOut ? .configured : .unknown,
           locale: resolvedLocale
         )
       }
@@ -703,50 +743,28 @@ public struct MobileReadOnlyQueryService: Sendable {
       return .blocked(.authenticationRequired)
     }
 
-    store.retryReplacementCleanup()
-    let loadResult: ProfileLoadResult
     do {
-      try store.recoverMembershipChange()
-      try store.recoverPendingEdit(requireCleanup: false)
-      loadResult = try store.loadPersistedProfilesWithCredentials()
+      switch try store.readOnlySelection() {
+      case .empty: return .blocked(.unconfigured)
+      case .selectionRequired: return .blocked(.selectionRequired)
+      case .unavailable: return .blocked(.configurationUnavailable)
+      case .selected(let profile): return .ready(profile)
+      }
     } catch {
-      return .blocked(.configurationUnavailable)
-    }
-
-    guard !loadResult.profiles.isEmpty else {
-      return .blocked(.unconfigured)
-    }
-
-    let activeProfile: ServerProfile
-    if loadResult.profiles.count == 1 {
-      activeProfile = loadResult.profiles[0]
-    } else {
-      guard let selectedID = store.selectedProfileID(),
-        let matched = loadResult.profiles.first(where: { $0.id == selectedID })
-      else {
-        return .blocked(.selectionRequired)
+      switch KeychainAccessFailure.classify(error)?.kind {
+      case .locked, .denied, .cancelled: return .blocked(.authenticationRequired)
+      default: return .blocked(.configurationUnavailable)
       }
-      activeProfile = matched
     }
+  }
 
-    let holdState = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
-    guard !holdState.isProfileHeld(activeProfile.id) else {
-      return .blocked(.configurationUnavailable)
+  private func accessFailure(afterQueryFor original: ServerProfile) async
+    -> MobileQueryAvailability?
+  {
+    switch await resolveActivePermittedProfile() {
+    case .blocked(let failure): return failure
+    case .ready(let current): return current == original ? nil : .selectionRequired
     }
-
-    if loadResult.failedLoadIDs.contains(activeProfile.id) {
-      if let failure = loadResult.failedLoadsByID[activeProfile.id] {
-        switch failure.kind {
-        case .locked, .denied, .cancelled:
-          return .blocked(.authenticationRequired)
-        case .invalidData, .other:
-          return .blocked(.configurationUnavailable)
-        }
-      }
-      return .blocked(.configurationUnavailable)
-    }
-
-    return .ready(activeProfile)
   }
 
   private func cachedSnapshotIfUsable(for profileID: UUID) async -> MobileCachedTransferSnapshot? {
@@ -1150,7 +1168,10 @@ public struct MobileReadOnlyQueryService: Sendable {
       plural: "%lld tasks are H&R protected.",
       locale: locale
     )
-    if let nearestRemainingSeconds {
+    if let nearestRemainingSeconds,
+      nearestObligationSummary == nil
+        || nearestObligationSummary == Formatters.hoursDuration(nearestRemainingSeconds)
+    {
       let durationText = Formatters.hoursDuration(nearestRemainingSeconds)
       return prefix + countSentence + " "
         + L10n.format("Nearest remaining time: %@.", locale: locale, durationText)

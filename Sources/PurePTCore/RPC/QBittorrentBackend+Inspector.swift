@@ -160,8 +160,12 @@ extension QBittorrentBackend {
     now: Date,
     expectedEpoch: UInt64,
     expectedResetGen: UInt64,
-    resolveTrackers: Bool = false
+    resolveTrackers: Bool = false,
+    inspectAllErrors: Bool = false
   ) async -> Set<String> {
+    // A full Errors view needs secondary failures on the first sync. The task
+    // group still bounds concurrency; periodic polls retain the usual budget.
+    let limit = inspectAllErrors ? snapshots.count : Self.maxTrackerProbesPerSync
     var candidates: [String] = []
     var retries: [(hash: String, lastProbe: Date)] = []
     candidates.reserveCapacity(min(snapshots.count, Self.maxTrackerProbesPerSync))
@@ -172,7 +176,7 @@ extension QBittorrentBackend {
         !Task.isCancelled,
         profileEpoch == expectedEpoch,
         cache.cacheResetGeneration == expectedResetGen,
-        candidates.count < Self.maxTrackerProbesPerSync
+        candidates.count < limit
       else {
         break
       }
@@ -181,7 +185,11 @@ extension QBittorrentBackend {
         && snapshot.tracker.isEmpty && snapshot.trackersCount > 0
       let needsRuleProbe =
         resolveTrackers && (snapshot.tracker.isEmpty || snapshot.trackersCount != 1)
-      guard !snapshot.hash.isEmpty, needsErrorProbe || needsRuleProbe,
+      let needsFullProbe =
+        inspectAllErrors
+        && (!snapshot.hasTrackersCount || snapshot.trackersCount > 1
+          || (snapshot.trackersCount == 1 && snapshot.tracker.isEmpty))
+      guard !snapshot.hash.isEmpty, needsErrorProbe || needsRuleProbe || needsFullProbe,
         seen.insert(snapshot.hash).inserted
       else { continue }
 
@@ -200,7 +208,7 @@ extension QBittorrentBackend {
       candidates.append(snapshot.hash)
     }
     // Give uninspected rows priority even when a large library takes longer than the TTL.
-    let available = Self.maxTrackerProbesPerSync - candidates.count
+    let available = limit - candidates.count
     if available > 0 && !retries.isEmpty {
       retries.sort { $0.lastProbe < $1.lastProbe }
       candidates += retries.prefix(available).map(\.hash)

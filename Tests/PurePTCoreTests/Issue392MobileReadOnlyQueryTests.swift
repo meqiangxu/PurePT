@@ -469,6 +469,7 @@ struct Issue392MobileReadOnlyQueryTests {
         ),
         makeTorrent(
           hash: "2222222222222222222222222222222222222222",
+          status: .download,
           error: 3,
           errorString: "No space left on device"
         ),
@@ -529,6 +530,184 @@ struct Issue392MobileReadOnlyQueryTests {
       #expect(hnr.protectedTaskCount == 2)
       #expect(hnr.nearestRemainingSeconds == Int64(72 * 3_600 - 3_600))
     }
+  }
+
+  @Test("An observation that ages while the app is suspended is stale without a cache")
+  func agedResponse() async throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.30")
+    let store = try makeStore(profiles: [profile])
+    for action in 0..<4 {
+      let calls = LockedProfileIDBox()
+      let backend = RecordingReadOnlyTorrentBackend(profile: profile, torrents: [makeTorrent()])
+      let service = MobileReadOnlyQueryService(
+        store: store, backendFactory: { _ in backend },
+        nowProvider: {
+          calls.append(profile.id)
+          return Self.fixedNow.addingTimeInterval(calls.ids().count == 1 ? 0 : 60)
+        })
+      let availability: MobileQueryAvailability
+      switch action {
+      case 0: availability = await service.getTransferStatus().availability
+      case 1: availability = await service.checkErrors().availability
+      case 2: availability = await service.checkPTSafety().availability
+      default: availability = await service.checkHitAndRunProtection().availability
+      }
+      #expect(availability == .stale)
+    }
+  }
+
+  @Test("Access is checked again after the request and after cache lookup")
+  func recheckAccess() async throws {
+    let first = ServerProfile(name: "First", host: "198.51.100.11")
+    let second = ServerProfile(name: "Second", host: "198.51.100.12")
+    let store = try makeStore(profiles: [first, second], selectedID: first.id)
+    let backend = RecordingReadOnlyTorrentBackend(
+      profile: first, torrents: [makeTorrent(error: 2)])
+    let locked = MobileReadOnlyQueryService(
+      store: store, backendFactory: { _ in backend },
+      isAuthenticationRequired: { !(await backend.recordedReadCalls()).isEmpty }
+    )
+    let errors = await locked.checkErrors()
+    #expect(errors.availability == .authenticationRequired)
+    #expect(!errors.canOpenFilteredErrorsInApp)
+    #expect(errors.affectedTaskCount == nil)
+
+    let switching = MobileReadOnlyQueryService(
+      store: store,
+      backendFactory: { _ in
+        store.setSelectedProfileID(second.id)
+        return backend
+      })
+    let safety = await switching.checkPTSafety()
+    #expect(safety.availability == .selectionRequired)
+    #expect(safety.safetyStatus == .unavailable)
+
+    store.setSelectedProfileID(first.id)
+    let offline = MobileReadOnlyQueryService(
+      store: store,
+      backendFactory: { _ in
+        RecordingReadOnlyTorrentBackend(profile: first, forcedError: URLError(.timedOut))
+      },
+      cachedSnapshotProvider: { id in
+        store.setSelectedProfileID(second.id)
+        return MobileCachedTransferSnapshot(
+          profileID: id, observedAt: Self.fixedNow, uploadSpeedBytesPerSecond: 1,
+          downloadSpeedBytesPerSecond: 2, activeTaskCount: 3, totalTaskCount: 4)
+      },
+      nowProvider: { Self.fixedNow })
+    let status = await offline.getTransferStatus()
+    #expect(status.availability == .selectionRequired)
+    #expect(status.activeTaskCount == nil)
+  }
+
+  @Test("Queries leave pending server replacement and credentials untouched")
+  func readOnlySelection() async throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.30")
+    let previous = UUID()
+    let credentials = SeededMemoryCredentialStore()
+    try credentials.savePassword("pending", for: previous)
+    let store = try makeStore(
+      profiles: [profile], selectedID: previous, credentialStore: credentials)
+    let key = "PurePT.pendingReplacementCredential"
+    let pending = [previous.uuidString, profile.id.uuidString]
+    store.userDefaultsBox.defaults.set(pending, forKey: key)
+    let backend = RecordingReadOnlyTorrentBackend(profile: profile)
+    let result = await MobileReadOnlyQueryService(
+      store: store, backendFactory: { _ in backend }
+    ).checkHitAndRunProtection()
+    #expect(result.availability == .configurationUnavailable)
+    #expect(store.selectedProfileID() == previous)
+    #expect(store.userDefaultsBox.defaults.stringArray(forKey: key) == pending)
+    #expect(try credentials.loadPassword(for: previous) == "pending")
+    #expect(await backend.recordedReadCalls().isEmpty)
+  }
+
+  @Test("Transfer counts and rates match the browser without requiring tracker details")
+  func transferParity() async throws {
+    for engine in [EngineKind.transmission, .qbittorrent] {
+      let profile = ServerProfile(name: "Primary", host: "198.51.100.30", engine: engine)
+      let store = try makeStore(profiles: [profile])
+      try store.saveHitAndRunPolicy(
+        HitAndRunPolicy(trackerOverrides: [
+          TrackerHitAndRunOverride(trackerHost: "strict.example", rule: .defaultPTRule)
+        ]))
+      let backend = RecordingReadOnlyTorrentBackend(
+        profile: profile, torrents: [makeTorrent(status: .seedWait)], detailedTorrents: [])
+      let result = await MobileReadOnlyQueryService(
+        store: store, backendFactory: { _ in backend }
+      ).getTransferStatus()
+      #expect(result.availability == .live)
+      #expect(result.activeTaskCount == 0)
+      #expect(result.uploadSpeedBytesPerSecond == 0)
+      #expect(result.downloadSpeedBytesPerSecond == 0)
+      #expect(!(await backend.recordedReadCalls()).contains("getTorrents(ids:)"))
+    }
+  }
+
+  @Test("Incomplete Transmission metadata and corrupt qB tracker profiles fail closed")
+  func incompleteRules() async throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.30")
+    let store = try makeStore(profiles: [profile])
+    try store.saveHitAndRunPolicy(
+      HitAndRunPolicy(trackerOverrides: [
+        TrackerHitAndRunOverride(
+          trackerHost: "strict.example",
+          rule: HitAndRunRule(isEnabled: true, minimumSeedHours: 120, targetRatio: nil))
+      ]))
+    var row = makeTorrent(secondsSeeding: 80 * 3_600)
+    row.telemetry.trackerStats = false
+    let backend = RecordingReadOnlyTorrentBackend(profile: profile, torrents: [row])
+    let result = await MobileReadOnlyQueryService(
+      store: store, backendFactory: { _ in backend }
+    ).checkHitAndRunProtection()
+    #expect(result.ruleStatus == .unknown)
+    #expect(result.protectedTaskCount == nil)
+
+    let qb = ServerProfile(name: "QB", host: "198.51.100.31", engine: .qbittorrent)
+    let qbStore = try makeStore(profiles: [qb])
+    qbStore.userDefaultsBox.defaults.set(Data([0]), forKey: AppPersistenceKeys.trackerProfiles)
+    let automation = PurePTAutomationService(
+      store: qbStore, backendFactory: { RecordingReadOnlyTorrentBackend(profile: $0) })
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await automation.getStatus()
+    }
+  }
+
+  @Test("Complete qB tracker errors and explicit daemon codes take precedence over prose")
+  func trackerErrors() async throws {
+    for engine in [EngineKind.transmission, .qbittorrent] {
+      let profile = ServerProfile(name: "Primary", host: "198.51.100.30", engine: engine)
+      let store = try makeStore(profiles: [profile])
+      let tracker = makeTorrent(error: 2, errorString: "Permission denied")
+      let second = String(repeating: "2", count: 40)
+      let failed = makeTorrent(hash: second, error: 2, errorString: "Unregistered torrent")
+      let backend = RecordingReadOnlyTorrentBackend(
+        profile: profile,
+        torrents: [tracker, engine == .qbittorrent ? makeTorrent(hash: second) : failed],
+        detailedTorrents: [tracker, failed])
+      let result = await MobileReadOnlyQueryService(
+        store: store, backendFactory: { _ in backend }
+      ).checkErrors()
+      #expect(result.affectedTaskCount == 2)
+      #expect(result.trackerErrorCount == 2)
+      #expect(result.localErrorCount == 0)
+    }
+  }
+
+  @Test("Nearest obligation preserves a required ratio alongside remaining time")
+  func combinedObligation() async throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.30")
+    let store = try makeStore(profiles: [profile])
+    let rule = HitAndRunRule(
+      isEnabled: true, minimumSeedHours: 2, targetRatio: 1.5, conditionMode: .both)
+    try store.saveHitAndRunPolicy(HitAndRunPolicy(defaultRule: rule))
+    let backend = RecordingReadOnlyTorrentBackend(profile: profile, torrents: [makeTorrent()])
+    let result = await MobileReadOnlyQueryService(
+      store: store, backendFactory: { _ in backend }
+    ).checkHitAndRunProtection(locale: "en")
+    #expect(result.nearestRemainingSeconds == 3_600)
+    #expect(result.nearestObligationSummary?.contains("1.50") == true)
+    #expect(result.spokenDialog.contains("1.50"))
   }
 
   @Test("Missing profile returns unconfigured without localhost fallback or RPC calls")

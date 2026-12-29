@@ -476,6 +476,45 @@ extension QBittorrentBackend {
     return trackers.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
   }
 
+  // A sole working tracker is already fully represented in torrents/info.
+  // Bound simultaneous requests for the remaining rows, keeping the original order.
+  func mobileErrorTorrents() async throws -> [Torrent] {
+    let source = try await safetyInventory()
+    var rows = source.snapshots.map { $0.toTorrent() }
+    let ids = Set(source.snapshots.compactMap { TorrentID(validating: $0.hash) })
+    guard ids.count == rows.count else {
+      throw TransmissionRPCError.decodingError("Incomplete torrent inventory")
+    }
+    let pending = rows.indices.filter {
+      !Self.isTrackerListComplete(rows[$0].trackerStats, for: source.snapshots[$0])
+    }
+    try await withThrowingTaskGroup(of: (Int, Torrent).self) { group in
+      for (offset, index) in pending.enumerated() {
+        try Task.checkCancellation()
+        if offset >= Self.maxConcurrentFileListRequests, let (i, row) = try await group.next() {
+          rows[i] = row
+        }
+        let snapshot = source.snapshots[index]
+        group.addTask {
+          let live = try await self.resolveTrackers(
+            for: snapshot.hash, forceRefresh: true, expectedEpoch: source.epoch,
+            expectedResetGen: source.reset, validateAgainst: snapshot)
+          let row = snapshot.toTorrent(
+            cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
+          return (index, row)
+        }
+      }
+      for try await (index, row) in group {
+        rows[index] = row
+      }
+    }
+    try Task.checkCancellation()
+    guard profileEpoch == source.epoch && cache.cacheResetGeneration == source.reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return rows
+  }
+
   /// Resolve all trackers for the actual affected set, including stopped siblings.
   func safetyTorrents(in source: SafetyInventory, affectedIDs: Set<TorrentID>) async throws
     -> [TorrentID: Torrent]
@@ -629,7 +668,7 @@ extension QBittorrentBackend {
   }
 
   func performSyncMainData(
-    resetToFull: Bool, resolveTrackers: Bool = false
+    resetToFull: Bool, resolveTrackers: Bool = false, inspectAllErrors: Bool = false
   ) async throws -> TorrentDeltaResponse {
     try await acquireSyncMainDataSlot()
     let expectedEpoch = profileEpoch
@@ -680,7 +719,8 @@ extension QBittorrentBackend {
       now: pending.now,
       expectedEpoch: expectedEpoch,
       expectedResetGen: expectedResetGen,
-      resolveTrackers: resolveTrackers
+      resolveTrackers: resolveTrackers,
+      inspectAllErrors: inspectAllErrors && resetToFull
     )
     if resolveTrackers && !probed.isEmpty {
       let emitted = Set(pending.snapshotsToEmit.map(\.hash))
