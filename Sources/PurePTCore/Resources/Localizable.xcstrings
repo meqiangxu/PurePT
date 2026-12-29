@@ -9747,6 +9747,28 @@
         }
       }
     },
+    "Choose a server…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a server…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige un servidor…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择服务器…"
+          }
+        }
+      }
+    },
     "Choose from server paths": {
       "localizations": {
         "en": {

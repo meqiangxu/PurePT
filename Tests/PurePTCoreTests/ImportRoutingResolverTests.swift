@@ -1098,4 +1098,86 @@ struct ImportRoutingResolverTests {
     )
     #expect(spacesOnly.plan?.downloadDir == nil)
   }
+
+  @Test("Explicit server resolves interactive conflicts while unattended conflicts stay on hold")
+  func explicitServerResolvesInteractiveConflictOnly() {
+    let serverA = Self.makeServer(name: "A", port: 9091, presets: ["/data/a"])
+    let serverB = Self.makeServer(name: "B", port: 9092, presets: ["/data/b"])
+    let p1 = Self.makeTrackerProfile(
+      name: "SiteOne",
+      hosts: ["tracker.one.example"],
+      serverID: serverA.id,
+      preset: "/data/a",
+      unattendedRoutingEnabled: true
+    )
+    let p2 = Self.makeTrackerProfile(
+      name: "SiteTwo",
+      hosts: ["tracker.two.example"],
+      serverID: serverB.id,
+      preset: "/data/b",
+      unattendedRoutingEnabled: true
+    )
+    let sessionDirs = [serverA.id: "/default-a", serverB.id: "/default-b"]
+
+    for entryPoint in [
+      ImportRoutingEntryPoint.interactiveSheet,
+      .browserHandoff,
+      .rssManualAdd,
+      .cli,
+    ] {
+      let resolved = resolveDecision(
+        entryPoint: entryPoint,
+        trackerInputs: ["tracker.one.example", "tracker.two.example"],
+        explicitServerID: serverB.id,
+        fallback: serverA,
+        servers: [serverA, serverB],
+        trackerProfiles: [p1, p2],
+        sessionDirs: sessionDirs
+      )
+      guard case .ready(let plan) = resolved else {
+        Issue.record("Expected ready plan for \(entryPoint), got \(resolved)")
+        continue
+      }
+      #expect(plan.targetServer.id == serverB.id)
+      #expect(plan.routesAwayFromFallbackServer)
+      #expect(plan.matchedProfile == nil)
+      #expect(plan.downloadDir == "/default-b")
+      #expect(plan.downloadDirSource == .sessionDefault)
+      #expect(plan.reason == .explicitServer(serverName: "B"))
+    }
+
+    for unattended in [ImportRoutingEntryPoint.watchFolderAutoAdd, .rssAutoAdd] {
+      let heldByID = resolveDecision(
+        entryPoint: unattended,
+        trackerInputs: ["tracker.one.example", "tracker.two.example"],
+        explicitServerID: serverB.id,
+        fallback: serverA,
+        servers: [serverA, serverB],
+        trackerProfiles: [p1, p2],
+        sessionDirs: sessionDirs
+      )
+      guard case .held(let idHold) = heldByID,
+        case .conflictingProfiles = idHold.reason
+      else {
+        Issue.record("Expected conflictingProfiles hold for \(unattended) with explicitServerID")
+        continue
+      }
+
+      let heldByQuery = resolveDecision(
+        entryPoint: unattended,
+        trackerInputs: ["tracker.one.example", "tracker.two.example"],
+        explicitServerQuery: "B",
+        fallback: serverA,
+        servers: [serverA, serverB],
+        trackerProfiles: [p1, p2],
+        sessionDirs: sessionDirs
+      )
+      guard case .held(let queryHold) = heldByQuery,
+        case .conflictingProfiles = queryHold.reason
+      else {
+        Issue.record("Expected conflictingProfiles hold for \(unattended) with explicitServerQuery")
+        continue
+      }
+    }
+  }
 }
