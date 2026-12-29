@@ -1,10 +1,247 @@
 import Foundation
 import PurePTCore
 
+/// Immutable binding identifying a category-capable server profile revision.
+struct ServerCategoryTarget: Equatable, Hashable, Identifiable, Sendable {
+  let profileID: UUID
+  let engine: EngineKind
+  let endpointKey: String
+  let revisionKey: String
+
+  var id: String { revisionKey }
+
+  var supportsCategories: Bool {
+    BackendCapabilities.forEngine(engine).supportsCategories
+  }
+
+  init(_ profile: ServerProfile) {
+    profileID = profile.id
+    engine = profile.engine
+    endpointKey = profile.normalizedEndpointKey
+    revisionKey = Self.connectionRevisionKey(for: profile)
+  }
+
+  /// Computes a revision key covering connection, endpoint, and auth identity (excluding presets).
+  static func connectionRevisionKey(for profile: ServerProfile) -> String {
+    [
+      profile.id.uuidString,
+      profile.engine.rawValue,
+      profile.normalizedEndpointKey,
+      profile.rpcURL?.absoluteString ?? "",
+      profile.host,
+      String(profile.port),
+      profile.rpcPath,
+      profile.useHTTPS ? "1" : "0",
+      profile.username,
+      profile.fleetConnectionToken,
+    ].joined(separator: "\u{1E}")
+  }
+
+  func matches(liveProfile: ServerProfile) -> Bool {
+    liveProfile.id == profileID
+      && liveProfile.engine == engine
+      && liveProfile.normalizedEndpointKey == endpointKey
+      && Self.connectionRevisionKey(for: liveProfile) == revisionKey
+  }
+}
+
+/// Result of a target-bound category mutation after attempting a follow-up refresh.
+struct CategoryMutationOutcome: Sendable {
+  let categories: [TorrentCategory]?
+  let refreshErrorMessage: String?
+}
+
 extension AppState {
   /// Whether the active backend supports independent categories with save paths.
   var supportsCategories: Bool {
     backendCapabilities.supportsCategories
+  }
+
+  /// Returns `true` when `target` still matches a live, category-capable, addressable profile.
+  func canAddressCategories(for target: ServerCategoryTarget) -> Bool {
+    // Read observed `profiles` (not `@ObservationIgnored profilesByID`) so SwiftUI updates live.
+    guard target.supportsCategories,
+      let liveProfile = profiles.first(where: { $0.id == target.profileID }),
+      target.matches(liveProfile: liveProfile),
+      !restoreSafetyHold.isProfileHeld(liveProfile.id),
+      serverCredentialFailures[liveProfile.id] == nil
+    else {
+      return false
+    }
+    return true
+  }
+
+  /// Fetches categories for `target` without switching selection or mutating another profile.
+  func fetchCategories(for target: ServerCategoryTarget) async throws -> [TorrentCategory] {
+    try await withBoundCategoryClient(for: target) { client in
+      try await client.getCategories()
+    }
+  }
+
+  /// Refreshes categories for `target`, updating global state only if `target` is selected.
+  func refreshCategories(for target: ServerCategoryTarget) async throws -> [TorrentCategory] {
+    let fetched = try await fetchCategories(for: target)
+    if isCurrentSelectedTarget(target) {
+      serverCategories = fetched
+      syncCategoryGroupsIfNeeded(reuseCategories: true)
+    }
+    return fetched
+  }
+
+  /// Creates a category on `target` and attempts to return the target's updated list.
+  func createCategory(
+    name: String,
+    savePath: String,
+    for target: ServerCategoryTarget
+  ) async throws -> CategoryMutationOutcome {
+    guard let normalizedName = TorrentCategoryUtility.normalizeName(name) else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Category name cannot be empty."))
+    }
+    let normalizedPath = TorrentCategoryUtility.normalizeSavePath(savePath)
+    return try await performCategoryMutation(
+      for: target,
+      notice: L10n.format("Created category %@", normalizedName),
+      noticeStyle: .success
+    ) { client in
+      try await client.createCategory(name: normalizedName, savePath: normalizedPath)
+    }
+  }
+
+  /// Edits an existing category's save path on `target` and attempts to return the updated list.
+  func editCategory(
+    name: String,
+    savePath: String,
+    for target: ServerCategoryTarget
+  ) async throws -> CategoryMutationOutcome {
+    guard let normalizedName = TorrentCategoryUtility.normalizeName(name) else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Category name cannot be empty."))
+    }
+    let normalizedPath = TorrentCategoryUtility.normalizeSavePath(savePath)
+    return try await performCategoryMutation(
+      for: target,
+      notice: L10n.format("Updated category %@", normalizedName),
+      noticeStyle: .success
+    ) { client in
+      try await client.editCategory(name: normalizedName, savePath: normalizedPath)
+    }
+  }
+
+  /// Removes categories on `target` and attempts to return the target's updated list.
+  func removeCategories(
+    _ names: [String],
+    for target: ServerCategoryTarget
+  ) async throws -> CategoryMutationOutcome {
+    let normalized = names.compactMap { TorrentCategoryUtility.normalizeName($0) }
+    guard !normalized.isEmpty else {
+      throw TransmissionRPCError.invalidArgument(L10n.string("Category name cannot be empty."))
+    }
+    let notice =
+      normalized.count == 1
+      ? L10n.format("Removed category %@", normalized[0])
+      : L10n.format("Removed %lld categories", normalized.count)
+    let removedSet = Set(normalized)
+    return try await performCategoryMutation(
+      for: target,
+      notice: notice,
+      noticeStyle: .info,
+      onSelectedSuccess: {
+        if case .category(let active) = self.sidebarFilter, removedSet.contains(active) {
+          self.sidebarFilter = .status(.all)
+        }
+      },
+      operation: { client in
+        try await client.removeCategories(names: normalized)
+      }
+    )
+  }
+
+  private func isCurrentSelectedTarget(_ target: ServerCategoryTarget) -> Bool {
+    target.profileID == selectedProfileID && canAddressCategories(for: target)
+  }
+
+  private func performCategoryMutation(
+    for target: ServerCategoryTarget,
+    notice: String,
+    noticeStyle: ActionNotice.Style,
+    onSelectedSuccess: (() -> Void)? = nil,
+    operation: @Sendable (any TorrentBackend) async throws -> Void
+  ) async throws -> CategoryMutationOutcome {
+    try await withBoundCategoryClient(for: target, operation: operation)
+    guard canAddressCategories(for: target) else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if isCurrentSelectedTarget(target) {
+      onSelectedSuccess?()
+    }
+    showNotice(notice, style: noticeStyle)
+    do {
+      let fetched = try await refreshCategories(for: target)
+      if isCurrentSelectedTarget(target) {
+        await refresh(forceSessionFetch: false)
+      }
+      return CategoryMutationOutcome(categories: fetched, refreshErrorMessage: nil)
+    } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        return CategoryMutationOutcome(categories: nil, refreshErrorMessage: nil)
+      }
+      let redacted = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      return CategoryMutationOutcome(
+        categories: nil,
+        refreshErrorMessage: L10n.format("Could not load categories: %@", redacted)
+      )
+    }
+  }
+
+  private func withBoundCategoryClient<T: Sendable>(
+    for target: ServerCategoryTarget,
+    operation: @Sendable (any TorrentBackend) async throws -> T
+  ) async throws -> T {
+    guard canAddressCategories(for: target),
+      let liveProfile = profiles.first(where: { $0.id == target.profileID })
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+
+    if liveProfile.id == selectedProfileID {
+      let epoch = connectionEpoch
+      guard await syncClientProfileIfNeeded(for: epoch) else {
+        throw TransmissionRPCError.profileChanged
+      }
+      guard epoch == connectionEpoch, canAddressCategories(for: target) else {
+        throw TransmissionRPCError.profileChanged
+      }
+      let result = try await withBoundClient(
+        for: epoch,
+        isCurrent: { [weak self] in
+          self?.canAddressCategories(for: target) ?? false
+        },
+        operation: operation
+      )
+      guard epoch == connectionEpoch, canAddressCategories(for: target) else {
+        throw TransmissionRPCError.profileChanged
+      }
+      return result
+    }
+
+    let isolatedClient = makeBackend(for: liveProfile)
+    let snapshot = await isolatedClient.profileSnapshot
+    let binding = BackendProfileBinding(
+      backendID: UInt(bitPattern: ObjectIdentifier(isolatedClient)),
+      expectedProfileID: snapshot.profile.id,
+      expectedEpoch: snapshot.epoch
+    )
+    guard canAddressCategories(for: target) else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let result = try await Self.runBound(
+      binding: binding,
+      client: isolatedClient,
+      operation: operation
+    )
+    guard canAddressCategories(for: target) else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return result
   }
 
   /// Toggles the sidebar filter to `name` (or resets to All if already active).

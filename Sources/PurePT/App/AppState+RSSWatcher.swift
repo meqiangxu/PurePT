@@ -793,6 +793,7 @@ extension AppState {
     var matchedCount = 0
     var hadRevokedMatch = false
     var addedCount = 0
+    var addedOnSelectedServerCount = 0
     var duplicateCount = 0
     var blockedCount = 0
     var failedCount = 0
@@ -839,8 +840,11 @@ extension AppState {
       switch outcome {
       case .obsolete:
         continue
-      case .added(let torrentName):
+      case .added(let torrentName, let onSelectedServer):
         addedCount += 1
+        if onSelectedServer {
+          addedOnSelectedServerCount += 1
+        }
         if let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }) {
           rssFeeds[feedIndex].recordSeenKey(evaluation.item.id)
         }
@@ -883,7 +887,7 @@ extension AppState {
       persistRSSFeeds()
     }
 
-    if addedCount > 0 {
+    if addedOnSelectedServerCount > 0 {
       refreshGeneration += 1
       await refresh(forceSessionFetch: false)
     }
@@ -978,7 +982,7 @@ extension AppState {
 
   private enum RSSAddItemOutcome {
     case obsolete
-    case added(torrentName: String)
+    case added(torrentName: String, onSelectedServer: Bool)
     case duplicate
     case disconnected(String)
     case blockedByPTSafeMode(String)
@@ -1055,15 +1059,21 @@ extension AppState {
       }
     }
 
-    if let failure = preparationFailure() { return failure }
-    if !source.isManual, !paused, ptSafeModeEnabled {
+    func verifyTargetSafetyIfNeeded(for plan: ImportRoutingPlan) async -> RSSAddItemOutcome? {
+      guard !source.isManual, !plan.paused, ptSafeModeEnabled,
+        !plan.routesAwayFromFallbackServer
+      else { return nil }
       if sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: false)
+        if Task.isCancelled { return .obsolete }
         if let obsolete = await recheckRuleOffMainActor() { return obsolete }
         if let failure = preparationFailure() { return failure }
       }
       guard isDaemonVerifiedPTSafeForAutoAdd else { return blockedBySafeMode() }
+      return nil
     }
+
+    if let failure = preparationFailure() { return failure }
 
     guard let rawDownloadURL = item.downloadURL,
       let downloadURL = URL(string: rawDownloadURL),
@@ -1115,6 +1125,7 @@ extension AppState {
 
     do {
       let result: AddTorrentResult
+      let addedOnSelectedServer: Bool
       if scheme == "magnet" {
         let routingDecision = resolveImportRouting(
           entryPoint: routingEntryPoint,
@@ -1127,6 +1138,10 @@ extension AppState {
         guard case .ready(let plan) = routingDecision else {
           return heldOutcome(for: routingDecision.hold)
         }
+        if let failure = await verifyTargetSafetyIfNeeded(for: plan) {
+          return failure
+        }
+        addedOnSelectedServer = !plan.routesAwayFromFallbackServer
         result = try await addTorrentRouted(
           plan: plan,
           filenameOrMagnet: rawDownloadURL,
@@ -1150,6 +1165,10 @@ extension AppState {
         guard case .ready(let plan) = routingDecision else {
           return heldOutcome(for: routingDecision.hold)
         }
+        if let failure = await verifyTargetSafetyIfNeeded(for: plan) {
+          return failure
+        }
+        addedOnSelectedServer = !plan.routesAwayFromFallbackServer
         result = try await addTorrentRouted(
           plan: plan,
           metainfoBase64: metadata.metainfoBase64,
@@ -1160,11 +1179,28 @@ extension AppState {
         )
       }
       return result.isDuplicate
-        ? .duplicate : .added(torrentName: SensitiveTextRedactor.redactSensitiveText(result.name))
+        ? .duplicate
+        : .added(
+          torrentName: SensitiveTextRedactor.redactSensitiveText(result.name),
+          onSelectedServer: addedOnSelectedServer
+        )
     } catch is CancellationError {
       return rejection ?? .obsolete
     } catch is PTSafeModeGuardError {
       return preparationFailure() ?? blockedBySafeMode()
+    } catch TransmissionRPCError.profileChanged {
+      if let outcome = rejection ?? preparationFailure() {
+        return outcome
+      }
+      let detail = redactedRSSErrorMessage(TransmissionRPCError.profileChanged)
+      return .failed(
+        L10n.format(
+          "RSS failed to add %@ (%@): %@",
+          SensitiveTextRedactor.redactSensitiveText(item.title),
+          SensitiveTextRedactor.redactSensitiveText(source.feed.name),
+          detail
+        )
+      )
     } catch {
       let detail = redactedRSSErrorMessage(error)
       return .failed(

@@ -2,49 +2,88 @@ import PurePTCore
 import SwiftUI
 
 /// Single-task inspector displaying transfer details, files, trackers, safe error diagnosis,
-/// H&R status, transfer controls, and removal confirmation.
+/// H&R status, transfer controls, and removal confirmation across modal, pushed, and inline
+/// split-view layouts.
 struct TaskDetailView: View {
+  enum PresentationStyle: Equatable {
+    case modal
+    case pushed
+    case inline
+  }
+
+  @Environment(\.locale) private var locale
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   let controller: RemoteTaskController
+  let presentationStyle: PresentationStyle
+  let onRemovalSheetDismissed: (() -> Void)?
+
+  init(
+    controller: RemoteTaskController,
+    presentationStyle: PresentationStyle = .modal,
+    onRemovalSheetDismissed: (() -> Void)? = nil
+  ) {
+    self.controller = controller
+    self.presentationStyle = presentationStyle
+    self.onRemovalSheetDismissed = onRemovalSheetDismissed
+  }
 
   var body: some View {
-    NavigationStack {
-      Group {
-        if let detail = controller.detail {
-          detailList(detail)
-        } else if controller.isLoadingDetail {
-          VStack(spacing: 12) {
-            ProgressView()
-            Text(L10n.string("Loading task details..."))
-              .font(.footnote)
-              .foregroundStyle(.secondary)
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let error = controller.detailError {
-          ContentUnavailableView {
-            Label(
-              L10n.string("Task Unavailable"),
-              systemImage: "exclamationmark.triangle.fill"
-            )
-          } description: {
-            Text(error)
-          } actions: {
-            Button(L10n.string("Retry")) {
-              Task {
-                await controller.refreshDetail()
-              }
+    Group {
+      if presentationStyle == .modal {
+        NavigationStack {
+          detailContainer
+        }
+        .interactiveDismissDisabled(controller.pendingAction != nil)
+      } else {
+        detailContainer
+          .navigationBarBackButtonHidden(
+            presentationStyle == .pushed && controller.pendingAction != nil
+          )
+      }
+    }
+  }
+
+  private var detailContainer: some View {
+    Group {
+      if let detail = controller.detail {
+        detailList(detail)
+      } else if controller.isLoadingDetail {
+        VStack(spacing: 12) {
+          ProgressView()
+          Text(L10n.string("Loading task details..."))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if let error = controller.detailError {
+        ContentUnavailableView {
+          Label(
+            L10n.string("Task Unavailable"),
+            systemImage: "exclamationmark.triangle.fill"
+          )
+        } description: {
+          Text(error)
+        } actions: {
+          Button(L10n.string("Retry")) {
+            Task {
+              await controller.refreshDetail()
             }
-            .buttonStyle(.borderedProminent)
           }
-        } else {
-          ContentUnavailableView {
-            Label(L10n.string("No Task Selected"), systemImage: "tray")
-          }
+          .mobilePrimaryProminentButton()
+        }
+      } else {
+        ContentUnavailableView {
+          Label(L10n.string("No Task Selected"), systemImage: "tray")
         }
       }
-      .navigationTitle(controller.detail?.name ?? L10n.string("Task Details"))
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
+    }
+    .navigationTitle(controller.detail?.name ?? L10n.string("Task Details"))
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if presentationStyle == .modal {
         ToolbarItem(placement: .cancellationAction) {
           Button(L10n.string("Done")) {
             controller.close()
@@ -52,62 +91,65 @@ struct TaskDetailView: View {
           }
           .disabled(controller.pendingAction != nil)
         }
-        if controller.detail != nil {
-          ToolbarItem(placement: .primaryAction) {
-            Button {
-              Task {
-                await controller.refreshDetail()
-              }
-            } label: {
-              Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
-            }
-            .disabled(controller.isLoadingDetail || controller.isCommandPending)
-          }
-        }
       }
-      .sheet(
-        isPresented: Binding(
-          get: { controller.removalConfirmation != nil },
-          set: { presented in
-            if !presented {
-              controller.cancelRemoval()
+      if controller.detail != nil {
+        ToolbarItem(placement: .primaryAction) {
+          Button {
+            Task {
+              await controller.refreshDetail()
             }
+          } label: {
+            Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
           }
-        ),
-        onDismiss: {
-          if controller.didRemoveInspectedTask {
-            dismiss()
-          }
-        }
-      ) {
-        if let confirmation = controller.removalConfirmation {
-          TaskRemovalConfirmationSheet(
-            confirmation: confirmation,
-            controller: controller
-          )
-          .interactiveDismissDisabled(confirmation.isConfirming)
-        }
-      }
-      .sheet(
-        isPresented: Binding(
-          get: { controller.pauseConfirmation != nil },
-          set: { presented in
-            if !presented {
-              controller.cancelPause()
-            }
-          }
-        )
-      ) {
-        if let confirmation = controller.pauseConfirmation {
-          TaskPauseConfirmationSheet(
-            confirmation: confirmation,
-            controller: controller
-          )
-          .interactiveDismissDisabled(confirmation.isConfirming)
+          .disabled(controller.isLoadingDetail || controller.isCommandPending)
         }
       }
     }
-    .interactiveDismissDisabled(controller.pendingAction != nil)
+    .sheet(
+      isPresented: Binding(
+        get: { controller.removalConfirmation != nil },
+        set: { presented in
+          if !presented {
+            controller.cancelRemoval()
+          }
+        }
+      ),
+      onDismiss: {
+        if let onRemovalSheetDismissed {
+          onRemovalSheetDismissed()
+        } else if controller.didRemoveInspectedTask {
+          dismiss()
+        }
+      }
+    ) {
+      if let confirmation = controller.removalConfirmation {
+        TaskRemovalConfirmationSheet(
+          confirmation: confirmation,
+          controller: controller
+        )
+        .id(locale.identifier)
+        .interactiveDismissDisabled(confirmation.isConfirming)
+      }
+    }
+    .sheet(
+      isPresented: Binding(
+        get: { controller.pauseConfirmation != nil },
+        set: { presented in
+          if !presented {
+            controller.cancelPause()
+          }
+        }
+      )
+    ) {
+      if let confirmation = controller.pauseConfirmation {
+        TaskPauseConfirmationSheet(
+          confirmation: confirmation,
+          controller: controller
+        )
+        .id(locale.identifier)
+        .interactiveDismissDisabled(confirmation.isConfirming)
+      }
+    }
   }
 
   @ViewBuilder
@@ -121,7 +163,12 @@ struct TaskDetailView: View {
               ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
           )
           .font(.footnote)
-          .foregroundStyle(feedback.isError ? .red : .green)
+          .foregroundStyle(
+            feedback.isError
+              ? MobileTheme.dangerForeground.color(for: colorScheme)
+              : MobileTheme.successForeground.color(for: colorScheme)
+          )
+          .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -129,7 +176,8 @@ struct TaskDetailView: View {
         Section {
           Label(detailError, systemImage: "wifi.exclamationmark")
             .font(.footnote)
-            .foregroundStyle(.orange)
+            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -140,6 +188,7 @@ struct TaskDetailView: View {
           Text(reason)
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -151,19 +200,23 @@ struct TaskDetailView: View {
           VStack(alignment: .leading, spacing: 6) {
             Label(diagnosis.title, systemImage: "exclamationmark.triangle.fill")
               .font(.subheadline.weight(.semibold))
-              .foregroundStyle(.red)
+              .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+              .fixedSize(horizontal: false, vertical: true)
             Text(diagnosis.explanation)
               .font(.footnote)
+              .fixedSize(horizontal: false, vertical: true)
             if let action = diagnosis.action {
               Text(action)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
             }
             if diagnosis.matchedDictionaryEntry {
               Text(diagnosis.redactedSourceMessage)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
             }
           }
           .padding(.vertical, 2)
@@ -174,7 +227,11 @@ struct TaskDetailView: View {
         LabeledContent(L10n.string("Server"), value: detail.serverName)
         LabeledContent(L10n.string("Status")) {
           Label(detail.stateLabel, systemImage: detail.stateSymbolName)
-            .foregroundStyle(detail.hasError ? .red : .primary)
+            .foregroundStyle(
+              detail.hasError
+                ? MobileTheme.dangerForeground.color(for: colorScheme)
+                : .primary
+            )
         }
         if let progress = detail.progress {
           VStack(alignment: .leading, spacing: 4) {
@@ -186,6 +243,8 @@ struct TaskDetailView: View {
                 .foregroundStyle(.secondary)
             }
             ProgressView(value: progress, total: 1.0)
+              .accessibilityLabel(L10n.string("Progress"))
+              .accessibilityValue(detail.progressText)
           }
         } else {
           LabeledContent(L10n.string("Progress"), value: detail.progressText)
@@ -198,12 +257,16 @@ struct TaskDetailView: View {
         LabeledContent(L10n.string("Ratio"), value: detail.ratioText)
         LabeledContent(L10n.string("ETA"), value: detail.etaText)
         LabeledContent(L10n.string("Peers"), value: detail.peersText)
+        if detail.addedDate > 0 {
+          LabeledContent(L10n.string("Added"), value: detail.addedDateText)
+        }
         if !detail.downloadDir.isEmpty {
           LabeledContent(L10n.string("Location")) {
             Text(detail.downloadDir)
               .font(.caption.monospaced())
-              .multilineTextAlignment(.trailing)
+              .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
               .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
         if !detail.labels.isEmpty {
@@ -213,7 +276,7 @@ struct TaskDetailView: View {
 
       Section(L10n.string("H&R Status")) {
         let evaluation = detail.hitAndRunEvaluation
-        HStack {
+        MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 6) {
           Label(
             evaluation.requiresRemovalWarning
               ? L10n.string("Protected")
@@ -221,8 +284,17 @@ struct TaskDetailView: View {
             systemImage: evaluation.requiresRemovalWarning
               ? "clock.badge.exclamationmark" : "checkmark.shield"
           )
-          .foregroundStyle(evaluation.requiresRemovalWarning ? .orange : .green)
-          Spacer()
+          .foregroundStyle(
+            evaluation.requiresRemovalWarning
+              ? MobileTheme.warningForeground.color(for: colorScheme)
+              : MobileTheme.successForeground.color(for: colorScheme)
+          )
+          .fixedSize(horizontal: false, vertical: true)
+
+          if !dynamicTypeSize.isAccessibilitySize {
+            Spacer(minLength: 4)
+          }
+
           if let host = evaluation.matchedTrackerHost {
             Text(host)
               .font(.caption)
@@ -232,6 +304,7 @@ struct TaskDetailView: View {
         Text(evaluation.tooltipText)
           .font(.footnote)
           .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
 
       Section(L10n.format("Trackers (%lld)", detail.trackers.count)) {
@@ -241,39 +314,7 @@ struct TaskDetailView: View {
             .foregroundStyle(.secondary)
         } else {
           ForEach(detail.trackers) { tracker in
-            VStack(alignment: .leading, spacing: 4) {
-              HStack {
-                Text(tracker.host)
-                  .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(tracker.announceStateLabel)
-                  .font(.caption2)
-                  .foregroundStyle(tracker.hasError ? .red : .secondary)
-              }
-              Text(tracker.redactedAnnounceURL)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-              if !tracker.redactedLastAnnounceResult.isEmpty {
-                Text(tracker.redactedLastAnnounceResult)
-                  .font(.caption)
-                  .foregroundStyle(tracker.hasError ? .red : .secondary)
-              }
-              if let diag = tracker.errorDiagnosis {
-                Text("\(diag.title): \(diag.action)")
-                  .font(.caption2)
-                  .foregroundStyle(.orange)
-              }
-              HStack(spacing: 12) {
-                Text(L10n.format("Tier %lld", tracker.tier))
-                Text(L10n.format("S: %@", tracker.seederCountText))
-                Text(L10n.format("L: %@", tracker.leecherCountText))
-                Text(L10n.format("D: %@", tracker.downloadCountText))
-              }
-              .font(.caption2.monospacedDigit())
-              .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 2)
+            trackerRow(tracker)
           }
         }
       }
@@ -292,25 +333,7 @@ struct TaskDetailView: View {
             .foregroundStyle(.secondary)
         } else {
           ForEach(detail.files) { file in
-            VStack(alignment: .leading, spacing: 4) {
-              HStack(alignment: .firstTextBaseline) {
-                Text(file.name)
-                  .font(.caption.weight(.medium))
-                  .lineLimit(2)
-                Spacer(minLength: 8)
-                Text(file.wanted ? file.progressText : L10n.string("Skipped"))
-                  .font(.caption2.monospacedDigit())
-                  .foregroundStyle(file.wanted ? Color.secondary : Color.orange)
-              }
-              HStack {
-                ProgressView(value: file.progress, total: 1.0)
-                  .tint(file.wanted ? Color.accentColor : Color.secondary)
-                Text("\(file.completedSizeText) / \(file.sizeText)")
-                  .font(.caption2.monospacedDigit())
-                  .foregroundStyle(.secondary)
-              }
-            }
-            .padding(.vertical, 2)
+            fileRow(file)
           }
         }
       }
@@ -326,6 +349,7 @@ struct TaskDetailView: View {
           }
         } label: {
           Label(L10n.string("Remove Task Only"), systemImage: "minus.circle")
+            .fixedSize(horizontal: false, vertical: true)
         }
         .disabled(controller.isCommandPending)
 
@@ -339,6 +363,7 @@ struct TaskDetailView: View {
           }
         } label: {
           Label(L10n.string("Remove Task & Delete Data"), systemImage: "trash")
+            .fixedSize(horizontal: false, vertical: true)
         }
         .disabled(controller.isCommandPending)
       }
@@ -349,75 +374,178 @@ struct TaskDetailView: View {
     }
   }
 
+  private func trackerRow(_ tracker: TaskTrackerPresentation) -> some View {
+    let statusColor: Color =
+      tracker.hasError ? MobileTheme.dangerForeground.color(for: colorScheme) : .secondary
+    let statusSymbol = tracker.hasError ? "exclamationmark.triangle.fill" : "checkmark.circle"
+
+    return VStack(alignment: .leading, spacing: 4) {
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 6) {
+        Text(tracker.host)
+          .font(.subheadline.weight(.medium))
+          .fixedSize(horizontal: false, vertical: true)
+        if !dynamicTypeSize.isAccessibilitySize {
+          Spacer(minLength: 4)
+        }
+        Label(tracker.announceStateLabel, systemImage: statusSymbol)
+          .font(.caption2)
+          .foregroundStyle(statusColor)
+      }
+      Text(tracker.redactedAnnounceURL)
+        .font(.caption2.monospaced())
+        .foregroundStyle(.secondary)
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+        .fixedSize(horizontal: false, vertical: true)
+      if !tracker.redactedLastAnnounceResult.isEmpty {
+        Text(tracker.redactedLastAnnounceResult)
+          .font(.caption)
+          .foregroundStyle(statusColor)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if let diag = tracker.errorDiagnosis {
+        Label("\(diag.title): \(diag.action)", systemImage: "info.circle.fill")
+          .font(.caption2)
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 10) {
+        Text(L10n.format("Tier %lld", tracker.tier))
+        Text(L10n.format("S: %@", tracker.seederCountText))
+          .accessibilityLabel(L10n.format("Seeders: %@", tracker.seederCountText))
+        Text(L10n.format("L: %@", tracker.leecherCountText))
+          .accessibilityLabel(L10n.format("Leechers: %@", tracker.leecherCountText))
+        Text(L10n.format("D: %@", tracker.downloadCountText))
+          .accessibilityLabel(L10n.format("Downloads: %@", tracker.downloadCountText))
+      }
+      .font(.caption2.monospacedDigit())
+      .foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 2)
+  }
+
+  private func fileRow(_ file: TaskFilePresentation) -> some View {
+    let statusColor: Color =
+      file.wanted ? .secondary : MobileTheme.warningForeground.color(for: colorScheme)
+    let statusSymbol = file.wanted ? "doc" : "slash.circle"
+    let statusText = file.wanted ? file.progressText : L10n.string("Skipped")
+
+    return VStack(alignment: .leading, spacing: 4) {
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .firstTextBaseline) {
+        Text(file.name)
+          .font(.caption.weight(.medium))
+          .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+          .fixedSize(horizontal: false, vertical: true)
+        if !dynamicTypeSize.isAccessibilitySize {
+          Spacer(minLength: 8)
+        }
+        Label(statusText, systemImage: statusSymbol)
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(statusColor)
+      }
+      MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
+        ProgressView(value: file.progress, total: 1.0)
+          .tint(file.wanted ? Color.accentColor : .secondary)
+          .accessibilityHidden(true)
+        Text("\(file.completedSizeText) / \(file.sizeText)")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(.vertical, 2)
+    .accessibilityElement(children: .combine)
+  }
+
   @ViewBuilder
   private func controlButtons(_ detail: TaskDetailPresentation) -> some View {
-    HStack(spacing: 10) {
-      if detail.canPause {
-        Button {
-          Task {
-            await controller.pause(
-              expectedTorrentID: detail.id,
-              expectedServerID: detail.serverID
-            )
-          }
-        } label: {
-          if controller.pendingAction == .pause {
-            ProgressView()
-              .frame(maxWidth: .infinity)
-          } else {
-            Label(L10n.string("Pause"), systemImage: "pause.fill")
-              .frame(maxWidth: .infinity)
-          }
-        }
-        .buttonStyle(.bordered)
-        .disabled(controller.isCommandPending)
+    if dynamicTypeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: 10) {
+        actionButtons(detail)
       }
-
-      if detail.canResume {
-        Button {
-          Task {
-            await controller.resume(
-              expectedTorrentID: detail.id,
-              expectedServerID: detail.serverID
-            )
-          }
-        } label: {
-          if controller.pendingAction == .resume {
-            ProgressView()
-              .frame(maxWidth: .infinity)
-          } else {
-            Label(L10n.string("Resume"), systemImage: "play.fill")
-              .frame(maxWidth: .infinity)
-          }
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          actionButtons(detail)
         }
-        .buttonStyle(.borderedProminent)
-        .disabled(controller.isCommandPending)
+        VStack(alignment: .leading, spacing: 10) {
+          actionButtons(detail)
+        }
       }
+    }
+  }
 
+  @ViewBuilder
+  private func actionButtons(_ detail: TaskDetailPresentation) -> some View {
+    if detail.canPause {
       Button {
         Task {
-          await controller.reannounce(
+          await controller.pause(
             expectedTorrentID: detail.id,
             expectedServerID: detail.serverID
           )
         }
       } label: {
-        if controller.pendingAction == .reannounce {
+        if controller.pendingAction == .pause {
           ProgressView()
             .frame(maxWidth: .infinity)
         } else {
-          Label(L10n.string("Reannounce"), systemImage: "arrow.triangle.2.circlepath")
+          Label(L10n.string("Pause"), systemImage: "pause.fill")
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
         }
       }
       .buttonStyle(.bordered)
-      .disabled(!detail.canReannounce || controller.isCommandPending)
+      .disabled(controller.isCommandPending)
     }
+
+    if detail.canResume {
+      Button {
+        Task {
+          await controller.resume(
+            expectedTorrentID: detail.id,
+            expectedServerID: detail.serverID
+          )
+        }
+      } label: {
+        if controller.pendingAction == .resume {
+          ProgressView()
+            .frame(maxWidth: .infinity)
+        } else {
+          Label(L10n.string("Resume"), systemImage: "play.fill")
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+        }
+      }
+      .mobilePrimaryProminentButton()
+      .disabled(controller.isCommandPending)
+    }
+
+    Button {
+      Task {
+        await controller.reannounce(
+          expectedTorrentID: detail.id,
+          expectedServerID: detail.serverID
+        )
+      }
+    } label: {
+      if controller.pendingAction == .reannounce {
+        ProgressView()
+          .frame(maxWidth: .infinity)
+      } else {
+        Label(L10n.string("Reannounce"), systemImage: "arrow.triangle.2.circlepath")
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity)
+      }
+    }
+    .buttonStyle(.bordered)
+    .disabled(!detail.canReannounce || controller.isCommandPending)
   }
 }
 
 /// Confirmation sheet clearly distinguishing removing a task from deleting remote data.
 private struct TaskRemovalConfirmationSheet: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   let confirmation: TaskRemovalConfirmationState
   let controller: RemoteTaskController
 
@@ -429,7 +557,8 @@ private struct TaskRemovalConfirmationSheet: View {
           LabeledContent(L10n.string("Engine"), value: confirmation.engine.displayName)
           LabeledContent(L10n.string("Task")) {
             Text(confirmation.redactedTaskName)
-              .multilineTextAlignment(.trailing)
+              .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -448,7 +577,11 @@ private struct TaskRemovalConfirmationSheet: View {
             systemImage: confirmation.deleteLocalData ? "trash.fill" : "minus.circle"
           )
           .font(.footnote)
-          .foregroundStyle(confirmation.deleteLocalData ? .red : .secondary)
+          .foregroundStyle(
+            confirmation.deleteLocalData
+              ? MobileTheme.dangerForeground.color(for: colorScheme) : .secondary
+          )
+          .fixedSize(horizontal: false, vertical: true)
 
           if confirmation.isProbingSafety {
             HStack(spacing: 8) {
@@ -456,6 +589,7 @@ private struct TaskRemovalConfirmationSheet: View {
               Text(L10n.string("Checking H&R rules and cross-seed collisions..."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
           }
         }
@@ -470,7 +604,8 @@ private struct TaskRemovalConfirmationSheet: View {
               systemImage: "exclamationmark.triangle.fill"
             )
             .font(.footnote)
-            .foregroundStyle(.orange)
+            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -478,21 +613,29 @@ private struct TaskRemovalConfirmationSheet: View {
           Section {
             Label(message, systemImage: "exclamationmark.triangle.fill")
               .font(.footnote)
-              .foregroundStyle(.orange)
+              .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
 
         if !confirmation.safetyReport.summaryExplanation.isEmpty {
-          Section(L10n.string("Safety Check")) {
-            Text(confirmation.safetyReport.summaryExplanation)
-              .font(.footnote)
-              .foregroundStyle(
-                confirmation.safetyReport.blockedItems.isEmpty ? .orange : .red
-              )
+          let isBlocked = !confirmation.safetyReport.blockedItems.isEmpty
+          let alertColor =
+            isBlocked
+            ? MobileTheme.dangerForeground.color(for: colorScheme)
+            : MobileTheme.warningForeground.color(for: colorScheme)
+          let alertSymbol = isBlocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"
+
+          Section(isBlocked ? L10n.string("Deletion Blocked") : L10n.string("Safety Warning")) {
+            Label(confirmation.safetyReport.summaryExplanation, systemImage: alertSymbol)
+              .font(.footnote.weight(.medium))
+              .foregroundStyle(alertColor)
+              .fixedSize(horizontal: false, vertical: true)
             ForEach(confirmation.safetyReport.items) { item in
               Text(item.explanation)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
           }
         }
@@ -512,6 +655,8 @@ private struct TaskRemovalConfirmationSheet: View {
                   ? L10n.string("Remove Task & Delete Remote Data")
                   : L10n.string("Remove Task Only")
               )
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
               .frame(maxWidth: .infinity)
             }
           }
@@ -534,6 +679,9 @@ private struct TaskRemovalConfirmationSheet: View {
 
 /// Confirmation sheet for pausing an H&R-protected task with full details and reconfirmation.
 private struct TaskPauseConfirmationSheet: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   let confirmation: TaskPauseConfirmationState
   let controller: RemoteTaskController
 
@@ -544,7 +692,8 @@ private struct TaskPauseConfirmationSheet: View {
           LabeledContent(L10n.string("Server"), value: confirmation.serverName)
           LabeledContent(L10n.string("Task")) {
             Text(confirmation.redactedTaskName)
-              .multilineTextAlignment(.trailing)
+              .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -558,18 +707,24 @@ private struct TaskPauseConfirmationSheet: View {
               systemImage: "exclamationmark.triangle.fill"
             )
             .font(.footnote)
-            .foregroundStyle(.orange)
+            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
 
-        Section(L10n.string("Safety Check")) {
-          Text(confirmation.safetyReport.summaryExplanation)
-            .font(.footnote)
-            .foregroundStyle(.orange)
+        Section(L10n.string("Safety Warning")) {
+          Label(
+            confirmation.safetyReport.summaryExplanation,
+            systemImage: "exclamationmark.triangle.fill"
+          )
+          .font(.footnote.weight(.medium))
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
           ForEach(confirmation.safetyReport.items) { item in
             Text(item.explanation)
               .font(.caption)
               .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -584,6 +739,8 @@ private struct TaskPauseConfirmationSheet: View {
                 .frame(maxWidth: .infinity)
             } else {
               Text(L10n.string("Pause Task"))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
             }
           }
