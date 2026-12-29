@@ -1226,6 +1226,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       files: newFiles,
       fileStats: newFileStats,
       labels: labels,
+      category: category,
+      autoManaged: autoManaged,
       hashString: hashString,
       isPrivate: confirmedPrivacy ?? isPrivate,
       isPrivateUnknown: confirmedPrivacy == nil && isPrivateUnknown,

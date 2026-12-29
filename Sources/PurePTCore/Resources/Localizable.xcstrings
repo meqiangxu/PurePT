@@ -22243,6 +22243,28 @@
         }
       }
     },
+    "Held watch folder imports (%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Held watch folder imports (%lld)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importaciones retenidas de la carpeta vigilada (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂缓的监控文件夹导入（%lld）"
+          }
+        }
+      }
+    },
     "Hide Inspector": {
       "localizations": {
         "en": {
@@ -26775,6 +26797,28 @@
         }
       }
     },
+    "Matches an existing subscription by redacted details only (different ID). Passkeys are hidden; choose Keep Local if it is the same account or Keep Both to add it.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matches an existing subscription by redacted details only (different ID). Passkeys are hidden; choose Keep Local if it is the same account or Keep Both to add it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coincide con una suscripción existente solo por datos ocultados (ID diferente). Las passkeys están ocultas; elige Conservar local si es la misma cuenta o Conservar ambos para añadirla."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在脱敏信息上与现有订阅匹配（ID 不同）。Passkey 已隐藏；若为同一账号请选择“保留本地”，若为不同账号请选择“保留两者”。"
+          }
+        }
+      }
+    },
     "Matches existing torrent (%@ · %@)": {
       "localizations": {
         "en": {
@@ -31149,6 +31193,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "PT 合规保护已锁定：已禁用 %@"
+          }
+        }
+      }
+    },
+    "PT Safe Mode must be verified before retrying.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safe Mode must be verified before retrying."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Debe verificar el Modo PT Seguro antes de reintentar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试前必须先验证 PT 合规保护模式。"
           }
         }
       }
@@ -43781,6 +43847,28 @@
         }
       }
     },
+    "Switch back to the originating server to retry this held watch folder import.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch back to the originating server to retry this held watch folder import."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuelva al servidor de origen para reintentar esta importación retenida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请切回原服务器后重试此暂缓的监控文件夹导入。"
+          }
+        }
+      }
+    },
     "Switch between Cards (⌘1) and Compact Table (⌘2) views": {
       "localizations": {
         "en": {
@@ -51235,6 +51323,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "监控文件夹导入 %@ 失败：%@"
+          }
+        }
+      }
+    },
+    "Watch folder file changed since it was held: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watch folder file changed since it was held: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de la carpeta vigilada cambió desde que se retuvo: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "监控文件夹中的文件在暂缓后已变更：%@"
+          }
+        }
+      }
+    },
+    "Watch folder file is no longer available: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watch folder file is no longer available: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de la carpeta vigilada ya no está disponible: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "监控文件夹中的文件已不存在：%@"
           }
         }
       }

@@ -233,6 +233,8 @@ public struct SettingsRestorePlan: Equatable, Sendable {
   public let profileIDRemap: [UUID: UUID]
   /// Incoming-to-effective RSS feed UUID map after conflict remapping.
   public let rssFeedIDRemap: [UUID: UUID]
+  /// Merged incoming-to-effective RSS feed UUID mappings to persist for future restores.
+  public let finalRestoredRSSFeedIDMap: [UUID: UUID]
 
   /// Creates a resolved restore plan.
   public init(
@@ -252,7 +254,8 @@ public struct SettingsRestorePlan: Equatable, Sendable {
     finalGeneralPreferences: BackupGeneralPreferences,
     safetyHoldState: RestoreSafetyHoldState,
     profileIDRemap: [UUID: UUID],
-    rssFeedIDRemap: [UUID: UUID]
+    rssFeedIDRemap: [UUID: UUID],
+    finalRestoredRSSFeedIDMap: [UUID: UUID] = [:]
   ) {
     self.expectedLocalFingerprint = expectedLocalFingerprint
     self.finalProfiles = finalProfiles
@@ -271,6 +274,7 @@ public struct SettingsRestorePlan: Equatable, Sendable {
     self.safetyHoldState = safetyHoldState
     self.profileIDRemap = profileIDRemap
     self.rssFeedIDRemap = rssFeedIDRemap
+    self.finalRestoredRSSFeedIDMap = finalRestoredRSSFeedIDMap
   }
 }
 
@@ -609,73 +613,136 @@ public enum SettingsBackupRestoreEngine: Sendable {
       finalSelectedProfileID = live.selectedProfileID ?? finalProfiles.first?.id
     }
 
-    // 2. Resolve RSS feeds (never duplicate identical feeds; always hold & reset baseline).
+    // 2. Resolve RSS feeds (never silently merge unrelated cross-ID redacted matches;
+    // always hold & reset baseline on restored/remapped feeds).
     let incomingFeedIDs = Set(payload.rssFeeds.map(\.id))
+    let priorFeedMatches = resolvePriorRSSFeedMatches(
+      payload.rssFeeds, local: live.rssFeeds, priorMap: live.restoredRSSFeedIDMap
+    )
+    let ambiguousFeedMatches = ambiguousRSSFeedMatches(
+      payload.rssFeeds, local: live.rssFeeds, priorMatches: priorFeedMatches
+    )
     var finalRSSFeeds = live.rssFeeds
-    var rssFeedIDRemap = feedContentMatches(payload.rssFeeds, local: live.rssFeeds)
+    var rssFeedIDRemap: [UUID: UUID] = [:]
+    var finalRestoredRSSFeedIDMap = live.restoredRSSFeedIDMap
     var heldRSSFeedIDs = Set<UUID>()
+    var reusedPriorFeedIDs = Set<UUID>()
+    let reservedPriorTargets = Set(priorFeedMatches.values)
 
-    for backupFeed in payload.rssFeeds {
+    func appendRemappedFeed(_ backupFeed: BackupRSSFeed) {
+      let remappedID = UUID()
+      let added = backupFeed.toRSSFeed(withID: remappedID)
+      finalRSSFeeds.append(added)
+      rssFeedIDRemap[backupFeed.id] = remappedID
+      finalRestoredRSSFeedIDMap[backupFeed.id] = remappedID
+      heldRSSFeedIDs.insert(remappedID)
+      credentialItems.append(
+        CredentialReentryItem(
+          kind: .rssFeedURL,
+          targetID: remappedID,
+          displayName: added.name
+        )
+      )
+    }
+
+    func resolveRSSConflict(
+      backupFeed: BackupRSSFeed,
+      localIndex: Int,
+      allowPriorReuse: Bool
+    ) throws {
+      let diffID = "rss:\(backupFeed.id.uuidString)"
+      let localFeed = finalRSSFeeds[localIndex]
+      let choice = conflictChoices[diffID] ?? .keepLocal
+      let urlChanged =
+        SensitiveTextRedactor.redactTrackerURL(backupFeed.redactedURLPreview)
+        != SensitiveTextRedactor.redactTrackerURL(localFeed.redactedURLPreview)
+      if urlChanged && choice == .useBackup {
+        throw SettingsBackupError.validationFailed(
+          "Cannot overwrite an RSS feed with a different URL in place."
+        )
+      }
+      switch choice {
+      case .keepLocal:
+        rssFeedIDRemap[backupFeed.id] = localFeed.id
+      case .useBackup:
+        let updated = backupFeed.toRSSFeed(
+          withID: localFeed.id,
+          preservingSeenKeys: localFeed.seenItemKeys
+        )
+        finalRSSFeeds[localIndex] = updated
+        rssFeedIDRemap[backupFeed.id] = localFeed.id
+        heldRSSFeedIDs.insert(localFeed.id)
+        credentialItems.append(
+          CredentialReentryItem(
+            kind: .rssFeedURL,
+            targetID: localFeed.id,
+            displayName: updated.name
+          )
+        )
+      case .keepBothRemapped:
+        if allowPriorReuse,
+          let mappedID = live.restoredRSSFeedIDMap[backupFeed.id],
+          let prior = live.rssFeeds.first(where: {
+            $0.id == mappedID && !incomingFeedIDs.contains($0.id)
+              && !reservedPriorTargets.contains($0.id)
+              && !reusedPriorFeedIDs.contains($0.id)
+              && rssFeedsEffectivelyMatch(backupFeed, $0)
+          })
+        {
+          reusedPriorFeedIDs.insert(prior.id)
+          rssFeedIDRemap[backupFeed.id] = prior.id
+          finalRestoredRSSFeedIDMap[backupFeed.id] = prior.id
+          return
+        }
+        appendRemappedFeed(backupFeed)
+      }
+    }
+
+    let sortedIncomingFeeds = payload.rssFeeds.sorted { $0.id.uuidString < $1.id.uuidString }
+    for backupFeed in sortedIncomingFeeds {
       let diffID = "rss:\(backupFeed.id.uuidString)"
       if let localIndex = finalRSSFeeds.firstIndex(where: { $0.id == backupFeed.id }) {
-        let localFeed = finalRSSFeeds[localIndex]
-        if rssFeedsEffectivelyMatch(backupFeed, localFeed) {
-          rssFeedIDRemap[backupFeed.id] = localFeed.id
+        if rssFeedsEffectivelyMatch(backupFeed, finalRSSFeeds[localIndex]) {
+          rssFeedIDRemap[backupFeed.id] = backupFeed.id
         } else {
-          let choice = conflictChoices[diffID] ?? .keepLocal
-          let urlChanged =
-            SensitiveTextRedactor.redactTrackerURL(backupFeed.redactedURLPreview)
-            != SensitiveTextRedactor.redactTrackerURL(localFeed.redactedURLPreview)
-          if urlChanged && choice == .useBackup {
-            throw SettingsBackupError.validationFailed(
-              "Cannot overwrite an RSS feed with a different URL in place."
-            )
-          }
-          switch choice {
-          case .keepLocal:
-            rssFeedIDRemap[backupFeed.id] = localFeed.id
-          case .useBackup:
-            let updated = backupFeed.toRSSFeed(
-              withID: localFeed.id,
-              preservingSeenKeys: localFeed.seenItemKeys
-            )
-            finalRSSFeeds[localIndex] = updated
-            rssFeedIDRemap[backupFeed.id] = localFeed.id
-            heldRSSFeedIDs.insert(localFeed.id)
-            credentialItems.append(
-              CredentialReentryItem(
-                kind: .rssFeedURL,
-                targetID: localFeed.id,
-                displayName: updated.name
-              )
-            )
-          case .keepBothRemapped:
-            if let prior = live.rssFeeds.first(where: {
-              !incomingFeedIDs.contains($0.id) && !rssFeedIDRemap.values.contains($0.id)
-                && rssFeedsEffectivelyMatch(backupFeed, $0)
-            }) {
-              rssFeedIDRemap[backupFeed.id] = prior.id
-              continue
-            }
-            let remappedID = UUID()
-            let added = backupFeed.toRSSFeed(withID: remappedID)
-            finalRSSFeeds.append(added)
-            rssFeedIDRemap[backupFeed.id] = remappedID
-            heldRSSFeedIDs.insert(remappedID)
-            credentialItems.append(
-              CredentialReentryItem(
-                kind: .rssFeedURL,
-                targetID: remappedID,
-                displayName: added.name
-              )
-            )
-          }
+          try resolveRSSConflict(
+            backupFeed: backupFeed, localIndex: localIndex, allowPriorReuse: true
+          )
         }
-      } else if rssFeedIDRemap[backupFeed.id] == nil {
-        let added = backupFeed.toRSSFeed(
-          withID: reservedFeedIDs.contains(backupFeed.id) ? UUID() : nil)
+      } else if let priorID = priorFeedMatches[backupFeed.id],
+        let priorIndex = finalRSSFeeds.firstIndex(where: { $0.id == priorID })
+      {
+        if rssFeedsEffectivelyMatch(backupFeed, finalRSSFeeds[priorIndex]) {
+          rssFeedIDRemap[backupFeed.id] = priorID
+          finalRestoredRSSFeedIDMap[backupFeed.id] = priorID
+        } else {
+          try resolveRSSConflict(
+            backupFeed: backupFeed, localIndex: priorIndex, allowPriorReuse: false
+          )
+        }
+      } else if let ambiguousID = ambiguousFeedMatches[backupFeed.id] {
+        let choice = conflictChoices[diffID] ?? .keepLocal
+        if choice == .useBackup {
+          throw SettingsBackupError.validationFailed(
+            "Cannot overwrite an ambiguous RSS feed in place."
+          )
+        }
+        switch choice {
+        case .keepLocal:
+          rssFeedIDRemap[backupFeed.id] = ambiguousID
+        case .keepBothRemapped:
+          appendRemappedFeed(backupFeed)
+        case .useBackup:
+          break
+        }
+      } else {
+        let isReserved = reservedFeedIDs.contains(backupFeed.id)
+        let added = backupFeed.toRSSFeed(withID: isReserved ? UUID() : nil)
         finalRSSFeeds.append(added)
         rssFeedIDRemap[backupFeed.id] = added.id
+        if isReserved {
+          finalRestoredRSSFeedIDMap[backupFeed.id] = added.id
+        }
         heldRSSFeedIDs.insert(added.id)
         credentialItems.append(
           CredentialReentryItem(
@@ -685,6 +752,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
           )
         )
       }
+    }
+
+    let liveRSSFeedIDs = Set(finalRSSFeeds.map(\.id))
+    finalRestoredRSSFeedIDMap = finalRestoredRSSFeedIDMap.filter {
+      liveRSSFeedIDs.contains($0.value)
     }
 
     // 3. Scalar & policy fields.
@@ -808,7 +880,8 @@ public enum SettingsBackupRestoreEngine: Sendable {
       finalGeneralPreferences: finalGeneralPreferences,
       safetyHoldState: safetyHoldState,
       profileIDRemap: profileIDRemap,
-      rssFeedIDRemap: rssFeedIDRemap
+      rssFeedIDRemap: rssFeedIDRemap,
+      finalRestoredRSSFeedIDMap: finalRestoredRSSFeedIDMap
     )
   }
 
@@ -943,52 +1016,42 @@ public enum SettingsBackupRestoreEngine: Sendable {
       }
     }
 
-    let matchedFeeds = feedContentMatches(payload.rssFeeds, local: liveSnapshot.rssFeeds)
+    let priorFeedMatches = resolvePriorRSSFeedMatches(
+      payload.rssFeeds, local: liveSnapshot.rssFeeds, priorMap: liveSnapshot.restoredRSSFeedIDMap
+    )
+    let ambiguousFeedMatches = ambiguousRSSFeedMatches(
+      payload.rssFeeds, local: liveSnapshot.rssFeeds, priorMatches: priorFeedMatches
+    )
     for backupFeed in payload.rssFeeds {
       let id = "rss:\(backupFeed.id.uuidString)"
       if let local = liveSnapshot.rssFeeds.first(where: { $0.id == backupFeed.id }) {
-        if rssFeedsEffectivelyMatch(backupFeed, local) {
-          items.append(
-            RestoreDiffItem(
-              id: id,
-              category: "rssFeed",
-              title: backupFeed.name,
-              detail: backupFeed.redactedURLPreview,
-              status: .matched
-            )
-          )
-        } else {
-          let urlChanged =
-            SensitiveTextRedactor.redactTrackerURL(backupFeed.redactedURLPreview)
-            != SensitiveTextRedactor.redactTrackerURL(local.redactedURLPreview)
-          let choices: [RestoreConflictChoice] =
-            urlChanged
-            ? [.keepLocal, .keepBothRemapped]
-            : [.keepLocal, .useBackup, .keepBothRemapped]
-          items.append(
-            RestoreDiffItem(
-              id: id,
-              category: "rssFeed",
-              title: backupFeed.name,
-              detail: fieldChanges(
-                BackupRSSFeed(
-                  from: local,
-                  hadStoredFeedURL: liveSnapshot.rssFeedIDsWithURLs.contains(local.id)
-                ),
-                backupFeed),
-              status: .conflicting,
-              availableChoices: choices
-            )
-          )
-        }
-      } else if matchedFeeds[backupFeed.id] != nil {
+        appendRSSComparisonDiff(
+          items: &items, id: id, backupFeed: backupFeed, local: local, liveSnapshot: liveSnapshot
+        )
+      } else if let priorID = priorFeedMatches[backupFeed.id],
+        let priorLocal = liveSnapshot.rssFeeds.first(where: { $0.id == priorID })
+      {
+        appendRSSComparisonDiff(
+          items: &items,
+          id: id,
+          backupFeed: backupFeed,
+          local: priorLocal,
+          liveSnapshot: liveSnapshot
+        )
+      } else if ambiguousFeedMatches[backupFeed.id] != nil {
+        let detail =
+          L10n.string(
+            "Matches an existing subscription by redacted details only (different ID). Passkeys "
+              + "are hidden; choose Keep Local if it is the same account or Keep Both to add it."
+          ) + "\n" + SensitiveTextRedactor.redactTrackerURL(backupFeed.redactedURLPreview)
         items.append(
           RestoreDiffItem(
             id: id,
             category: "rssFeed",
             title: backupFeed.name,
-            detail: backupFeed.redactedURLPreview,
-            status: .matched
+            detail: detail,
+            status: .conflicting,
+            availableChoices: [.keepLocal, .keepBothRemapped]
           )
         )
       } else {
@@ -1361,23 +1424,92 @@ public enum SettingsBackupRestoreEngine: Sendable {
     backup.toServerProfile(withID: local.id) == local.withoutPassword()
   }
 
-  // Reserve one local subscription per incoming row before resolving any Keep Both choices.
-  // Both the preview and the commit must agree on which missing IDs are new.
-  private static func feedContentMatches(_ incoming: [BackupRSSFeed], local: [RSSFeed])
-    -> [UUID: UUID]
-  {
-    let existing = Set(local.map(\.id))
+  private static func appendRSSComparisonDiff(
+    items: inout [RestoreDiffItem],
+    id: String,
+    backupFeed: BackupRSSFeed,
+    local: RSSFeed,
+    liveSnapshot: LiveSettingsSnapshot
+  ) {
+    if rssFeedsEffectivelyMatch(backupFeed, local) {
+      items.append(
+        RestoreDiffItem(
+          id: id,
+          category: "rssFeed",
+          title: backupFeed.name,
+          detail: backupFeed.redactedURLPreview,
+          status: .matched
+        )
+      )
+      return
+    }
+    let urlChanged =
+      SensitiveTextRedactor.redactTrackerURL(backupFeed.redactedURLPreview)
+      != SensitiveTextRedactor.redactTrackerURL(local.redactedURLPreview)
+    let choices: [RestoreConflictChoice] =
+      urlChanged
+      ? [.keepLocal, .keepBothRemapped]
+      : [.keepLocal, .useBackup, .keepBothRemapped]
+    items.append(
+      RestoreDiffItem(
+        id: id,
+        category: "rssFeed",
+        title: backupFeed.name,
+        detail: fieldChanges(
+          BackupRSSFeed(
+            from: local,
+            hadStoredFeedURL: liveSnapshot.rssFeedIDsWithURLs.contains(local.id)
+          ),
+          backupFeed),
+        status: .conflicting,
+        availableChoices: choices
+      )
+    )
+  }
+
+  // Match incoming feeds missing locally by ID only through a persisted prior restore mapping.
+  // Both the preview and the commit must compute the exact same deterministic mapping.
+  private static func resolvePriorRSSFeedMatches(
+    _ incoming: [BackupRSSFeed],
+    local: [RSSFeed],
+    priorMap: [UUID: UUID]
+  ) -> [UUID: UUID] {
+    let existingIDs = Set(local.map(\.id))
+    let localByID = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0) })
     var reserved = Set(incoming.map(\.id))
     var matches: [UUID: UUID] = [:]
-    for feed in incoming where !existing.contains(feed.id) {
-      if let prior = local.first(where: {
-        !reserved.contains($0.id) && rssFeedsEffectivelyMatch(feed, $0)
-      }) {
-        matches[feed.id] = prior.id
-        reserved.insert(prior.id)
-      }
+    let sortedIncoming = incoming.sorted { $0.id.uuidString < $1.id.uuidString }
+    for feed in sortedIncoming where !existingIDs.contains(feed.id) {
+      guard let targetID = priorMap[feed.id],
+        !reserved.contains(targetID),
+        localByID[targetID] != nil
+      else { continue }
+      matches[feed.id] = targetID
+      reserved.insert(targetID)
     }
     return matches
+  }
+
+  // Surface cross-ID redacted-metadata matches without a prior restore mapping as ambiguous.
+  // Do not reserve matched local feeds so multiple incoming feeds sharing redacted metadata all
+  // require an explicit user choice.
+  private static func ambiguousRSSFeedMatches(
+    _ incoming: [BackupRSSFeed],
+    local: [RSSFeed],
+    priorMatches: [UUID: UUID]
+  ) -> [UUID: UUID] {
+    let existingIDs = Set(local.map(\.id))
+    let reserved = Set(incoming.map(\.id)).union(priorMatches.values)
+    let sortedLocal = local.sorted { $0.id.uuidString < $1.id.uuidString }
+    var ambiguous: [UUID: UUID] = [:]
+    for feed in incoming where !existingIDs.contains(feed.id) && priorMatches[feed.id] == nil {
+      if let match = sortedLocal.first(where: {
+        !reserved.contains($0.id) && rssFeedsEffectivelyMatch(feed, $0)
+      }) {
+        ambiguous[feed.id] = match.id
+      }
+    }
+    return ambiguous
   }
 
   private static func rssFeedsEffectivelyMatch(
