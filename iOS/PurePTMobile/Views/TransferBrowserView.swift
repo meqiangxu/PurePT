@@ -1,76 +1,38 @@
 import PurePTCore
 import SwiftUI
 
-/// Isolated freshness and aggregate throughput readout to keep 1.5s poll ticks lightweight.
-private struct TransferFreshnessHeaderView: View {
+/// Keep freshness evaluation and compact warnings visible even when the list header scrolls away.
+private struct TransferStatusBar: View {
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   let browser: RemoteTransferBrowser
+  let ptSafeAssessment: PTSafeModeAssessment
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: browser.retryDeadline == nil ? 5 : 1)) { context in
-      VStack(alignment: .leading, spacing: 6) {
-        MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 10)
-        {
-          HStack(spacing: 12) {
-            Label(
-              browser.aggregateDownloadSpeed.map(Formatters.compactSpeed) ?? "—",
-              systemImage: "arrow.down"
-            )
-            .font(.caption.monospacedDigit().weight(.medium))
-            .foregroundStyle(
-              (browser.aggregateDownloadSpeed ?? 0) > 0
-                ? MobileTheme.infoForeground.color(for: colorScheme)
-                : .secondary
-            )
-            .accessibilityLabel(
-              L10n.format(
-                "Download speed %@",
-                browser.aggregateDownloadSpeed.map(Formatters.compactSpeed) ?? "—"
-              )
-            )
-
-            Label(
-              browser.aggregateUploadSpeed.map(Formatters.compactSpeed) ?? "—",
-              systemImage: "arrow.up"
-            )
-            .font(.caption.monospacedDigit().weight(.medium))
-            .foregroundStyle(
-              (browser.aggregateUploadSpeed ?? 0) > 0
-                ? MobileTheme.successForeground.color(for: colorScheme)
-                : .secondary
-            )
-            .accessibilityLabel(
-              L10n.format(
-                "Upload speed %@",
-                browser.aggregateUploadSpeed.map(Formatters.compactSpeed) ?? "—"
-              )
-            )
-          }
-
-          if !dynamicTypeSize.isAccessibilitySize {
-            Spacer(minLength: 4)
-          }
-
-          HStack(spacing: 8) {
-            if browser.isRefreshing {
-              ProgressView()
-                .controlSize(.small)
-                .accessibilityLabel(L10n.string("Refreshing transfers"))
-            }
-
-            freshnessBadge(now: context.date)
-          }
+    TimelineView(.periodic(from: .now, by: 5)) { context in
+      HStack(spacing: 8) {
+        if browser.isRefreshing {
+          ProgressView()
+            .controlSize(.small)
+            .accessibilityLabel(L10n.string("Refreshing transfers"))
         }
-
-        if case .stale(let lastUpdated, let reason) = browser.freshnessState {
-          staleBanner(lastUpdated: lastUpdated, reason: reason, now: context.date)
+        freshnessBadge(now: context.date)
+          .layoutPriority(1)
+        Spacer(minLength: 0)
+        if !ptSafeAssessment.isVerified {
+          ViewThatFits(in: .horizontal) {
+            Label(ptSafeAssessment.badgeTitle, systemImage: ptSafeAssessment.symbolName)
+              .fixedSize()
+            Image(systemName: ptSafeAssessment.symbolName)
+              .accessibilityLabel(ptSafeAssessment.badgeTitle)
+          }
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
         }
       }
       .padding(.horizontal)
-      .padding(.vertical, 8)
-      .onChange(of: context.date) { _, newDate in
+      .padding(.vertical, 4)
+      .onChange(of: context.date, initial: true) { _, newDate in
         browser.evaluateFreshness(referenceDate: newDate)
       }
     }
@@ -93,6 +55,63 @@ private struct TransferFreshnessHeaderView: View {
       Label(L10n.string("Stale"), systemImage: "exclamationmark.triangle.fill")
         .font(.caption2.weight(.semibold))
         .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+    }
+  }
+}
+
+/// Scrollable rates, detailed warnings and retry controls.
+private struct TransferFreshnessHeaderView: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+  let browser: RemoteTransferBrowser
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: browser.retryDeadline == nil ? 5 : 1)) { context in
+      VStack(alignment: .leading, spacing: 6) {
+        MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 10)
+        {
+          Label(
+            browser.aggregateDownloadSpeed.map(Formatters.compactSpeed) ?? "—",
+            systemImage: "arrow.down"
+          )
+          .font(.caption.monospacedDigit().weight(.medium))
+          .foregroundStyle(
+            (browser.aggregateDownloadSpeed ?? 0) > 0
+              ? MobileTheme.infoForeground.color(for: colorScheme)
+              : .secondary
+          )
+          .accessibilityLabel(
+            L10n.format(
+              "Download speed %@",
+              browser.aggregateDownloadSpeed.map(Formatters.compactSpeed) ?? "—"
+            )
+          )
+
+          Label(
+            browser.aggregateUploadSpeed.map(Formatters.compactSpeed) ?? "—",
+            systemImage: "arrow.up"
+          )
+          .font(.caption.monospacedDigit().weight(.medium))
+          .foregroundStyle(
+            (browser.aggregateUploadSpeed ?? 0) > 0
+              ? MobileTheme.successForeground.color(for: colorScheme)
+              : .secondary
+          )
+          .accessibilityLabel(
+            L10n.format(
+              "Upload speed %@",
+              browser.aggregateUploadSpeed.map(Formatters.compactSpeed) ?? "—"
+            )
+          )
+        }
+
+        if case .stale(let lastUpdated, let reason) = browser.freshnessState {
+          staleBanner(lastUpdated: lastUpdated, reason: reason, now: context.date)
+        }
+      }
+      .padding(.horizontal)
+      .padding(.vertical, 8)
     }
   }
 
@@ -181,22 +200,25 @@ struct TransferBrowserView: View {
   var body: some View {
     Group {
       if browser.serverProfile != nil {
-        List {
-          VStack(spacing: 0) {
-            TransferFreshnessHeaderView(browser: browser)
-            if !ptSafeAssessment.isVerified {
-              ptSafeBanner
+        VStack(spacing: 0) {
+          TransferStatusBar(browser: browser, ptSafeAssessment: ptSafeAssessment)
+          List {
+            VStack(spacing: 0) {
+              TransferFreshnessHeaderView(browser: browser)
+              if !ptSafeAssessment.isVerified {
+                ptSafeBanner
+              }
+              filterBar
             }
-            filterBar
-          }
-          .listRowInsets(EdgeInsets())
-          .buttonStyle(.borderless)
+            .listRowInsets(EdgeInsets())
+            .buttonStyle(.borderless)
 
-          contentView
-        }
-        .listStyle(.plain)
-        .refreshable {
-          await browser.refreshNow(forceFullSync: true)
+            contentView
+          }
+          .listStyle(.plain)
+          .refreshable {
+            await browser.refreshNow(forceFullSync: true)
+          }
         }
       } else {
         contentView

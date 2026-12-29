@@ -239,7 +239,7 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
   public let downloadDir: String
   /// Unix timestamp when the torrent was added.
   public let addedDate: TimeInterval
-  /// Localized formatted added timestamp, or `"—"` when unavailable.
+  /// The localized date the torrent was added, or an em dash if unavailable.
   public let addedDateText: String
   /// Redacted labels associated with this task.
   public let labels: [String]
@@ -440,8 +440,44 @@ public struct TaskRemovalConfirmationState: Equatable, Sendable {
   public var isConfirming: Bool
   /// True when live state changed before dispatch and requires renewed user confirmation.
   public var requiresReconfirmation: Bool
+
+  fileprivate enum Warning: Equatable, Sendable {
+    case deletionDisabled
+    case incompleteProbe
+    case safetySummary
+    case reconfirmation
+    case custom(String)
+  }
+
+  fileprivate var warning: Warning?
+
   /// Optional redacted status or warning message inside the confirmation sheet.
-  public var feedbackMessage: String?
+  public var feedbackMessage: String? {
+    get {
+      switch warning {
+      case .deletionDisabled:
+        return L10n.string(
+          "Deleting remote data was turned off automatically because H&R or cross-seed safety "
+            + "risks were detected."
+        )
+      case .incompleteProbe:
+        return L10n.string(
+          "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
+        )
+      case .safetySummary:
+        return safetyReport.summaryExplanation
+      case .reconfirmation:
+        return L10n.string(
+          "Safety conditions changed before removal. Review the updated warning and confirm again."
+        )
+      case .custom(let message):
+        return message
+      case nil:
+        return nil
+      }
+    }
+    set { warning = newValue.map(Warning.custom) }
+  }
 
   /// True when the Confirm button must be disabled.
   public var isConfirmDisabled: Bool {
@@ -1136,14 +1172,11 @@ public final class RemoteTaskController {
 
       var effectiveDeleteLocalData = deleteLocalData
       var report = initialReport
-      var message: String?
+      var warning: TaskRemovalConfirmationState.Warning?
 
       if deleteLocalData && initialReport.shouldAutoDisableDeleteLocalData {
         effectiveDeleteLocalData = false
-        message = L10n.string(
-          "Deleting remote data was turned off automatically because H&R or cross-seed safety "
-            + "risks were detected."
-        )
+        warning = .deletionDisabled
         report = await guardEngine.prepareTransferAction(
           targetIDs: [context.torrentID],
           action: .remove(deleteLocalData: false),
@@ -1176,7 +1209,7 @@ public final class RemoteTaskController {
         isProbingSafety: false,
         isConfirming: false,
         requiresReconfirmation: false,
-        feedbackMessage: message
+        warning: warning
       )
     }
     removalProbeTask = task
@@ -1241,9 +1274,7 @@ public final class RemoteTaskController {
       updated.safetyReport = freshReport
       updated.isProbingSafety = false
       if enabled && freshReport.collisionProbeDidFail {
-        updated.feedbackMessage = L10n.string(
-          "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
-        )
+        updated.warning = .incompleteProbe
       }
       self.removalConfirmation = updated
     }
@@ -1326,7 +1357,7 @@ public final class RemoteTaskController {
         guard confirmationGeneration == removalProbeGeneration else { return }
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
-        confirmation.feedbackMessage = freshReport.summaryExplanation
+        confirmation.warning = .safetySummary
         if !clearMissingRemovalTarget(freshReport) {
           removalConfirmation = confirmation
         }
@@ -1338,9 +1369,7 @@ public final class RemoteTaskController {
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
         confirmation.requiresReconfirmation = true
-        confirmation.feedbackMessage = L10n.string(
-          "Safety conditions changed before removal. Review the updated warning and confirm again."
-        )
+        confirmation.warning = .reconfirmation
         removalConfirmation = confirmation
       }
     } catch {

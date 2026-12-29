@@ -617,6 +617,20 @@ struct Issue341RemoteTaskControllerTests {
     #expect(controller.removalConfirmation?.deleteLocalData == false)
     #expect(controller.removalConfirmation?.serverName == profile.name)
     #expect(controller.removalConfirmation?.redactedTaskName == target.name)
+    let disabled = controller.removalConfirmation
+    let english = L10n.withLanguageMode(.english) { disabled?.feedbackMessage }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let warning = controller.removalConfirmation?.feedbackMessage
+      #expect(warning != english)
+      #expect(
+        warning
+          == L10n.string(
+            "Deleting remote data was turned off automatically because H&R or cross-seed safety "
+              + "risks were detected."
+          ))
+      #expect(controller.removalConfirmation == disabled)
+    }
 
     controller.cancelRemoval()
     #expect(controller.removalConfirmation == nil)
@@ -639,6 +653,19 @@ struct Issue341RemoteTaskControllerTests {
     )
     await controller.updateRemovalDeleteLocalData(true)
     #expect(controller.removalConfirmation?.isConfirmDisabled == true)
+    let blocked = controller.removalConfirmation
+    let originalWarning = L10n.withLanguageMode(.english) { blocked?.feedbackMessage }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let warning = controller.removalConfirmation?.feedbackMessage
+      #expect(warning != originalWarning)
+      #expect(
+        warning
+          == L10n.string(
+            "Cross-seed collision verification was incomplete. Deleting remote data is disabled."
+          ))
+      #expect(controller.removalConfirmation == blocked)
+    }
     await controller.confirmRemoval()
     #expect((await backend.removeCalls).isEmpty)
   }
