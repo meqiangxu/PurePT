@@ -817,7 +817,7 @@ extension AppState {
     }
   }
 
-  private final class SafetyCheckLatch: @unchecked Sendable {
+  final class SafetyCheckLatch: @unchecked Sendable {
     private let lock = NSLock()
     private var didReject = false
 
