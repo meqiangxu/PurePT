@@ -621,8 +621,8 @@ public enum ImportRoutingResolver: Sendable {
     case .matched(let singleMatch):
       matched = singleMatch
     case .conflict(_, let matches):
-      // An explicit server override resolves which server receives the import; otherwise hold.
-      if explicitServer == nil {
+      // Interactive callers may pick an explicit server; unattended imports always stay on hold.
+      if explicitServer == nil || request.entryPoint.isUnattended {
         return .held(
           ImportRoutingHold(
             reason: .conflictingProfiles(profileNames: matches.map(\.profile.displayName)),

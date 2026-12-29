@@ -346,6 +346,43 @@ enum AddTorrentSheetPolicy {
     selectedCategoryTarget = target
   }
 
+  /// Records an explicit per-import target server choice without switching global selection.
+  ///
+  /// Clears any prefilled server query override when selecting a concrete server ID so the
+  /// user's explicit choice always takes precedence cleanly.
+  static func applyExplicitTargetServerSelection(
+    _ serverID: UUID?,
+    explicitTargetServerID: inout UUID?,
+    explicitServerOverride: inout String?
+  ) {
+    explicitTargetServerID = serverID
+    if serverID != nil {
+      explicitServerOverride = nil
+    }
+  }
+
+  /// Clears state derived from an explicit per-import target choice when resetting back to a
+  /// held route (`targetPlan == nil`).
+  ///
+  /// Resets `downloadDirState` only when its origin is `.automatic` or a non-prefill explicit
+  /// path bound to `previousTarget`, so untargeted/prefill paths remain intact. Always clears
+  /// `directoryTarget` so the next resolved route runs a full target update.
+  static func resetAfterClearingExplicitTarget(
+    previousTarget: DirectoryTarget?,
+    downloadDirState: inout DownloadDirState,
+    directoryTarget: inout DirectoryTarget?
+  ) {
+    switch downloadDirState.origin {
+    case .automatic:
+      downloadDirState.setAutoFilled("")
+    case .explicit(let boundTarget, let isPrefill):
+      if !isPrefill, let previousTarget, boundTarget == previousTarget {
+        downloadDirState.setAutoFilled("")
+      }
+    }
+    directoryTarget = nil
+  }
+
   /// Applies an incoming browser handoff download directory to `state`.
   ///
   /// Non-empty paths (even if unsafe) are recorded as explicit prefill values bound to
@@ -869,6 +906,7 @@ struct AddTorrentSheet: View {
   @State private var hasCompletedInitialSpaceProbe: Bool = false
   @State private var crossSeedCache = AddTorrentSheetPolicy.CrossSeedCandidatesCache()
   @State private var explicitServerOverride: String?
+  @State private var explicitTargetServerID: UUID?
   @State private var explicitCategoryOverride: String?
   @State private var explicitPausedOverride: Bool?
 
@@ -893,6 +931,7 @@ struct AddTorrentSheet: View {
   private func routingDecision(
     entryPoint: ImportRoutingEntryPoint? = nil,
     explicitDownloadDir: String?,
+    explicitServerID: UUID? = nil,
     explicitServerQuery: String? = nil,
     explicitCategory: String? = nil,
     explicitLabels: [String]? = nil,
@@ -906,6 +945,7 @@ struct AddTorrentSheet: View {
       entryPoint: resolvedEntryPoint,
       trackerInputs: currentTrackerInputs,
       explicitServerQuery: explicitServerQuery ?? explicitServerOverride,
+      explicitServerID: explicitServerID ?? explicitTargetServerID,
       explicitDownloadDir: explicitDownloadDir,
       explicitCategory: explicitCategory ?? explicitCategoryOverride,
       explicitLabels: resolvedLabels,
@@ -1029,10 +1069,74 @@ struct AddTorrentSheet: View {
   }
 
   private func clearPrefillOverrides() {
+    let hadExplicitTarget = explicitTargetServerID != nil
     explicitServerOverride = nil
     explicitCategoryOverride = nil
     explicitPausedOverride = nil
+    if hadExplicitTarget {
+      clearExplicitTargetServer()
+    }
     downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: initialAutoFillDownloadDir())
+  }
+
+  private func clearExplicitTargetServer() {
+    guard explicitTargetServerID != nil else { return }
+    let previousTarget = directoryTarget
+    explicitTargetServerID = nil
+    if routingTargetPlan != nil {
+      applyCurrentRoutingTargetChange()
+    } else {
+      AddTorrentSheetPolicy.resetAfterClearingExplicitTarget(
+        previousTarget: previousTarget,
+        downloadDirState: &downloadDirState,
+        directoryTarget: &directoryTarget
+      )
+      selectedCategory = ""
+      selectedCategoryTarget = nil
+      autoManagedSelection = 0
+      freeSpaceState = .idle
+      hasCompletedInitialSpaceProbe = false
+      errorMessage = nil
+    }
+  }
+
+  private func selectExplicitTargetServer(_ serverID: UUID?) {
+    guard let serverID else {
+      clearExplicitTargetServer()
+      return
+    }
+    AddTorrentSheetPolicy.applyExplicitTargetServerSelection(
+      serverID,
+      explicitTargetServerID: &explicitTargetServerID,
+      explicitServerOverride: &explicitServerOverride
+    )
+    applyCurrentRoutingTargetChange()
+  }
+
+  private func applyCurrentRoutingTargetChange() {
+    let nextPlan = routingTargetPlan
+    let nextControls = categoryControls(for: nextPlan)
+    let nextSessionDir =
+      nextPlan?.routesAwayFromFallbackServer == false
+      ? appState.sessionConfig?.downloadDir : nil
+    guard
+      let newTarget = AddTorrentSheetPolicy.applyRoutingTargetChange(
+        targetPlan: nextPlan,
+        availableCategories: nextControls.categories,
+        sessionDownloadDir: nextSessionDir,
+        to: &downloadDirState,
+        categoriesMatchTarget: nextControls.categoriesMatchTarget
+      )
+    else {
+      return
+    }
+    directoryTarget = newTarget
+    selectedCategory = ""
+    selectedCategoryTarget = nil
+    autoManagedSelection = 0
+    freeSpaceState = .idle
+    hasCompletedInitialSpaceProbe = false
+    errorMessage = nil
   }
 
   private var startPausedBinding: Binding<Bool> {
@@ -1076,10 +1180,16 @@ struct AddTorrentSheet: View {
         VStack(alignment: .leading, spacing: 2) {
           Text("Add Torrent")
             .font(.title3.weight(.semibold))
-          let profile = effectiveTargetServer
-          Text(L10n.format("Target server: %@ (%@)", profile.name, profile.displayAddress))
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          if case .conflictingProfiles = currentRoutingDecision.hold?.reason {
+            Text(L10n.string("Choose a server…"))
+              .font(.caption)
+              .foregroundStyle(.orange)
+          } else {
+            let profile = effectiveTargetServer
+            Text(L10n.format("Target server: %@ (%@)", profile.name, profile.displayAddress))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
         }
         Spacer()
         Picker("Source", selection: $mode) {
@@ -1278,6 +1388,7 @@ struct AddTorrentSheet: View {
       }
     }
     .onChange(of: mode) { _, _ in
+      clearExplicitTargetServer()
       rebuildCrossSeedCandidatesCache()
     }
     .onChange(of: appState.torrents) { _, _ in
@@ -1295,30 +1406,9 @@ struct AddTorrentSheet: View {
     .onChange(of: selectedFileIndices) { _, _ in
       rebuildSelectionSummaryCache()
     }
-    .onChange(of: observedRoutingTarget) { _, _ in
-      let nextPlan = routingTargetPlan
-      let nextControls = categoryControls(for: nextPlan)
-      let nextSessionDir =
-        nextPlan?.routesAwayFromFallbackServer == false
-        ? appState.sessionConfig?.downloadDir : nil
-      guard
-        let newTarget = AddTorrentSheetPolicy.applyRoutingTargetChange(
-          targetPlan: nextPlan,
-          availableCategories: nextControls.categories,
-          sessionDownloadDir: nextSessionDir,
-          to: &downloadDirState,
-          categoriesMatchTarget: nextControls.categoriesMatchTarget
-        )
-      else {
-        return
-      }
-      directoryTarget = newTarget
-      selectedCategory = ""
-      selectedCategoryTarget = nil
-      autoManagedSelection = 0
-      freeSpaceState = .idle
-      hasCompletedInitialSpaceProbe = false
-      errorMessage = nil
+    .onChange(of: observedRoutingTarget) { _, nextTarget in
+      guard nextTarget != directoryTarget else { return }
+      applyCurrentRoutingTargetChange()
     }
     .onChange(of: crossSeedTargetKey) { _, _ in
       crossSeedCache.invalidate()
@@ -1564,6 +1654,7 @@ struct AddTorrentSheet: View {
         Button {
           if let pasted = NSPasteboard.general.string(forType: .string) {
             magnetInput = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+            clearExplicitTargetServer()
             errorMessage = nil
           }
         } label: {
@@ -1608,7 +1699,10 @@ struct AddTorrentSheet: View {
       : targetProfile.downloadDirPresets
         .compactMap(DownloadDirectoryCatalog.normalizePath)
         .contains(normalizedInput ?? "")
-    let canSavePreset = isSelectedTarget && normalizedInput != nil && !isExistingPreset
+    let canSavePreset =
+      currentRoutingDecision.isReady && isSelectedTarget
+      && directoryTarget == activeDirectoryTarget
+      && normalizedInput != nil && !isExistingPreset
     let downloadDirBinding = Binding<String>(
       get: { downloadDirState.text },
       set: { newValue in
@@ -1625,7 +1719,9 @@ struct AddTorrentSheet: View {
       suggestions: targetSuggestions,
       canSavePreset: canSavePreset,
       onSavePreset: {
-        guard isSelectedTarget, directoryTarget == activeDirectoryTarget else { return }
+        guard currentRoutingDecision.isReady, isSelectedTarget,
+          directoryTarget == activeDirectoryTarget
+        else { return }
         appState.addDownloadDirPreset(downloadDirState.text)
       },
       isLocalServer: targetProfile.isLocal,
@@ -1790,22 +1886,73 @@ struct AddTorrentSheet: View {
   }
 
   @ViewBuilder
+  private func targetServerPickerRow(isResolvingConflict: Bool) -> some View {
+    let selectionBinding = Binding<UUID?>(
+      get: { explicitTargetServerID },
+      set: { selectExplicitTargetServer($0) }
+    )
+    HStack(spacing: 8) {
+      Text("Target Server")
+        .font(.caption.weight(.medium))
+        .foregroundStyle(isResolvingConflict ? .primary : .secondary)
+      Picker("Target Server", selection: selectionBinding) {
+        if explicitTargetServerID == nil {
+          Text(L10n.string("Choose a server…")).tag(Optional<UUID>.none)
+        }
+        ForEach(appState.profiles) { profile in
+          let isHeld = appState.isServerHeldForRouting(profile.id)
+          let label =
+            isHeld
+            ? "\(profile.name) (\(profile.displayAddress)) — \(L10n.string("Unavailable"))"
+            : "\(profile.name) (\(profile.displayAddress))"
+          Text(label)
+            .tag(Optional(profile.id))
+            .disabled(isHeld)
+        }
+      }
+      .labelsHidden()
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if !isResolvingConflict {
+        Button("Reset") {
+          selectExplicitTargetServer(nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+      }
+    }
+  }
+
+  @ViewBuilder
   private var routingSummaryBanner: some View {
     switch currentRoutingDecision {
     case .held(let hold):
-      HStack(alignment: .top, spacing: 8) {
-        Image(systemName: "hand.raised.fill")
-          .foregroundStyle(.orange)
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Import Held for Review")
-            .font(.caption.weight(.semibold))
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "hand.raised.fill")
             .foregroundStyle(.orange)
-          Text(hold.reason.localizedDescription)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Import Held for Review")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.orange)
+            Text(hold.reason.localizedDescription)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Spacer()
         }
-        Spacer()
+        if case .conflictingProfiles = hold.reason {
+          targetServerPickerRow(isResolvingConflict: true)
+        } else if explicitTargetServerID != nil {
+          HStack {
+            Spacer()
+            Button("Reset") {
+              selectExplicitTargetServer(nil)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
       }
       .padding(10)
       .background(
@@ -1820,7 +1967,7 @@ struct AddTorrentSheet: View {
     case .ready(let plan):
       let showDetail =
         plan.matchedProfile != nil || plan.routesAwayFromFallbackServer || plan.category != nil
-        || explicitServerOverride != nil
+        || explicitServerOverride != nil || explicitTargetServerID != nil
       if showDetail {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
@@ -1880,6 +2027,11 @@ struct AddTorrentSheet: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(2)
+          if explicitTargetServerID != nil {
+            Divider()
+              .padding(.vertical, 2)
+            targetServerPickerRow(isResolvingConflict: false)
+          }
         }
         .padding(8)
         .background(
@@ -2485,7 +2637,12 @@ struct AddTorrentSheet: View {
     labelsInput = nextLabels.joined(separator: ", ")
     let nextPaused = prefill.startPaused ?? false
     startPaused = nextPaused
+    let hadExplicitTarget = explicitTargetServerID != nil
     explicitServerOverride = prefill.server
+    explicitTargetServerID = nil
+    if hadExplicitTarget {
+      directoryTarget = nil
+    }
     explicitCategoryOverride = prefill.category
     explicitPausedOverride = prefill.startPaused
     let prefillTargetPlan = routingDecision(

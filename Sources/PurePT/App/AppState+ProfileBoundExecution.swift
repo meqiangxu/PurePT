@@ -102,6 +102,11 @@ extension AppState {
     )
   }
 
+  /// Returns `true` when `serverID` is held for restore review or credential failures.
+  func isServerHeldForRouting(_ serverID: UUID) -> Bool {
+    restoreSafetyHold.isProfileHeld(serverID) || serverCredentialFailures[serverID] != nil
+  }
+
   /// Resolves an import routing decision using current app state without switching selection.
   func resolveImportRouting(
     entryPoint: ImportRoutingEntryPoint,
@@ -123,9 +128,7 @@ extension AppState {
       knownDirs[selectedProfile.id] = dir
     }
     let heldIDs = Set(
-      profiles.filter {
-        restoreSafetyHold.isProfileHeld($0.id) || serverCredentialFailures[$0.id] != nil
-      }.map(\.id)
+      profiles.filter { isServerHeldForRouting($0.id) }.map(\.id)
     )
     return ImportRoutingResolver.resolve(
       ImportRoutingRequest(
