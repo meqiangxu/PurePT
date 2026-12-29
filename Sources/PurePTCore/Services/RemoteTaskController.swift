@@ -239,6 +239,8 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
   public let downloadDir: String
   /// Unix timestamp when the torrent was added.
   public let addedDate: TimeInterval
+  /// Localized formatted added timestamp, or `"—"` when unavailable.
+  public let addedDateText: String
   /// Redacted labels associated with this task.
   public let labels: [String]
   /// Whether the torrent is private (`nil` if unknown).
@@ -329,9 +331,13 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
       self.ratioText = Formatters.ratio(torrent.uploadRatio)
     }
     self.etaText = torrent.eta < 0 ? "—" : Formatters.eta(torrent.eta)
-    self.peersText = "\(max(0, torrent.peersConnected))"
+    self.peersText = Formatters.count(max(0, torrent.peersConnected), locale: locale)
     self.downloadDir = SafetyRedactor.redactText(torrent.downloadDir, secrets: secrets)
     self.addedDate = torrent.addedDate
+    self.addedDateText =
+      torrent.addedDate.isFinite && torrent.addedDate > 0
+      ? Formatters.absoluteDate(torrent.addedDate, locale: locale)
+      : "—"
     self.labels = torrent.labels.map { SafetyRedactor.redactText($0, secrets: secrets) }
     self.isPrivate = torrent.isPrivateUnknown ? nil : torrent.isPrivate
     self.filesLoaded = filesLoaded || !torrent.files.isEmpty
@@ -629,6 +635,11 @@ public final class RemoteTaskController {
       capabilities: backend.capabilities,
       filesLoaded: detail?.filesLoaded ?? !torrent.files.isEmpty
     )
+  }
+
+  /// Re-localizes the currently inspected task presentation for the active `L10n.currentLocale`.
+  public func refreshLocalization() {
+    refreshPolicyPresentation()
   }
 
   /// Clears the transient feedback banner.

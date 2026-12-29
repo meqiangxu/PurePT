@@ -40,7 +40,10 @@ final class MobileShellModel {
   // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
   final class InspectorOwner {}
   private(set) weak var inspectorOwner: InspectorOwner?
+  private(set) var inspectedTorrentID: TorrentID?
 
+  private(set) var appearanceMode: MobileAppearanceMode
+  private(set) var languageMode: AppLanguageMode
   private(set) var ptSafeModeEnabled: Bool
   private(set) var hitAndRunPolicy: HitAndRunPolicy
   private(set) var ptSafeAssessment: PTSafeModeAssessment
@@ -96,6 +99,15 @@ final class MobileShellModel {
     self.serverController = environment.makeServerController()
     let loadedPTSafe = environment.store.isPTSafeModeEnabled()
     let loadedHRPolicy = environment.store.loadHitAndRunPolicy()
+    let loadedAppearance = MobileAppearanceMode.fromPersisted(
+      rawValue: environment.store.loadAppearanceModeRawValue()
+    )
+    let loadedLanguage = environment.store.loadLanguageMode()
+    if environment.syncGlobalLanguageMode {
+      L10n.setLanguageMode(loadedLanguage)
+    }
+    self.appearanceMode = loadedAppearance
+    self.languageMode = loadedLanguage
     self.ptSafeModeEnabled = loadedPTSafe
     self.hitAndRunPolicy = loadedHRPolicy
     self.ptSafeAssessment = PTSafeModeEvaluator.noServer(policyEnabled: loadedPTSafe)
@@ -133,13 +145,24 @@ final class MobileShellModel {
     transferBrowser.setSceneActivity(activity)
   }
 
+  /// Returns whether `owner` may currently open or switch the inspected transfer.
+  func canInspectTask(for owner: InspectorOwner) -> Bool {
+    (inspectorOwner == nil || inspectorOwner === owner) && !taskController.isCommandPending
+  }
+
   /// Opens the single-task inspector for `torrentID` on the currently saved server.
   func inspectTask(torrentID: TorrentID, owner: InspectorOwner) -> Bool {
-    guard inspectorOwner == nil, !taskController.isCommandPending,
+    guard canInspectTask(for: owner),
       let saved = savedServer, saved.credentialLoadWarning == nil,
       let initialTorrent = transferBrowser.torrent(for: torrentID)
     else { return false }
+    if inspectorOwner === owner && inspectedTorrentID == torrentID
+      && taskController.detail?.id == torrentID
+    {
+      return true
+    }
     inspectorOwner = owner
+    inspectedTorrentID = torrentID
     transferBrowser.selectTorrent(torrentID)
     let backend = environment.backendFactory(saved.profile)
     taskController.open(
@@ -155,6 +178,35 @@ final class MobileShellModel {
     guard inspectorOwner === owner else { return }
     taskController.close()
     inspectorOwner = nil
+    inspectedTorrentID = nil
+  }
+
+  /// Persists the preferred appearance mode for all scenes and sheets.
+  func setAppearanceMode(_ mode: MobileAppearanceMode) {
+    guard appearanceMode != mode else { return }
+    appearanceMode = mode
+    environment.store.setAppearanceModeRawValue(mode.rawValue)
+  }
+
+  /// Persists the preferred language mode and refreshes localized presentations in place.
+  func setLanguageMode(_ mode: AppLanguageMode) {
+    guard languageMode != mode else { return }
+    languageMode = mode
+    environment.store.setLanguageMode(mode)
+    if environment.syncGlobalLanguageMode {
+      L10n.setLanguageMode(mode)
+      applyLocalizedRefresh()
+    } else {
+      L10n.withLanguageMode(mode) {
+        applyLocalizedRefresh()
+      }
+    }
+  }
+
+  private func applyLocalizedRefresh() {
+    resourceStatus = environment.resourceChecker()
+    transferBrowser.refreshLocalization()
+    taskController.refreshLocalization()
   }
 
   /// Builds a purchase-state-independent `MobileSafetyGuard` from the current local policies.
@@ -227,7 +279,7 @@ final class MobileShellModel {
       rpcVersion: lastSessionConfig?.rpcVersion,
       ptSafeModeEnabled: ptSafeModeEnabled,
       isDaemonPTSafe: isDaemonPTSafe,
-      appearanceLabel: "System",
+      appearanceLabel: appearanceMode.diagnosticsLabel,
       viewModeLabel: "Mobile List",
       lastErrorCategory: lastErrorCategory
     )
@@ -451,6 +503,8 @@ final class MobileShellModel {
 
   private func syncTransferBrowserServer(resetPTSafeToUnchecked: Bool = true) {
     taskController.close()
+    inspectorOwner = nil
+    inspectedTorrentID = nil
     if let storeLoadError {
       transferBrowser.configureUnavailable(message: storeLoadError)
     } else if let saved = savedServer {
@@ -687,7 +741,7 @@ final class MobileShellModel {
       let summary = BackendProbeSummary(
         serverName: profile.name,
         engineName: profile.engine.displayName,
-        daemonVersion: session.version.isEmpty ? "Unknown" : session.version,
+        daemonVersion: session.version.isEmpty ? L10n.string("Unknown") : session.version,
         isPTSafe: isPTSafe,
         activeTorrentCount: stats.activeTorrentCount,
         usedStubBackend: usedStubBackend

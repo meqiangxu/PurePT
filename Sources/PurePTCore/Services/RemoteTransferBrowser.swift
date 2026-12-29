@@ -476,6 +476,25 @@ public final class RemoteTransferBrowser {
     recomputeVisibleRows()
   }
 
+  /// Rebuilds cached row presentations and search text for the active `L10n.currentLocale` while
+  /// preserving the active filter, search query, and selected transfer.
+  public func refreshLocalization() {
+    let localeID = L10n.currentLocale
+    var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
+    nextPresentations.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      nextPresentations[torrent.id] = TransferRowPresentation(
+        torrent: torrent,
+        hitAndRunPolicy: hitAndRunPolicy
+      )
+    }
+    presentationsByID = nextPresentations
+    if searchIndex.isBuilt {
+      searchIndex.rebuild(from: torrents, localeIdentifier: localeID)
+    }
+    recomputeVisibleRows()
+  }
+
   /// Configures the active server profile, resetting cached data when the server changes.
   ///
   /// Starts foreground polling automatically when `profile` is non-nil and `sceneActivity` is

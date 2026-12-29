@@ -7,7 +7,29 @@ private final class FormatterCache: @unchecked Sendable {
   private var absoluteDateFormatters: [String: DateFormatter] = [:]
   private var abbreviatedRelativeFormatters: [String: RelativeDateTimeFormatter] = [:]
   private var fullRelativeFormatters: [String: RelativeDateTimeFormatter] = [:]
+  private var countFormatters: [String: NumberFormatter] = [:]
   private let maxEntries = 16
+
+  func formatCount(_ value: Int, locale: String) -> String {
+    let resolvedLocale = L10n.locale(for: locale)
+    let key = "\(locale)|\(resolvedLocale.identifier)"
+    lock.lock()
+    defer { lock.unlock() }
+    let formatter: NumberFormatter
+    if let cached = countFormatters[key] {
+      formatter = cached
+    } else {
+      if countFormatters.count >= maxEntries {
+        countFormatters.removeAll(keepingCapacity: true)
+      }
+      let created = NumberFormatter()
+      created.numberStyle = .decimal
+      created.locale = resolvedLocale
+      countFormatters[key] = created
+      formatter = created
+    }
+    return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+  }
 
   func formatBytes(_ count: Int64) -> String {
     let localeID = Locale.current.identifier
@@ -390,6 +412,11 @@ public enum Formatters {
 
     let years = max(1, days / 365)
     return L10n.format("%lldy ago", locale: locale, years)
+  }
+
+  /// Formats an integer count using locale-aware decimal grouping.
+  public static func count(_ value: Int, locale: String? = nil) -> String {
+    cache.formatCount(value, locale: locale ?? L10n.currentLocale)
   }
 
   /// Formats the last update-check timestamp as a localized human-readable label.

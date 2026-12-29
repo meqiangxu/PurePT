@@ -316,7 +316,11 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
     let restrictedCount = restrictedItems.count
     if restrictedCount > 0 {
       parts.append(
-        L10n.format("%lld task(s) require H&R or collision review.", restrictedCount)
+        L10n.plural(
+          restrictedCount,
+          singular: "%lld task requires H&R or collision review.",
+          plural: "%lld tasks require H&R or collision review."
+        )
       )
     }
     let missingCount = blockedItems.filter { $0.restrictions.contains(.taskMissing) }.count
@@ -326,7 +330,13 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
       parts.append(unavailable.explanation)
     }
     if missingCount > 0 {
-      parts.append(L10n.format("%lld task(s) are no longer on the server.", missingCount))
+      parts.append(
+        L10n.plural(
+          missingCount,
+          singular: "%lld task is no longer on the server.",
+          plural: "%lld tasks are no longer on the server."
+        )
+      )
     }
     if collisionProbeDidFail {
       parts.append(
@@ -1013,9 +1023,10 @@ public struct MobileSafetyGuard: Sendable {
               )
             )
             explanations.append(
-              L10n.format(
-                "Shares payload data with %lld other task(s).",
-                targetCollisions.count
+              L10n.plural(
+                targetCollisions.count,
+                singular: "Shares payload data with %lld other task.",
+                plural: "Shares payload data with %lld other tasks."
               )
             )
             for (collision, name) in zip(targetCollisions, siblingNames) {

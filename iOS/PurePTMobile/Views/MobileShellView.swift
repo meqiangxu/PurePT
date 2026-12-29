@@ -2,73 +2,62 @@ import PurePTCore
 import SwiftUI
 import UIKit
 
-/// Adaptive iPhone and iPad shell supporting single-server setup and `PurePTCore` diagnostics.
+/// Adaptive iPhone and iPad shell supporting single-server setup, appearance/language settings,
+/// remote transfer browsing, inline/pushed task inspection, and `PurePTCore` diagnostics.
 struct MobileShellView: View {
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-  @State private var selectedSection: ShellSection? = .transfers
-  @State private var selectedTab: ShellSection = .transfers
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+  @State private var navigation = MobileShellNavigationState()
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var isAddTorrentPresented = false
   @State private var removalTarget: UUID?
   @State private var inspectorOwner = MobileShellModel.InspectorOwner()
-  @State private var isTaskDetailPresented: Bool = false
 
   let model: MobileShellModel
 
-  enum ShellSection: String, CaseIterable, Identifiable {
-    case transfers
-    case safety
-    case server
-    case verification
+  private var isPad: Bool {
+    UIDevice.current.userInterfaceIdiom == .pad
+  }
 
-    var id: String { rawValue }
+  private var layoutMode: MobileShellLayoutMode {
+    MobileShellLayoutMode.resolve(isPad: isPad, horizontalSizeClass: horizontalSizeClass)
+  }
 
-    var title: String {
-      switch self {
-      case .transfers: return L10n.string("Transfers")
-      case .safety: return L10n.string("Safety")
-      case .server: return "Server"
-      case .verification: return "Diagnostics"
+  private var sidebarSelectionBinding: Binding<MobileShellSection?> {
+    Binding(
+      get: { navigation.activeSection },
+      set: { newValue in
+        if let newValue {
+          navigation.selectSection(newValue)
+        }
       }
-    }
+    )
+  }
 
-    var systemImage: String {
-      switch self {
-      case .transfers: return "arrow.up.arrow.down.circle"
-      case .safety: return "lock.shield"
-      case .server: return "server.rack"
-      case .verification: return "checkmark.seal"
+  private var compactTaskBinding: Binding<TorrentID?> {
+    Binding(
+      get: { layoutMode == .tabs ? navigation.inspectedTaskID : nil },
+      set: { newID in
+        if let newID {
+          openTask(newID)
+        } else {
+          // Only dismiss the inspector when popping inside `.tabs`; expanding to `.splitView`
+          // tears down the `TabView` and must preserve the inspected task in the detail column.
+          guard layoutMode == .tabs else { return }
+          closeInspectedTask(in: .tabs)
+        }
       }
-    }
+    )
   }
 
   var body: some View {
     Group {
-      if horizontalSizeClass == .regular {
-        NavigationSplitView {
-          List(ShellSection.allCases, selection: $selectedSection) { section in
-            NavigationLink(value: section) {
-              Label(section.title, systemImage: section.systemImage)
-            }
-          }
-          .navigationTitle("PurePT")
-        } detail: {
-          NavigationStack {
-            detailContent(for: selectedSection ?? .transfers)
-          }
-        }
+      if layoutMode == .splitView {
+        splitViewShell
       } else {
-        TabView(selection: $selectedTab) {
-          ForEach(ShellSection.allCases) { section in
-            NavigationStack {
-              detailContent(for: section)
-            }
-            .tabItem {
-              Label(section.title, systemImage: section.systemImage)
-            }
-            .tag(section)
-          }
-        }
+        tabViewShell
       }
     }
     .sheet(item: $editorPresentation) { presentation in
@@ -92,14 +81,6 @@ struct MobileShellView: View {
           }
         )
       }
-    }
-    .sheet(
-      isPresented: $isTaskDetailPresented,
-      onDismiss: {
-        model.dismissInspector(owner: inspectorOwner)
-      }
-    ) {
-      TaskDetailView(controller: model.taskController)
     }
     .confirmationDialog(
       L10n.string("Remove Saved Server?"),
@@ -133,47 +114,153 @@ struct MobileShellView: View {
         }
       )
     ) {
-      Button("OK", role: .cancel) {
+      Button(L10n.string("Close"), role: .cancel) {
         model.clearLastActionError()
       }
     } message: {
       Text(model.lastActionError ?? "")
     }
+    .onChange(of: model.savedServer?.profile.id) { _, _ in
+      navigation.clearInspectedTask()
+    }
+    .onChange(of: model.transferBrowser.selectedTorrentID) { _, selectedID in
+      guard model.taskController.removalConfirmation == nil,
+        !model.taskController.didRemoveInspectedTask
+      else { return }
+      if selectedID == nil && navigation.inspectedTaskID != nil {
+        closeInspectedTask(in: layoutMode)
+      }
+    }
+    .onChange(of: layoutMode) { _, newMode in
+      // Re-attach the inspector ownership if we switched layout modes with a valid selection.
+      if newMode == .splitView, let taskID = navigation.inspectedTaskID,
+        model.inspectedTorrentID == nil
+      {
+        _ = model.inspectTask(torrentID: taskID, owner: inspectorOwner)
+      }
+    }
   }
 
   @ViewBuilder
-  private func detailContent(for section: ShellSection) -> some View {
-    switch section {
-    case .transfers:
-      TransferBrowserView(
-        browser: model.transferBrowser,
-        ptSafeAssessment: model.ptSafeAssessment,
-        onAddServer: {
-          editorPresentation = .add
-        },
-        onAddTransfer: {
-          isAddTorrentPresented = true
-        },
-        onOpenServerSettings: {
-          selectedSection = .server
-          selectedTab = .server
-        },
-        onOpenSafety: {
-          selectedSection = .safety
-          selectedTab = .safety
-        },
-        onEnforcePTSafeMode: {
-          Task {
-            await model.enforcePTSafeModeNow()
-          }
-        },
-        canInspectTask: model.inspectorOwner == nil && !model.taskController.isCommandPending,
-        onInspectTask: { torrentID in
-          if model.inspectTask(torrentID: torrentID, owner: inspectorOwner) {
-            isTaskDetailPresented = true
+  private var splitViewShell: some View {
+    if navigation.activeSection == .transfers {
+      NavigationSplitView(columnVisibility: $navigation.columnVisibility) {
+        sidebarList
+      } content: {
+        transferBrowserContent
+      } detail: {
+        NavigationStack {
+          splitTaskDetailColumn
+        }
+      }
+    } else {
+      NavigationSplitView(columnVisibility: $navigation.columnVisibility) {
+        sidebarList
+      } detail: {
+        NavigationStack {
+          detailContent(for: navigation.activeSection)
+        }
+      }
+    }
+  }
+
+  private var sidebarList: some View {
+    List(MobileShellSection.allCases, selection: sidebarSelectionBinding) { section in
+      NavigationLink(value: section) {
+        Label(section.title, systemImage: section.systemImage)
+      }
+      .accessibilityLabel(section.title)
+      .accessibilityHint(section.accessibilityHint)
+    }
+    .navigationTitle("PurePT")
+  }
+
+  private var tabViewShell: some View {
+    TabView(selection: $navigation.activeSection) {
+      ForEach(MobileShellSection.allCases) { section in
+        NavigationStack {
+          if section == .transfers {
+            transferBrowserContent
+              .navigationDestination(item: compactTaskBinding) { _ in
+                TaskDetailView(
+                  controller: model.taskController,
+                  presentationStyle: .pushed,
+                  onTaskRemoved: {
+                    closeInspectedTask(in: layoutMode)
+                  }
+                )
+              }
+          } else {
+            detailContent(for: section)
           }
         }
+        .tabItem {
+          Label(section.title, systemImage: section.systemImage)
+        }
+        .accessibilityHint(section.accessibilityHint)
+        .tag(section)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var splitTaskDetailColumn: some View {
+    if navigation.inspectedTaskID != nil, model.inspectedTorrentID != nil {
+      TaskDetailView(
+        controller: model.taskController,
+        presentationStyle: .inline,
+        onTaskRemoved: {
+          closeInspectedTask(in: layoutMode)
+        }
       )
+    } else {
+      ContentUnavailableView {
+        Label(L10n.string("Select a Transfer"), systemImage: "arrow.up.arrow.down.circle")
+      } description: {
+        Text(
+          L10n.string(
+            "Choose a transfer from the list to inspect details, trackers, files, and controls."
+          )
+        )
+      }
+      .navigationTitle(L10n.string("Task Details"))
+      .navigationBarTitleDisplayMode(.inline)
+    }
+  }
+
+  private var transferBrowserContent: some View {
+    TransferBrowserView(
+      browser: model.transferBrowser,
+      ptSafeAssessment: model.ptSafeAssessment,
+      onAddServer: {
+        editorPresentation = .add
+      },
+      onAddTransfer: {
+        isAddTorrentPresented = true
+      },
+      onOpenServerSettings: {
+        navigation.selectSection(.server)
+      },
+      onOpenSafety: {
+        navigation.selectSection(.safety)
+      },
+      onEnforcePTSafeMode: {
+        Task {
+          await model.enforcePTSafeModeNow()
+        }
+      },
+      canInspectTask: model.canInspectTask(for: inspectorOwner),
+      onInspectTask: { torrentID in
+        openTask(torrentID)
+      }
+    )
+  }
+
+  @ViewBuilder
+  private func detailContent(for section: MobileShellSection) -> some View {
+    switch section {
+    case .transfers:
+      transferBrowserContent
     case .safety:
       SafetySettingsView(model: model)
     case .server:
@@ -181,8 +268,10 @@ struct MobileShellView: View {
         serverSection
       }
       .navigationTitle(section.title)
-    case .verification:
+    case .settings:
       List {
+        appearanceSection
+        languageSection
         foundationSection
         sanitizedDiagnosticsSection
         resourcesSection
@@ -192,13 +281,76 @@ struct MobileShellView: View {
     }
   }
 
+  private func openTask(_ torrentID: TorrentID) {
+    guard model.inspectTask(torrentID: torrentID, owner: inspectorOwner) else { return }
+    navigation.selectTask(torrentID)
+  }
+
+  private func closeInspectedTask(in mode: MobileShellLayoutMode) {
+    if mode == .tabs {
+      navigation.handleCompactDetailDismiss(in: .tabs)
+    } else {
+      navigation.clearInspectedTask()
+    }
+    model.dismissInspector(owner: inspectorOwner)
+  }
+
+  private var appearanceSection: some View {
+    Section {
+      Picker(
+        L10n.string("Appearance"),
+        selection: Binding(
+          get: { model.appearanceMode },
+          set: { model.setAppearanceMode($0) }
+        )
+      ) {
+        ForEach(MobileAppearanceMode.allCases) { mode in
+          Label(mode.label, systemImage: mode.symbolName).tag(mode)
+        }
+      }
+      .accessibilityLabel(L10n.string("Appearance Mode"))
+
+      Text(model.appearanceMode.subtitle)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    } header: {
+      Text(L10n.string("Appearance"))
+    }
+  }
+
+  private var languageSection: some View {
+    Section {
+      Picker(
+        L10n.string("Language"),
+        selection: Binding(
+          get: { model.languageMode },
+          set: { model.setLanguageMode($0) }
+        )
+      ) {
+        ForEach(AppLanguageMode.allCases) { mode in
+          Text(mode.label).tag(mode)
+        }
+      }
+      .accessibilityLabel(L10n.string("Language"))
+
+      Text(mobileLanguageSubtitle(for: model.languageMode))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    } header: {
+      Text(L10n.string("Language"))
+    }
+  }
+
   @ViewBuilder
   private var serverSection: some View {
     if let storeLoadError = model.storeLoadError {
-      Section("Storage Error") {
+      Section(L10n.string("Storage Error")) {
         Label(storeLoadError, systemImage: "exclamationmark.triangle.fill")
           .font(.footnote)
-          .foregroundStyle(.red)
+          .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
         Button(L10n.string("Retry Loading Server")) {
           model.reloadSavedServer()
         }
@@ -206,38 +358,43 @@ struct MobileShellView: View {
     }
 
     if let saved = model.savedServer {
-      Section("Connected Server") {
-        LabeledContent("Name", value: saved.profile.name)
-        LabeledContent("Engine", value: saved.profile.engine.displayName)
-        LabeledContent("Endpoint") {
+      Section(L10n.string("Connected Server")) {
+        LabeledContent(L10n.string("Name"), value: saved.profile.name)
+        LabeledContent(L10n.string("Engine"), value: saved.profile.engine.displayName)
+        LabeledContent(L10n.string("Endpoint")) {
           Text(saved.redactedEndpoint)
             .font(.caption.monospaced())
-            .multilineTextAlignment(.trailing)
+            .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
             .textSelection(.enabled)
         }
         LabeledContent(
-          "Network",
+          L10n.string("Network"),
           value: ServerEndpointScope.classify(host: saved.profile.host).displayLabel
         )
         LabeledContent(
           L10n.string("Username"),
-          value: saved.profile.username.isEmpty ? "None" : saved.profile.username
+          value: saved.profile.username.isEmpty ? L10n.string("None") : saved.profile.username
         )
-        LabeledContent("Keychain") {
+        LabeledContent(L10n.string("Keychain")) {
           Label(
-            saved.hasStoredPassword ? "Password Stored" : "No Password",
+            saved.hasStoredPassword
+              ? L10n.string("Password Stored") : L10n.string("No Password"),
             systemImage: saved.hasStoredPassword ? "key.fill" : "key"
           )
-          .foregroundStyle(saved.hasStoredPassword ? .green : .secondary)
+          .foregroundStyle(
+            saved.hasStoredPassword
+              ? MobileTheme.successForeground.color(for: colorScheme) : .secondary
+          )
         }
         if let warning = saved.credentialLoadWarning {
           Label(warning, systemImage: "exclamationmark.triangle.fill")
             .font(.caption)
-            .foregroundStyle(.orange)
+            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
 
-      Section("Connection Status") {
+      Section(L10n.string("Connection Status")) {
         Button {
           Task {
             await model.testSavedServerConnection()
@@ -249,32 +406,33 @@ struct MobileShellView: View {
 
         switch model.serverTestState {
         case .idle:
-          Text("Tap Test Connection to verify reachability and credentials.")
+          Text(L10n.string("Tap Test Connection to verify reachability and credentials."))
             .font(.footnote)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         case .testing:
           HStack(spacing: 8) {
             ProgressView()
-            Text("Testing connection...")
+            Text(L10n.string("Testing connection..."))
               .foregroundStyle(.secondary)
           }
         case .succeeded(let summary):
-          LabeledContent("Status") {
-            Label("Connected", systemImage: "checkmark.circle.fill")
-              .foregroundStyle(.green)
+          LabeledContent(L10n.string("Status")) {
+            Label(L10n.string("Connected"), systemImage: "checkmark.circle.fill")
+              .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
           }
-          LabeledContent("Version", value: summary.daemonVersion)
-          LabeledContent("PT Safe") {
+          LabeledContent(L10n.string("Version"), value: summary.daemonVersion)
+          LabeledContent(L10n.string("PT Safe")) {
             Label(
               model.ptSafeAssessment.badgeTitle,
               systemImage: model.ptSafeAssessment.symbolName
             )
-            .foregroundStyle(
-              model.ptSafeAssessment.isVerified
-                ? .green : (model.ptSafeAssessment.isUnsafe ? .orange : .secondary)
-            )
+            .foregroundStyle(ptSafeColor)
           }
-          LabeledContent("Active Torrents", value: "\(summary.activeTorrentCount)")
+          LabeledContent(
+            L10n.string("Active Torrents"),
+            value: Formatters.count(summary.activeTorrentCount)
+          )
         case .failed(let diagnosis):
           ConnectionDiagnosisCard(
             diagnosis: diagnosis,
@@ -293,7 +451,7 @@ struct MobileShellView: View {
         }
       }
 
-      Section("Manage Server") {
+      Section(L10n.string("Manage Server")) {
         Button {
           editorPresentation = .edit(saved)
         } label: {
@@ -308,25 +466,29 @@ struct MobileShellView: View {
           removalTarget = saved.profile.id
         } label: {
           Label(L10n.string("Remove Server"), systemImage: "trash")
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
     } else if model.storeLoadError == nil {
-      Section("Direct Server Connection") {
+      Section(L10n.string("Direct Server Connection")) {
         VStack(alignment: .leading, spacing: 8) {
-          Label("No Server Configured", systemImage: "server.rack")
+          Label(L10n.string("No Server Configured"), systemImage: "server.rack")
             .font(.headline)
           Text(
-            "Connect directly to one Transmission or qBittorrent server over LAN, Tailscale, "
-              + "or an HTTPS reverse proxy. No Mac app, account, or iCloud is required."
+            L10n.string(
+              "Connect directly to one Transmission or qBittorrent server over LAN, Tailscale, "
+                + "or an HTTPS reverse proxy. No Mac app, account, or iCloud is required."
+            )
           )
           .font(.footnote)
           .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
           Button {
             editorPresentation = .add
           } label: {
             Label(L10n.string("Add Server"), systemImage: "plus.circle.fill")
           }
-          .buttonStyle(.borderedProminent)
+          .mobilePrimaryProminentButton()
           .padding(.top, 4)
         }
         .padding(.vertical, 6)
@@ -334,20 +496,36 @@ struct MobileShellView: View {
     }
   }
 
+  private var ptSafeColor: Color {
+    if model.ptSafeAssessment.isVerified {
+      return MobileTheme.successForeground.color(for: colorScheme)
+    }
+    if model.ptSafeAssessment.isUnsafe {
+      return MobileTheme.warningForeground.color(for: colorScheme)
+    }
+    return .secondary
+  }
+
   private var foundationSection: some View {
-    Section("Foundation Shell") {
-      LabeledContent("Version", value: model.appVersion)
-      LabeledContent("Platform", value: model.operatingSystemName)
-      LabeledContent("PT Safe Mode") {
+    Section(L10n.string("Diagnostics")) {
+      LabeledContent(L10n.string("Version"), value: model.appVersion)
+      LabeledContent(L10n.string("Platform"), value: model.operatingSystemName)
+      LabeledContent(L10n.string("PT Safe Mode")) {
         Label(
-          model.ptSafeModeEnabled ? "Enabled" : "Disabled",
+          model.ptSafeModeEnabled ? L10n.string("Enabled") : L10n.string("Disabled"),
           systemImage: model.ptSafeModeEnabled ? "lock.shield.fill" : "exclamationmark.shield"
         )
-        .foregroundStyle(model.ptSafeModeEnabled ? .green : .orange)
+        .foregroundStyle(
+          model.ptSafeModeEnabled
+            ? MobileTheme.successForeground.color(for: colorScheme)
+            : MobileTheme.warningForeground.color(for: colorScheme)
+        )
       }
       LabeledContent(
-        "Backend Mode",
-        value: model.usesStubBackend ? "Stub (No Credentials)" : "Live (Ready)"
+        L10n.string("Backend Mode"),
+        value: model.usesStubBackend
+          ? L10n.string("Stub (No Credentials)")
+          : L10n.string("Live (Ready)")
       )
     }
   }
@@ -358,6 +536,7 @@ struct MobileShellView: View {
       Text(summary)
         .font(.caption2.monospaced())
         .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
       Button {
         UIPasteboard.general.string = summary
       } label: {
@@ -367,73 +546,93 @@ struct MobileShellView: View {
   }
 
   private var resourcesSection: some View {
-    Section("PurePTCore Resources") {
-      LabeledContent("Localization Catalog") {
+    Section(L10n.string("PurePTCore Resources")) {
+      LabeledContent(L10n.string("Localization Catalog")) {
         statusBadge(available: model.resourceStatus.catalogFound)
       }
-      LabeledContent("Tracker Error Dictionary") {
+      LabeledContent(L10n.string("Tracker Error Dictionary")) {
         statusBadge(available: model.resourceStatus.trackerDictionaryFound)
       }
       LabeledContent(
-        "Dictionary Entries",
-        value: "\(model.resourceStatus.trackerErrorEntryCount)"
+        L10n.string("Dictionary Entries"),
+        value: Formatters.count(model.resourceStatus.trackerErrorEntryCount)
       )
       LabeledContent(
-        "Sample Localized Label",
+        L10n.string("Sample Localized Label"),
         value: model.resourceStatus.localizedPTSafeLabel
       )
-      Button("Re-check Core Resources") {
+      Button(L10n.string("Re-check Core Resources")) {
         model.refreshResourceStatus()
       }
     }
   }
 
   private var stubProbeSection: some View {
-    Section("Stubbed Backend Check") {
+    Section(L10n.string("Stubbed Backend Check")) {
       Button {
         Task {
           await model.runStubVerificationProbe()
         }
       } label: {
-        Label("Run Stubbed Backend Probe", systemImage: "network")
+        Label(L10n.string("Run Stubbed Backend Probe"), systemImage: "network")
       }
       .disabled(model.probeState == .probing)
 
       switch model.probeState {
       case .idle:
-        Text("Runs a local, credential-free backend request through TorrentBackend.")
+        Text(L10n.string("Runs a local, credential-free backend request through TorrentBackend."))
           .font(.footnote)
           .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       case .probing:
         HStack(spacing: 8) {
           ProgressView()
-          Text("Probing stubbed backend...")
+          Text(L10n.string("Probing stubbed backend..."))
             .foregroundStyle(.secondary)
         }
       case .succeeded(let summary):
-        LabeledContent("Server", value: summary.serverName)
-        LabeledContent("Engine", value: summary.engineName)
-        LabeledContent("Version", value: summary.daemonVersion)
-        LabeledContent("Active Torrents", value: "\(summary.activeTorrentCount)")
-        LabeledContent("Daemon PT Safe", value: summary.isPTSafe ? "Yes" : "No")
+        LabeledContent(L10n.string("Server"), value: summary.serverName)
+        LabeledContent(L10n.string("Engine"), value: summary.engineName)
+        LabeledContent(L10n.string("Version"), value: summary.daemonVersion)
+        LabeledContent(
+          L10n.string("Active Torrents"),
+          value: Formatters.count(summary.activeTorrentCount)
+        )
+        LabeledContent(L10n.string("Daemon PT Safe")) {
+          Label(
+            summary.isPTSafe ? L10n.string("Yes") : L10n.string("No"),
+            systemImage: summary.isPTSafe ? "lock.shield.fill" : "exclamationmark.shield.fill"
+          )
+          .foregroundStyle(
+            summary.isPTSafe
+              ? MobileTheme.successForeground.color(for: colorScheme)
+              : MobileTheme.warningForeground.color(for: colorScheme)
+          )
+        }
         if summary.usedStubBackend {
-          Text("Verified using StubTorrentBackend (no network credentials used).")
+          Text(L10n.string("Verified using StubTorrentBackend (no network credentials used)."))
             .font(.footnote)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
       case .failed(let message):
-        Text(message)
+        Label(message, systemImage: "exclamationmark.triangle.fill")
           .font(.footnote)
-          .foregroundStyle(.red)
+          .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
 
   private func statusBadge(available: Bool) -> some View {
     Label(
-      available ? "Found" : "Missing",
+      available ? L10n.string("Found") : L10n.string("Missing"),
       systemImage: available ? "checkmark.circle.fill" : "xmark.circle.fill"
     )
-    .foregroundStyle(available ? .green : .red)
+    .foregroundStyle(
+      available
+        ? MobileTheme.successForeground.color(for: colorScheme)
+        : MobileTheme.dangerForeground.color(for: colorScheme)
+    )
   }
 }
