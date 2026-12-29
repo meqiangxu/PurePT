@@ -237,6 +237,8 @@ struct SettingsBackupRestoreTests {
       liveSnapshot: live
     )
     let changedPolicy = try #require(preview.diffItems.first { $0.id == "watchFolder" })
+    #expect(changedPolicy.status == .conflicting)
+    #expect(changedPolicy.availableChoices == [.keepLocal, .useBackup])
     #expect(changedPolicy.detail.contains("folderPath"))
     #expect(changedPolicy.detail.contains("/tmp/watch"))
     #expect(throws: SettingsBackupError.self) {
@@ -517,7 +519,7 @@ struct SettingsBackupRestoreTests {
       try SettingsBackupRestoreEngine.validatePayload(invalid)
     }
     try store.saveProfiles([])
-    try store.saveHitAndRunPolicy(HitAndRunPolicy())
+    defaults.removeObject(forKey: AppPersistenceKeys.hitAndRunPolicy)
     defaults.removeObject(forKey: AppPersistenceKeys.trackerProfiles)
     _ = try SettingsRestoreCommitter().commit(
       plan: plan, profileStore: store, rssFeedStore: feeds, userDefaults: defaults,
@@ -2048,5 +2050,289 @@ struct SettingsBackupRestoreTests {
       dupPlan.safetyHoldState.credentialsRequiringReentry.count
         == Set(dupPlan.safetyHoldState.credentialsRequiringReentry.map(\.id)).count
     )
+  }
+
+  @Test("Empty server list preserves choices for configured watch folder and push channels")
+  func emptyServerListDetectsPerSectionConflictsAndKeepLocalPreservesBoth() throws {
+    let dir = try makeTempDir("per-section-conflict")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let localChannel = PushChannelConfig(
+      id: UUID(),
+      name: "Local Alerts",
+      kind: .genericWebhook,
+      isEnabled: true
+    )
+    let localWatch = BackupWatchFolderSettings(
+      isEnabled: true,
+      folderPath: "/tmp/local-watch",
+      importMode: "autoAdd",
+      autoAddDownloadDir: "/tmp/local-downloads",
+      autoAddPaused: true
+    )
+    let localPush = PushNotificationSettings(
+      isEnabled: true,
+      channels: [localChannel],
+      cooldownMinutes: 10
+    )
+
+    let emptyArchivePayload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: false,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(isEnabled: true),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(pollingInterval: 5),
+      credentialsRequiringReentry: []
+    )
+    let archiveURL = try writeBackupArchive(to: dir, payload: emptyArchivePayload)
+
+    // 1. Direct snapshot without persistedSectionIDs still detects non-default sections.
+    let directLive = LiveSettingsSnapshot(
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: localWatch,
+      notifications: NotificationSettings(),
+      pushNotifications: localPush,
+      generalPreferences: BackupGeneralPreferences()
+    )
+    let directPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL,
+      password: "RestorePass#99",
+      liveSnapshot: directLive
+    )
+    let watchDiff = try #require(directPreview.diffItems.first { $0.id == "watchFolder" })
+    let pushDiff = try #require(directPreview.diffItems.first { $0.id == "pushNotifications" })
+    #expect(watchDiff.status == .conflicting)
+    #expect(watchDiff.availableChoices == [.keepLocal, .useBackup])
+    #expect(pushDiff.status == .conflicting)
+    #expect(pushDiff.availableChoices == [.keepLocal, .useBackup])
+    #expect(directPreview.diffItems.first { $0.id == "notifications" }?.status == .new)
+    #expect(directPreview.diffItems.first { $0.id == "generalPreferences" }?.status == .new)
+
+    do {
+      _ = try SettingsBackupRestoreEngine.resolveRestorePlan(
+        preview: directPreview,
+        conflictChoices: [:],
+        acknowledgedWeakeningIDs: ["weak:confirmBeforeDelete"]
+      )
+      Issue.record("Expected unresolvedConflicts for watchFolder and pushNotifications")
+    } catch SettingsBackupError.unresolvedConflicts(let ids) {
+      #expect(Set(ids) == ["watchFolder", "pushNotifications"])
+    }
+
+    let directPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: directPreview,
+      conflictChoices: [
+        "watchFolder": .keepLocal,
+        "pushNotifications": .keepLocal,
+      ],
+      acknowledgedWeakeningIDs: ["weak:confirmBeforeDelete"]
+    )
+    #expect(directPlan.finalWatchFolder == localWatch)
+    #expect(directPlan.finalPushNotifications == localPush)
+    #expect(directPlan.safetyHoldState.holdWatchFolder == false)
+    #expect(directPlan.safetyHoldState.heldPushChannelIDs.isEmpty)
+
+    // 2. Clean-install capture (empty UserDefaults) keeps differing sections classified as new.
+    let (cleanDefaults, cleanSuite) = try makeIsolatedDefaults("per-section-clean")
+    defer { cleanDefaults.removePersistentDomain(forName: cleanSuite) }
+    let cleanCreds = InMemoryCredentialStore()
+    let cleanStore = PurePTStore(userDefaults: cleanDefaults, credentialStore: cleanCreds)
+    let cleanRSS = RSSFeedStore(
+      userDefaults: cleanDefaults, userDefaultsKey: "feeds", credentialStore: cleanCreds
+    )
+    let (cleanLive, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: cleanStore,
+      rssFeedStore: cleanRSS,
+      userDefaults: cleanDefaults,
+      pushSecretStore: cleanCreds,
+      appVersion: "2.5.0"
+    )
+    #expect(cleanLive.serverProfiles.isEmpty)
+    #expect(cleanLive.persistedSectionIDs == [])
+    let cleanPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL,
+      password: "RestorePass#99",
+      liveSnapshot: cleanLive
+    )
+    #expect(cleanPreview.diffItems.first { $0.id == "notifications" }?.status == .new)
+    #expect(cleanPreview.diffItems.first { $0.id == "generalPreferences" }?.status == .new)
+    #expect(cleanPreview.diffItems.first { $0.id == "policy:confirmBeforeDelete" }?.status == .new)
+    let cleanPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: cleanPreview,
+      conflictChoices: [:],
+      acknowledgedWeakeningIDs: ["weak:confirmBeforeDelete"]
+    )
+    #expect(cleanPlan.finalNotifications == NotificationSettings(isEnabled: true))
+    #expect(cleanPlan.finalGeneralPreferences.pollingInterval == 5)
+
+    // 3. Captured snapshot with no servers treats persisted sections as conflicts (even default
+    // values), keeps untouched sections new, and updates stateFingerprint on persistence changes.
+    let (defaults, suite) = try makeIsolatedDefaults("per-section-captured")
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let rss = RSSFeedStore(
+      userDefaults: defaults, userDefaultsKey: "feeds", credentialStore: creds
+    )
+    defaults.set(
+      try JSONEncoder().encode(localWatch), forKey: AppPersistenceKeys.watchFolderSettings)
+    defaults.set(
+      try JSONEncoder().encode(localPush),
+      forKey: AppPersistenceKeys.pushNotificationSettings
+    )
+    defaults.set(true, forKey: AppPersistenceKeys.confirmBeforeDelete)
+
+    let (capturedLive, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: store,
+      rssFeedStore: rss,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      appVersion: "2.5.0"
+    )
+    #expect(capturedLive.serverProfiles.isEmpty)
+    #expect(
+      capturedLive.persistedSectionIDs
+        == ["watchFolder", "pushNotifications", "policy:confirmBeforeDelete"]
+    )
+
+    let capturedPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL,
+      password: "RestorePass#99",
+      liveSnapshot: capturedLive
+    )
+    #expect(capturedPreview.diffItems.first { $0.id == "watchFolder" }?.status == .conflicting)
+    #expect(
+      capturedPreview.diffItems.first { $0.id == "pushNotifications" }?.status == .conflicting
+    )
+    #expect(
+      capturedPreview.diffItems.first { $0.id == "policy:confirmBeforeDelete" }?.status
+        == .conflicting
+    )
+    #expect(capturedPreview.diffItems.first { $0.id == "notifications" }?.status == .new)
+    #expect(capturedPreview.diffItems.first { $0.id == "generalPreferences" }?.status == .new)
+
+    do {
+      _ = try SettingsBackupRestoreEngine.resolveRestorePlan(
+        preview: capturedPreview,
+        conflictChoices: [:],
+        acknowledgedWeakeningIDs: []
+      )
+      Issue.record("Expected unresolvedConflicts for persisted sections")
+    } catch SettingsBackupError.unresolvedConflicts(let ids) {
+      #expect(Set(ids) == ["watchFolder", "pushNotifications", "policy:confirmBeforeDelete"])
+    }
+
+    let capturedPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: capturedPreview,
+      conflictChoices: [
+        "watchFolder": .keepLocal,
+        "pushNotifications": .keepLocal,
+        "policy:confirmBeforeDelete": .keepLocal,
+      ],
+      acknowledgedWeakeningIDs: []
+    )
+    #expect(capturedPlan.finalWatchFolder == localWatch)
+    #expect(capturedPlan.finalPushNotifications == localPush)
+    #expect(capturedPlan.finalConfirmBeforeDelete == true)
+    #expect(capturedPlan.safetyHoldState.holdWatchFolder == false)
+    #expect(capturedPlan.safetyHoldState.heldPushChannelIDs.isEmpty)
+
+    // Persisting an absent section with its default value must invalidate the prior fingerprint.
+    defaults.set(
+      try JSONEncoder().encode(NotificationSettings()),
+      forKey: AppPersistenceKeys.notificationSettings
+    )
+    let (afterPersistDefault, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: store,
+      rssFeedStore: rss,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      appVersion: "2.5.0"
+    )
+    #expect(afterPersistDefault.notifications == capturedLive.notifications)
+    #expect(afterPersistDefault.stateFingerprint != capturedLive.stateFingerprint)
+
+    // 4. Existing installations with saved servers keep unpersisted defaults as conflicts.
+    let (existingDefaults, existingSuite) = try makeIsolatedDefaults("per-section-existing")
+    defer { existingDefaults.removePersistentDomain(forName: existingSuite) }
+    let existingCreds = InMemoryCredentialStore()
+    let existingStore = PurePTStore(userDefaults: existingDefaults, credentialStore: existingCreds)
+    let existingRSS = RSSFeedStore(
+      userDefaults: existingDefaults,
+      userDefaultsKey: "feeds",
+      credentialStore: existingCreds
+    )
+    let savedServer = ServerProfile(name: "Existing NAS", host: "nas.lan", port: 9091)
+    try existingStore.saveProfiles([savedServer])
+    let (existingLive, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: existingStore,
+      rssFeedStore: existingRSS,
+      userDefaults: existingDefaults,
+      pushSecretStore: existingCreds,
+      appVersion: "2.5.0"
+    )
+    #expect(existingLive.serverProfiles == [savedServer])
+    #expect(existingLive.persistedSectionIDs == [])
+
+    let weakeningPayload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: false,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: false,
+      rssFeeds: [],
+      watchFolder: localWatch,
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: []
+    )
+    let weakeningURL = try writeBackupArchive(
+      to: dir.appendingPathComponent("weakening-backup", isDirectory: true),
+      payload: weakeningPayload
+    )
+    let existingPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: weakeningURL,
+      password: "RestorePass#99",
+      liveSnapshot: existingLive
+    )
+    for id in ["policy:ptSafeMode", "policy:confirmBeforeDelete", "watchFolder"] {
+      let item = try #require(existingPreview.diffItems.first { $0.id == id })
+      #expect(item.status == .conflicting)
+      #expect(item.availableChoices == [.keepLocal, .useBackup])
+    }
+    let existingPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: existingPreview,
+      conflictChoices: [
+        "policy:ptSafeMode": .keepLocal,
+        "policy:confirmBeforeDelete": .keepLocal,
+        "watchFolder": .keepLocal,
+      ],
+      acknowledgedWeakeningIDs: []
+    )
+    #expect(existingPlan.finalPTSafeModeEnabled == true)
+    #expect(existingPlan.finalConfirmBeforeDelete == true)
+    #expect(existingPlan.finalWatchFolder == BackupWatchFolderSettings())
+    #expect(existingPlan.safetyHoldState.holdWatchFolder == false)
   }
 }
