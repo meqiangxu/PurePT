@@ -311,7 +311,7 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
   public var summaryExplanation: String {
     var parts: [String] = []
     if case .resume = action, let assessment = ptSafeAssessment, !assessment.isVerified {
-      parts.append(assessment.explanation)
+      parts.append(SensitiveTextRedactor.redactTrackerMessage(assessment.explanation))
     }
     let restrictedCount = restrictedItems.count
     if restrictedCount > 0 {
@@ -426,6 +426,16 @@ public struct MobileSafetyGuard: Sendable {
   /// Recorded purchase state for audit parity only; never alters safeguard behavior.
   public let purchaseState: MobilePurchaseState
 
+  /// A single-task inspector can be closed or rebound while safety checks suspend.
+  var selectionIsCurrent: (@MainActor @Sendable (BackendProfileSnapshot) -> Bool)?
+
+  private func submissionCheck(
+    _ snapshot: BackendProfileSnapshot
+  ) -> (@Sendable () async -> Bool)? {
+    guard let selectionIsCurrent else { return nil }
+    return { await selectionIsCurrent(snapshot) }
+  }
+
   /// Creates a mobile safety guard with the supplied local policy settings.
   public init(
     ptSafeModeEnabled: Bool = true,
@@ -457,16 +467,23 @@ public struct MobileSafetyGuard: Sendable {
     let binding = Self.resolveBinding(for: backend, snapshot: snapshot)
 
     do {
+      if let selectionIsCurrent, !(await selectionIsCurrent(snapshot)) {
+        throw TransmissionRPCError.profileChanged
+      }
       return try await BackendProfileBinding.withBinding(binding) {
         var ptSafeAssessment: PTSafeModeAssessment?
         if case .resume = action {
-          let verification = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
-            using: backend,
-            policyEnabled: ptSafeModeEnabled,
-            enforceIfUnsafe: true,
-            timeout: timeout,
-            now: now
-          )
+          let check = submissionCheck(snapshot)
+          let verification = await BackendProfileBinding.$submissionAllowed.withValue(check) {
+            await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+              using: backend,
+              policyEnabled: ptSafeModeEnabled,
+              enforceIfUnsafe: true,
+              timeout: timeout,
+              now: now,
+              authorizeEnforcement: { await check?() ?? true }
+            )
+          }
           ptSafeAssessment = verification.assessment
         }
 
@@ -699,17 +716,21 @@ public struct MobileSafetyGuard: Sendable {
       else {
         throw TransmissionRPCError.profileChanged
       }
-      try await BackendProfileBinding.$confirmedSession.withValue(session) {
-        switch action {
-        case .pause:
-          try await backend.stopTorrents(ids: dispatchIDs)
-        case .resume:
-          try await backend.startTorrents(ids: dispatchIDs)
-        case .remove(let deleteLocalData):
-          try await backend.removeTorrents(ids: dispatchIDs, deleteLocalData: deleteLocalData)
+      if let selectionIsCurrent, !(await selectionIsCurrent(snapshot)) {
+        throw TransmissionRPCError.profileChanged
+      }
+      try await BackendProfileBinding.$submissionAllowed.withValue(submissionCheck(snapshot)) {
+        try await BackendProfileBinding.$confirmedSession.withValue(session) {
+          switch action {
+          case .pause:
+            try await backend.stopTorrents(ids: dispatchIDs)
+          case .resume:
+            try await backend.startTorrents(ids: dispatchIDs)
+          case .remove(let deleteLocalData):
+            try await backend.removeTorrents(ids: dispatchIDs, deleteLocalData: deleteLocalData)
+          }
         }
       }
-
       return .executed(dispatchedIDs: dispatchIDs, report: report)
     }
   }
@@ -927,7 +948,7 @@ public struct MobileSafetyGuard: Sendable {
           disposition: .blocked,
           hitAndRunEvaluation: nil,
           restrictions: [fetchErrorMessage == nil ? .taskMissing : .inventoryUnavailable],
-          explanation: missingMessage
+          explanation: SensitiveTextRedactor.redactTrackerMessage(missingMessage)
         )
       }
 
@@ -962,6 +983,9 @@ public struct MobileSafetyGuard: Sendable {
           disposition = .blocked
           restrictions.append(.ptSafeModeNotVerified(assessment))
           explanations.append(assessment.explanation)
+        } else if torrent.telemetry.status && !torrent.status.isPaused {
+          disposition = .alreadySatisfied
+          explanations.append(L10n.string("Task is already active."))
         } else {
           explanations.append(L10n.string("Eligible to resume."))
         }
@@ -1031,7 +1055,7 @@ public struct MobileSafetyGuard: Sendable {
         disposition: disposition,
         hitAndRunEvaluation: evaluation,
         restrictions: restrictions,
-        explanation: explanations.joined(separator: " ")
+        explanation: SensitiveTextRedactor.redactTrackerMessage(explanations.joined(separator: " "))
       )
     }
   }

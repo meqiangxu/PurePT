@@ -9,6 +9,8 @@ struct MobileShellView: View {
   @State private var selectedTab: ShellSection = .transfers
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var removalTarget: UUID?
+  @State private var inspectorOwner = MobileShellModel.InspectorOwner()
+  @State private var isTaskDetailPresented: Bool = false
 
   let model: MobileShellModel
 
@@ -71,6 +73,14 @@ struct MobileShellView: View {
     .sheet(item: $editorPresentation) { presentation in
       ServerEditorSheet(presentation: presentation, model: model)
     }
+    .sheet(
+      isPresented: $isTaskDetailPresented,
+      onDismiss: {
+        model.dismissInspector(owner: inspectorOwner)
+      }
+    ) {
+      TaskDetailView(controller: model.taskController)
+    }
     .confirmationDialog(
       L10n.string("Remove Saved Server?"),
       isPresented: Binding(
@@ -132,6 +142,12 @@ struct MobileShellView: View {
         onEnforcePTSafeMode: {
           Task {
             await model.enforcePTSafeModeNow()
+          }
+        },
+        canInspectTask: model.inspectorOwner == nil && !model.taskController.isCommandPending,
+        onInspectTask: { torrentID in
+          if model.inspectTask(torrentID: torrentID, owner: inspectorOwner) {
+            isTaskDetailPresented = true
           }
         }
       )

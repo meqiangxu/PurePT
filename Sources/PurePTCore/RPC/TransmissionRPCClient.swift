@@ -1490,6 +1490,9 @@ public actor TransmissionRPCClient: TorrentBackend {
     let maxSessionRetries = 2
     for attempt in 0...maxSessionRetries {
       if let canSubmit, !(await canSubmit()) { throw CancellationError() }
+      if let allowed = BackendProfileBinding.submissionAllowed, !(await allowed()) {
+        throw TransmissionRPCError.profileChanged
+      }
       try Task.checkCancellation()
       guard profileEpoch == snapshot.epoch else {
         throw TransmissionRPCError.profileChanged

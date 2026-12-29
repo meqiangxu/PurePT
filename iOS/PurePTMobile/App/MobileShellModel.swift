@@ -36,6 +36,10 @@ final class MobileShellModel {
   let operatingSystemName: String
   let usesStubBackend: Bool
   let transferBrowser: RemoteTransferBrowser
+  let taskController: RemoteTaskController
+  // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
+  final class InspectorOwner {}
+  private(set) weak var inspectorOwner: InspectorOwner?
 
   private(set) var ptSafeModeEnabled: Bool
   private(set) var hitAndRunPolicy: HitAndRunPolicy
@@ -95,10 +99,17 @@ final class MobileShellModel {
       initialSceneActivity: .inactive,
       hitAndRunPolicy: loadedHRPolicy
     )
+    self.taskController = RemoteTaskController()
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    self.taskController.safetyGuardProvider = { [weak self] in
+      self?.makeSafetyGuard() ?? MobileSafetyGuard()
+    }
+    self.taskController.onAfterMutation = { [weak self] in
+      await self?.transferBrowser.refreshNow(forceFullSync: true)
+    }
     transferBrowser.onSessionChange = { [weak self] in
       self?.syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
     }
@@ -115,6 +126,30 @@ final class MobileShellModel {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
     }
     transferBrowser.setSceneActivity(activity)
+  }
+
+  /// Opens the single-task inspector for `torrentID` on the currently saved server.
+  func inspectTask(torrentID: TorrentID, owner: InspectorOwner) -> Bool {
+    guard inspectorOwner == nil, !taskController.isCommandPending,
+      let saved = savedServer, saved.credentialLoadWarning == nil,
+      let initialTorrent = transferBrowser.torrent(for: torrentID)
+    else { return false }
+    inspectorOwner = owner
+    transferBrowser.selectTorrent(torrentID)
+    let backend = environment.backendFactory(saved.profile)
+    taskController.open(
+      torrentID: torrentID,
+      initialTorrent: initialTorrent,
+      server: saved.profile,
+      backend: backend
+    )
+    return true
+  }
+
+  func dismissInspector(owner: InspectorOwner) {
+    guard inspectorOwner === owner else { return }
+    taskController.close()
+    inspectorOwner = nil
   }
 
   /// Builds a purchase-state-independent `MobileSafetyGuard` from the current local policies.
@@ -199,6 +234,7 @@ final class MobileShellModel {
       try environment.store.saveHitAndRunPolicy(policy)
       hitAndRunPolicy = policy
       transferBrowser.updateHitAndRunPolicy(policy)
+      taskController.refreshPolicyPresentation()
       return true
     } catch {
       lastActionError = SafetyRedactor.redactError(error)
@@ -389,6 +425,7 @@ final class MobileShellModel {
   }
 
   private func syncTransferBrowserServer(resetPTSafeToUnchecked: Bool = true) {
+    taskController.close()
     if let storeLoadError {
       transferBrowser.configureUnavailable(message: storeLoadError)
     } else if let saved = savedServer {

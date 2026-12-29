@@ -22,6 +22,7 @@
 		A10000040000000000000013 /* TransferRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000017 /* TransferRowView.swift */; };
 		A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000018 /* PTSafeModeStatusCard.swift */; };
 		A10000040000000000000015 /* SafetySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000019 /* SafetySettingsView.swift */; };
+		A10000040000000000000016 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000020 /* TaskDetailView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -54,6 +55,7 @@
 		A10000030000000000000017 /* TransferRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRowView.swift; sourceTree = "<group>"; };
 		A10000030000000000000018 /* PTSafeModeStatusCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTSafeModeStatusCard.swift; sourceTree = "<group>"; };
 		A10000030000000000000019 /* SafetySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetySettingsView.swift; sourceTree = "<group>"; };
+		A10000030000000000000020 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -126,6 +128,7 @@
 				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
 				A10000030000000000000019 /* SafetySettingsView.swift */,
 				A10000030000000000000015 /* ServerEditorSheet.swift */,
+				A10000030000000000000020 /* TaskDetailView.swift */,
 				A10000030000000000000016 /* TransferBrowserView.swift */,
 				A10000030000000000000017 /* TransferRowView.swift */,
 			);
@@ -270,6 +273,7 @@
 				A10000040000000000000013 /* TransferRowView.swift in Sources */,
 				A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */,
 				A10000040000000000000015 /* SafetySettingsView.swift in Sources */,
+				A10000040000000000000016 /* TaskDetailView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

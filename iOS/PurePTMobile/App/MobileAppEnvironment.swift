@@ -93,7 +93,7 @@ struct MobileAppEnvironment: Sendable {
 
   /// Builds an isolated environment backed by `StubTorrentBackend` with zero real credentials.
   static func stub(
-    backend: StubTorrentBackend = StubTorrentBackend(),
+    backend: StubTorrentBackend? = nil,
     store: PurePTStore = PurePTStore(
       userDefaults: UserDefaults(suiteName: "com.purept.ios.stub") ?? .standard,
       credentialStore: InMemoryCredentialStore()
@@ -104,7 +104,7 @@ struct MobileAppEnvironment: Sendable {
   ) -> MobileAppEnvironment {
     MobileAppEnvironment(
       store: store,
-      backendFactory: { _ in backend },
+      backendFactory: { profile in backend ?? StubTorrentBackend(profile: profile) },
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: localNetworkProber,
       resourceChecker: resourceChecker,
