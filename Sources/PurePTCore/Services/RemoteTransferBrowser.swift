@@ -343,7 +343,7 @@ public struct TransferSearchIndex: Sendable {
 @Observable
 public final class RemoteTransferBrowser {
   /// Default elapsed duration (in seconds) after which an unrefreshed snapshot becomes stale.
-  public static let defaultStaleThreshold: TimeInterval = 30.0
+  public nonisolated static let defaultStaleThreshold: TimeInterval = 30.0
   /// Maximum bounded full-sync retries when a backend reports unresolved identity changes.
   private static let maxUnresolvedIdentityRetries: Int = 2
 

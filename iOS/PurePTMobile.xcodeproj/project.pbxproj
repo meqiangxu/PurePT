@@ -26,6 +26,12 @@
 		A10000040000000000000017 /* AddTorrentSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000021 /* AddTorrentSheet.swift */; };
 		A10000040000000000000018 /* MobileShellNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000022 /* MobileShellNavigation.swift */; };
 		A10000040000000000000019 /* MobileTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000023 /* MobileTheme.swift */; };
+		A10000040000000000000020 /* MobileReadOnlyIntentEntities.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000024 /* MobileReadOnlyIntentEntities.swift */; };
+		A10000040000000000000021 /* MobileIntentSnippetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000025 /* MobileIntentSnippetViews.swift */; };
+		A10000040000000000000022 /* MobileReadOnlyIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000026 /* MobileReadOnlyIntents.swift */; };
+		A10000040000000000000023 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000027 /* AppShortcuts.xcstrings */; };
+		A10000040000000000000024 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000028 /* Localizable.xcstrings */; };
+		A10000040000000000000025 /* MobileReadOnlyIntentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -62,6 +68,12 @@
 		A10000030000000000000021 /* AddTorrentSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddTorrentSheet.swift; sourceTree = "<group>"; };
 		A10000030000000000000022 /* MobileShellNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileShellNavigation.swift; sourceTree = "<group>"; };
 		A10000030000000000000023 /* MobileTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTheme.swift; sourceTree = "<group>"; };
+		A10000030000000000000024 /* MobileReadOnlyIntentEntities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileReadOnlyIntentEntities.swift; sourceTree = "<group>"; };
+		A10000030000000000000025 /* MobileIntentSnippetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileIntentSnippetViews.swift; sourceTree = "<group>"; };
+		A10000030000000000000026 /* MobileReadOnlyIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileReadOnlyIntents.swift; sourceTree = "<group>"; };
+		A10000030000000000000027 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = AppShortcuts.xcstrings; sourceTree = "<group>"; };
+		A10000030000000000000028 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileReadOnlyIntentsTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -108,11 +120,32 @@
 			isa = PBXGroup;
 			children = (
 				A10000020000000000000004 /* App */,
+				A10000020000000000000008 /* Intents */,
 				A10000020000000000000005 /* Views */,
+				A10000020000000000000009 /* Resources */,
 				A10000030000000000000004 /* Assets.xcassets */,
 				A10000030000000000000003 /* Info.plist */,
 			);
 			path = PurePTMobile;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000008 /* Intents */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000024 /* MobileReadOnlyIntentEntities.swift */,
+				A10000030000000000000025 /* MobileIntentSnippetViews.swift */,
+				A10000030000000000000026 /* MobileReadOnlyIntents.swift */,
+			);
+			path = Intents;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000009 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000027 /* AppShortcuts.xcstrings */,
+				A10000030000000000000028 /* Localizable.xcstrings */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		A10000020000000000000004 /* App */ = {
@@ -148,6 +181,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000030000000000000010 /* PurePTMobileTests.swift */,
+				A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */,
 			);
 			path = PurePTMobileTests;
 			sourceTree = "<group>";
@@ -254,6 +288,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000040000000000000001 /* Assets.xcassets in Resources */,
+				A10000040000000000000023 /* AppShortcuts.xcstrings in Resources */,
+				A10000040000000000000024 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -286,6 +322,9 @@
 				A10000040000000000000017 /* AddTorrentSheet.swift in Sources */,
 				A10000040000000000000018 /* MobileShellNavigation.swift in Sources */,
 				A10000040000000000000019 /* MobileTheme.swift in Sources */,
+				A10000040000000000000020 /* MobileReadOnlyIntentEntities.swift in Sources */,
+				A10000040000000000000021 /* MobileIntentSnippetViews.swift in Sources */,
+				A10000040000000000000022 /* MobileReadOnlyIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -294,6 +333,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000040000000000000008 /* PurePTMobileTests.swift in Sources */,
+				A10000040000000000000025 /* MobileReadOnlyIntentsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,0 +1,391 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Active Tasks" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Active Tasks" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Tareas activas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "活跃任务" } }
+      }
+    },
+    "Affected Tasks" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Affected Tasks" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Tareas afectadas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "受影响任务" } }
+      }
+    },
+    "Authentication Required" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Authentication Required" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Se requiere autenticación" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "需要验证身份" } }
+      }
+    },
+    "Availability" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Availability" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Disponibilidad" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "可用性" } }
+      }
+    },
+    "Check affected task count and a tracker versus local error breakdown on the selected server." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check affected task count and a tracker versus local error breakdown on the selected server." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Consulta el número de tareas afectadas y el desglose entre errores del tracker y locales en el servidor seleccionado." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查所选服务器的异常任务数量以及 Tracker 与本地错误分布。" } }
+      }
+    },
+    "Check Errors" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check Errors" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Comprobar errores" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查异常" } }
+      }
+    },
+    "Check H&R protected task count and nearest remaining seeding obligation." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check H&R protected task count and nearest remaining seeding obligation." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Consulta el número de tareas protegidas por H&R y la próxima obligación de compartición restante." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查 H&R 保护任务数量及最近的剩余做种要求。" } }
+      }
+    },
+    "Check H&R Protection" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check H&R Protection" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Comprobar protección H&R" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查 H&R 保护" } }
+      }
+    },
+    "Check PT Safety" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check PT Safety" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Comprobar seguridad PT" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查 PT 安全" } }
+      }
+    },
+    "Check upload and download rates, active and total task counts, and Turtle Mode status." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check upload and download rates, active and total task counts, and Turtle Mode status." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Consulta las velocidades de subida y bajada, los conteos de tareas activas y totales, y el estado del modo tortuga." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查上传与下载速度、活跃与总任务数以及限速模式状态。" } }
+      }
+    },
+    "Check whether PT Safe Mode is verified safe, unsafe, or unavailable on the selected server." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Check whether PT Safe Mode is verified safe, unsafe, or unavailable on the selected server." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Comprueba si el modo seguro PT está verificado como seguro, inseguro o no disponible en el servidor seleccionado." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查所选服务器的 PT 合规保护是否已验证安全、不安全或不可用。" } }
+      }
+    },
+    "Configuration Unavailable" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Configuration Unavailable" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Configuración no disponible" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "配置不可用" } }
+      }
+    },
+    "Configured" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Configured" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Configurado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已配置" } }
+      }
+    },
+    "DHT" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "DHT" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "DHT" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "DHT" } }
+      }
+    },
+    "Discovery Protocol State" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Discovery Protocol State" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Estado del protocolo de descubrimiento" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "节点发现协议状态" } }
+      }
+    },
+    "Download Rate (B/s)" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Download Rate (B/s)" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Velocidad de bajada (B/s)" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下载速率 (B/s)" } }
+      }
+    },
+    "Download Speed" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Download Speed" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Velocidad de bajada" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下载速度" } }
+      }
+    },
+    "Empty" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Empty" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Vacío" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无任务" } }
+      }
+    },
+    "Error Check Result" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Error Check Result" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Resultado de comprobación de errores" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "异常检查结果" } }
+      }
+    },
+    "Get Transfer Status" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Get Transfer Status" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Obtener estado de transferencias" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "获取传输状态" } }
+      }
+    },
+    "H&R Protection Result" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "H&R Protection Result" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Resultado de protección H&R" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "H&R 保护结果" } }
+      }
+    },
+    "H&R Rule Status" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "H&R Rule Status" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Estado de reglas H&R" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "H&R 规则状态" } }
+      }
+    },
+    "Live" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Live" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "En vivo" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "实时" } }
+      }
+    },
+    "Local Errors" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Local Errors" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Errores locales" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "本地错误" } }
+      }
+    },
+    "LPD" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "LPD" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "LPD" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "LPD" } }
+      }
+    },
+    "Nearest Obligation" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Nearest Obligation" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Próxima obligación" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近要求" } }
+      }
+    },
+    "Nearest Remaining Seconds" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Nearest Remaining Seconds" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Segundos restantes más cercanos" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最近剩余秒数" } }
+      }
+    },
+    "No Server Selected" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No Server Selected" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Ningún servidor seleccionado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未选择服务器" } }
+      }
+    },
+    "Observed At" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Observed At" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Observado el" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "观测时间" } }
+      }
+    },
+    "Off" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Off" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Desactivado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭" } }
+      }
+    },
+    "Offline" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Offline" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sin conexión" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "离线" } }
+      }
+    },
+    "On" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "On" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Activado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开启" } }
+      }
+    },
+    "Open Filtered Errors URL" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Open Filtered Errors URL" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "URL para abrir errores filtrados" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "打开异常筛选链接" } }
+      }
+    },
+    "PEX" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "PEX" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "PEX" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "PEX" } }
+      }
+    },
+    "Protected Tasks" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Protected Tasks" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Tareas protegidas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "受保护任务" } }
+      }
+    },
+    "PT Safety Result" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "PT Safety Result" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Resultado de seguridad PT" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "PT 安全结果" } }
+      }
+    },
+    "PT Safety Status" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "PT Safety Status" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Estado de seguridad PT" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "PT 安全状态" } }
+      }
+    },
+    "Query Availability" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Query Availability" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Disponibilidad de la consulta" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查询可用性" } }
+      }
+    },
+    "Rule Status" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Rule Status" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Estado de las reglas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "规则状态" } }
+      }
+    },
+    "Safety Status" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Safety Status" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Estado de seguridad" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "安全状态" } }
+      }
+    },
+    "Select Active Server" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Select Active Server" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Seleccionar servidor activo" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请选择当前服务器" } }
+      }
+    },
+    "Stale" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Stale" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Desactualizado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "数据已过期" } }
+      }
+    },
+    "Summary" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Summary" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Resumen" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "摘要" } }
+      }
+    },
+    "Timed Out" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Timed Out" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Tiempo agotado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请求超时" } }
+      }
+    },
+    "Total Tasks" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Total Tasks" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Total de tareas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "总任务数" } }
+      }
+    },
+    "Tracker Errors" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tracker Errors" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Errores del tracker" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Tracker 错误" } }
+      }
+    },
+    "Transfer Status" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Transfer Status" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Estado de transferencias" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "传输状态" } }
+      }
+    },
+    "Turtle Mode Enabled" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Turtle Mode Enabled" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Modo tortuga activado" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "限速模式已开启" } }
+      }
+    },
+    "Unavailable" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unavailable" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No disponible" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "不可用" } }
+      }
+    },
+    "Unknown" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unknown" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Desconocido" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未知" } }
+      }
+    },
+    "Unsafe" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unsafe" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Inseguro" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "不安全" } }
+      }
+    },
+    "Unsupported" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unsupported" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No compatible" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "不支持" } }
+      }
+    },
+    "Upload Rate (B/s)" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Upload Rate (B/s)" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Velocidad de subida (B/s)" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "上传速率 (B/s)" } }
+      }
+    },
+    "Upload Speed" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Upload Speed" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Velocidad de subida" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "上传速度" } }
+      }
+    },
+    "Verified Safe" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Verified Safe" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Verificado como seguro" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已验证安全" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -102,3 +102,27 @@ For `.github/workflows/ci-ios.yml`:
 - **Core package test gate**: `-scheme PurePTCoreTests -destination 'platform=iOS Simulator,name=iPhone 16' test`
 - **Isolation**: PR simulator builds must require zero signing certificates or App Store Connect
   credentials, and must leave the existing macOS `ci.yml` and `release.yml` untouched.
+
+### Siri, App Intents & Shortcuts Release Checklist (`#392`)
+
+Before shipping an iOS/iPadOS release, verify on both **iPhone** and **iPad**:
+
+- [ ] All four read-only actions appear in Shortcuts (`Get Transfer Status`, `Check Errors`,
+  `Check PT Safety`, `Check H&R Protection`), with no pause/resume/reannounce/remove/switch-server
+  or settings-mutation actions exposed.
+- [ ] English phrases (`"Check PurePT status"`, `"Check PurePT errors"`,
+  `"Check PurePT PT safety"`, `"Check PurePT H and R protection"`) and Simplified Chinese phrases
+  (`"检查 PurePT 状态"`, `"检查 PurePT 异常"`, `"检查 PurePT PT 安全"`, `"检查 PurePT H&R 保护"`)
+  invoke the matching intent via Siri.
+- [ ] Cold launch via Siri/Shortcuts returns spoken dialog, snippet UI, and structured output
+  without opening the main PurePT window; only an explicit tap on `Open Errors in PurePT`
+  opens `purept://errors` onto the filtered Errors list.
+- [ ] Chained Shortcuts consume structured output fields (`availability`, `observedAt`, rates,
+  counts, `safetyStatus`, `dhtState`/`pexState`/`lpdState`, `ruleStatus`, `protectedTaskCount`,
+  `nearestRemainingSeconds`, `nearestObligationSummary`) matching in-app values and units.
+- [ ] Locked-device / unauthenticated execution prompts for local authentication and reveals zero
+  server names, addresses, torrent names, tracker hosts, paths, raw errors, or credentials.
+- [ ] Missing server profile prompts to select a server (never falls back to localhost); unknown
+  or disabled H&R rules are distinguished from zero protected tasks.
+- [ ] Behavior is identical with **Apple Intelligence disabled** and without a Pro purchase or
+  account.

@@ -732,6 +732,32 @@ final class MobileShellModel {
     lastActionError = nil
   }
 
+  /// Handles read-only `purept://` deep links opened explicitly by the user from Shortcuts or Siri.
+  @discardableResult
+  func handleIncomingURL(_ url: URL) -> MobileShellSection? {
+    guard case .success(let action) = PurePTURLRouter.parse(url) else {
+      return nil
+    }
+    switch action {
+    case .openErrors:
+      if !taskController.isCommandPending {
+        resetInspector()
+      }
+      transferBrowser.setSearchQuery("")
+      transferBrowser.setFilter(.errors)
+      if let saved = savedServer, saved.credentialLoadWarning == nil {
+        Task {
+          await transferBrowser.refreshNow(forceFullSync: true)
+        }
+      }
+      return .transfers
+    case .openMainWindow, .openStatus:
+      return .transfers
+    case .openCreateTorrent, .openAddTorrent:
+      return nil
+    }
+  }
+
   /// Executes a connectivity probe against the injected backend factory.
   func runBackendProbe(profile: ServerProfile? = nil) async {
     let targetProfile = profile ?? StubTorrentBackend.defaultProfile

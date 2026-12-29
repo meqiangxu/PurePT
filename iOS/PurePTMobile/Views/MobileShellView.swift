@@ -135,6 +135,16 @@ struct MobileShellView: View {
         closeInspectedTask(in: layoutMode)
       }
     }
+    .onOpenURL { url in
+      if let targetSection = model.handleIncomingURL(url) {
+        navigation.selectSection(targetSection)
+        if targetSection == .transfers && !model.taskController.isCommandPending
+          && model.inspectedTorrentID == nil
+        {
+          navigation.clearInspectedTask()
+        }
+      }
+    }
   }
 
   @ViewBuilder
