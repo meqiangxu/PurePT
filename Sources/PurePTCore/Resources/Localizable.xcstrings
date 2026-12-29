@@ -54693,6 +54693,292 @@
         }
       }
     },
+    "%@ (%lld custom header(s))": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld custom header(s))"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld encabezado(s) personalizado(s))"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（%lld 个自定义请求头）"
+          }
+        }
+      }
+    },
+    "%lld push channel(s) remain paused until you enter fresh secrets or confirm their existing destination in Push & Webhooks.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld push channel(s) remain paused until you enter fresh secrets or confirm their existing destination in Push & Webhooks."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld canal(es) push permanecen en pausa hasta que introduzcas nuevas credenciales o confirmes su destino existente en Push y Webhooks."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个推送通道仍处于暂停状态，请前往“推送与 Webhook”输入新凭据或确认现有目标地址。"
+          }
+        }
+      }
+    },
+    "Bark destination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark destination"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destino de Bark"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark 目标地址"
+          }
+        }
+      }
+    },
+    "Confirm Stored Destination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Stored Destination"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmar destino guardado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认已保存的目标地址"
+          }
+        }
+      }
+    },
+    "Inspect Stored Destination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Stored Destination"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspeccionar destino guardado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看已保存的目标地址"
+          }
+        }
+      }
+    },
+    "ntfy destination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ntfy destination"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destino de ntfy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ntfy 目标地址"
+          }
+        }
+      }
+    },
+    "Paused after restore. Enter fresh secrets below and save, or inspect and confirm the existing Keychain destination.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore. Enter fresh secrets below and save, or inspect and confirm the existing Keychain destination."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras la restauración. Introduce nuevas credenciales abajo y guarda, o inspecciona y confirma el destino existente del llavero."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停。请在下方输入新凭据并保存，或查看并确认现有的钥匙串目标地址。"
+          }
+        }
+      }
+    },
+    "Paused after restore. Enter fresh secrets or confirm its existing destination first.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore. Enter fresh secrets or confirm its existing destination first."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras la restauración. Introduce nuevas credenciales o confirma primero su destino existente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停。请先输入新凭据或确认现有目标地址。"
+          }
+        }
+      }
+    },
+    "Post-restore destination review": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Post-restore destination review"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisión de destino tras la restauración"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后目标地址核对"
+          }
+        }
+      }
+    },
+    "Pushover destination stored in Keychain": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pushover destination stored in Keychain"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destino de Pushover guardado en el llavero"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串中已保存的 Pushover 目标"
+          }
+        }
+      }
+    },
+    "Review…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对…"
+          }
+        }
+      }
+    },
+    "Telegram bot destination stored in Keychain": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram bot destination stored in Keychain"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destino del bot de Telegram guardado en el llavero"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串中已保存的 Telegram 机器人目标"
+          }
+        }
+      }
+    },
+    "Webhook destination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Webhook destination"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destino de Webhook"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Webhook 目标地址"
+          }
+        }
+      }
+    },
     "No server is selected in PurePT. Open PurePT to add and select a server.": {
       "localizations": {
         "en": {

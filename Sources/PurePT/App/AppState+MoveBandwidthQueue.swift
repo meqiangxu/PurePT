@@ -801,14 +801,60 @@ extension AppState {
     }
   }
 
-  private func prepareTorrentAdd(epoch: Int, paused: Bool, showSafetyWarning: Bool) async throws {
+  private final class SafetyCheckLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didReject = false
+
+    func markRejected() {
+      lock.withLock { didReject = true }
+    }
+
+    var isRejected: Bool {
+      lock.withLock { didReject }
+    }
+  }
+
+  private func prepareTorrentAdd(
+    epoch: Int,
+    paused: Bool,
+    showSafetyWarning: Bool,
+    canEnforceSafety: TorrentAddCheck? = nil
+  ) async throws {
     guard await syncClientProfileIfNeeded(for: epoch) else {
       throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
     }
+    let latch = SafetyCheckLatch()
+    let latchedSafetyCheck: TorrentAddCheck?
+    if let canEnforceSafety {
+      let check: TorrentAddCheck = {
+        if latch.isRejected { return false }
+        let allowed = await canEnforceSafety()
+        if !allowed {
+          latch.markRejected()
+        }
+        return allowed
+      }
+      latchedSafetyCheck = check
+    } else {
+      latchedSafetyCheck = nil
+    }
+    if let latchedSafetyCheck, !(await latchedSafetyCheck()) {
+      throw CancellationError()
+    }
     guard !paused, ptSafeModeEnabled else { return }
-    let isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+    let isSafe: Bool
+    if let latchedSafetyCheck {
+      isSafe = await BackendProfileBinding.withSubmissionCheck(latchedSafetyCheck) {
+        await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      }
+    } else {
+      isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+    }
     guard epoch == connectionEpoch else { throw TransmissionRPCError.profileChanged }
     guard isSafe else {
+      if latch.isRejected {
+        throw CancellationError()
+      }
       let error = PTSafeModeGuardError.blockedAdd(
         unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
       )
@@ -830,11 +876,17 @@ extension AppState {
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
+    canEnforceSafety: TorrentAddCheck? = nil,
     canSubmit: TorrentAddCheck? = nil,
     isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
+    try await prepareTorrentAdd(
+      epoch: epoch,
+      paused: paused,
+      showSafetyWarning: showSafetyWarning,
+      canEnforceSafety: canEnforceSafety
+    )
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
@@ -871,11 +923,17 @@ extension AppState {
     autoManaged: Bool? = nil,
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
+    canEnforceSafety: TorrentAddCheck? = nil,
     canSubmit: TorrentAddCheck? = nil,
     isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
+    try await prepareTorrentAdd(
+      epoch: epoch,
+      paused: paused,
+      showSafetyWarning: showSafetyWarning,
+      canEnforceSafety: canEnforceSafety
+    )
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil

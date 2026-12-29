@@ -73,8 +73,9 @@ public struct BackendProfileBinding: Equatable, Sendable {
   /// Runs `operation` with a task-local guard revalidated before each outgoing RPC and retry.
   public static func withSubmissionCheck<T: Sendable>(
     _ check: @escaping @Sendable () async -> Bool,
+    isolation: isolated (any Actor)? = #isolation,
     operation: () async throws -> T
-  ) async throws -> T {
+  ) async rethrows -> T {
     let parentCheck = submissionAllowed
     let combined: @Sendable () async -> Bool = {
       if let parentCheck, !(await parentCheck()) {
@@ -82,7 +83,9 @@ public struct BackendProfileBinding: Equatable, Sendable {
       }
       return await check()
     }
-    return try await $submissionAllowed.withValue(combined, operation: operation)
+    return try await $submissionAllowed.withValue(
+      combined, operation: operation, isolation: isolation
+    )
   }
 
   /// Throws `TransmissionRPCError.profileChanged` if `backend` no longer matches this binding.

@@ -785,6 +785,52 @@ struct QBittorrentBackendTests {
     #expect(transport.requests().filter { $0.path.hasSuffix("/auth/login") }.count == 1)
   }
 
+  @Test("Transfer status discards qB rows collected before a tracker probe reauthenticates")
+  func mobileTrackerReauth() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "mobile-reauth")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = makeQBitProfile(username: "reader", password: "")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.saveProfiles([profile])
+    let transport = MockQBitTransport { request, calls in
+      let url = try #require(request.url)
+      let restarted = calls.filter { $0.path.hasSuffix("/auth/login") }.count > 1
+      let json: String
+      switch url.lastPathComponent {
+      case "login": json = "Ok."
+      case "preferences": json = "{}"
+      case "speedLimitsMode": json = restarted ? "0" : "1"
+      case "version": json = "v5.0.0"
+      case "webapiVersion": json = "2.11.0"
+      case "maindata":
+        if restarted {
+          json = #"{"rid":2,"full_update":true,"torrents":{}}"#
+        } else {
+          let hash = String(repeating: "a", count: 40)
+          json = """
+            {"rid":1,"full_update":true,"torrents":{"\(hash)":{"state":"uploading",
+             "trackers_count":1,"tracker":"","upspeed":50,"dlspeed":0}}}
+            """
+        }
+      case "trackers":
+        if !restarted { return makeQBitJSONResponse(url: url, statusCode: 403, json: "") }
+        json = "[]"
+      default:
+        Issue.record("Unexpected request")
+        json = "{}"
+      }
+      return makeQBitJSONResponse(url: url, json: json)
+    }
+    let result = await MobileReadOnlyQueryService(
+      store: store, backendFactory: { QBittorrentBackend(profile: $0, transport: transport) }
+    ).getTransferStatus()
+    #expect(result.availability == .empty)
+    #expect(result.isTurtleModeEnabled == false)
+    #expect(result.totalTaskCount == 0)
+    #expect(result.uploadSpeedBytesPerSecond == 0)
+    #expect(transport.requests().filter { $0.path.hasSuffix("/sync/maindata") }.count == 2)
+  }
+
   @Test("Direct H&R overrides use complete qB summaries without per-task inspection")
   func mobileCompleteRuleInventory() async throws {
     let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "mobile-rules")
@@ -869,9 +915,14 @@ struct QBittorrentBackendTests {
         return makeQBitJSONResponse(url: url, json: json)
       }
       let count = calls.filter { $0.path.hasSuffix("/torrents/trackers") }.count
+      if count == 3 {
+        return makeQBitJSONResponse(
+          url: url, json: #"[{"url":"https://a.test/announce","status":2,"tier":0}]"#)
+      }
+      if count == 4 { throw URLError(.timedOut) }
       let json = """
         [{"url":"https://a.test/announce","status":2,"tier":0},
-         {"url":"https://b.test/announce","status":\(count == 1 ? 2 : 4),"tier":1}]
+         {"url":"https://b.test/announce","status":\(count == 2 ? 4 : 2),"tier":1}]
         """
       return makeQBitJSONResponse(url: url, json: json)
     }
@@ -884,6 +935,16 @@ struct QBittorrentBackendTests {
     #expect(browser.visibleRows.isEmpty)
     await browser.refreshNow(forceFullSync: true)
     #expect(browser.visibleRows.count == 1)
+    let lastVerified = browser.freshnessState.lastUpdatedDate
+    for _ in 0..<2 {
+      await browser.refreshNow(forceFullSync: true)
+      #expect(browser.freshnessState.isStale)
+      #expect(browser.freshnessState.lastUpdatedDate == lastVerified)
+      #expect(browser.visibleRows.count == 1)
+    }
+    await browser.refreshNow(forceFullSync: true)
+    #expect(!browser.freshnessState.isStale)
+    #expect(browser.visibleRows.isEmpty)
   }
 
   @Test("Mobile errors verify secondary trackers beyond the summary probe limit")

@@ -211,6 +211,17 @@ struct BackupSettingsSection: View {
           .controlSize(.mini)
         }
       }
+      if !appState.restoreSafetyHold.heldPushChannelIDs.isEmpty {
+        Text(
+          L10n.format(
+            "%lld push channel(s) remain paused until you enter fresh secrets or confirm their "
+              + "existing destination in Push & Webhooks.",
+            Int64(appState.restoreSafetyHold.heldPushChannelIDs.count)
+          )
+        )
+        .font(.caption2)
+        .foregroundStyle(.orange)
+      }
     }
     .padding(10)
     .background(Color.orange.opacity(0.08))

@@ -1415,4 +1415,448 @@ struct SettingsBackupAppStateTests {
     #expect(appState.connectionState.isConnected)
     #expect(await rpc.totalRequests(for: "a-unset.local") == 0)
   }
+
+  private actor RecordingWebhookTransport: PushHTTPTransport {
+    private var requestedURLs: [String] = []
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let urlString = request.url?.absoluteString ?? ""
+      requestedURLs.append(urlString)
+      let response =
+        HTTPURLResponse(
+          url: request.url ?? URL(fileURLWithPath: "/"),
+          statusCode: 200,
+          httpVersion: nil,
+          headerFields: nil
+        ) ?? URLResponse()
+      return (Data("{}".utf8), response)
+    }
+
+    func allURLs() -> [String] { requestedURLs }
+    func reset() { requestedURLs.removeAll() }
+  }
+
+  @Test("Restored push channel never dispatches to edited or orphaned recipient after relaunch")
+  func restoredPushChannelBlocksUnrelatedRecipient() async throws {
+    let tempDir = try makeTempDir("push-reused-uuid")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "backup-push-reused-uuid")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let pushSecrets = InMemoryCredentialStore()
+    let pushTransport = RecordingWebhookTransport()
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups", isDirectory: true)
+    )
+    let rssFileURL = tempDir.appendingPathComponent("rss-feeds.json")
+
+    func makeState() -> AppState {
+      AppState(
+        transport: CountingRPCTransport(),
+        userDefaults: defaults,
+        autoStartPolling: false,
+        notificationDeliverer: CountingNotificationDeliverer(),
+        credentialStore: creds,
+        rssCredentialStore: creds,
+        rssFileURL: rssFileURL,
+        pushSecretStore: pushSecrets,
+        pushTransport: pushTransport,
+        backupStorage: backupStorage
+      )
+    }
+
+    let channelID = UUID()
+    let recipientAURL = "https://recipient-a.example.invalid/hook/token-a"
+    let recipientBURL = "https://recipient-b.example.invalid/hook/token-b"
+    let recipientASecrets = PushChannelSecrets(
+      webhookURL: recipientAURL,
+      webhookCustomHeaders: [PushWebhookHeader(name: "X-Target", value: "alpha")]
+    )
+    let recipientBSecrets = PushChannelSecrets(
+      webhookURL: recipientBURL,
+      webhookCustomHeaders: [PushWebhookHeader(name: "X-Target", value: "beta")]
+    )
+
+    let initialState = makeState()
+    let originalChannel = PushChannelConfig(
+      id: channelID,
+      name: "Recipient A",
+      kind: .genericWebhook,
+      isEnabled: true,
+      webhookPreset: .standard,
+      webhookPayloadTemplate: "{\"recipient\":\"a\",\"title\":\"{{title}}\"}"
+    )
+    initialState.pushNotificationSettings.isEnabled = true
+    try initialState.savePushChannel(originalChannel, secrets: recipientASecrets)
+    _ = try await initialState.createSettingsBackup(
+      password: "PushPassword#1", iterations: Self.testIterations
+    ).get()
+    let activeAURL = try #require(backupStorage.activeArchiveURL())
+    let backupAURL = tempDir.appendingPathComponent("backup-a.pureptbackup")
+    try FileManager.default.copyItem(at: activeAURL, to: backupAURL)
+
+    // Edit same UUID to point to recipient B with changed name and template.
+    let editedChannel = PushChannelConfig(
+      id: channelID,
+      name: "Recipient B",
+      kind: .genericWebhook,
+      isEnabled: true,
+      webhookPreset: .standard,
+      webhookPayloadTemplate: "{\"recipient\":\"b\",\"title\":\"{{title}}\"}"
+    )
+    try initialState.savePushChannel(editedChannel, secrets: recipientBSecrets)
+    let savedBSecretJSON = try #require(try pushSecrets.loadSecret(forKey: channelID.uuidString))
+
+    // Restore backup A with Use Backup.
+    let preview = try await initialState.previewSettingsRestore(
+      at: backupAURL, password: "PushPassword#1"
+    ).get()
+    _ = try await initialState.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    #expect(initialState.restoreSafetyHold.holdOutgoingNotifications)
+    #expect(initialState.restoreSafetyHold.isPushChannelHeld(channelID))
+    #expect(try pushSecrets.loadSecret(forKey: channelID.uuidString) == savedBSecretJSON)
+
+    // Relaunch and release global notification hold.
+    let relaunched = makeState()
+    #expect(relaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    relaunched.releaseRestoredNotificationsHold()
+    #expect(!relaunched.restoreSafetyHold.holdOutgoingNotifications)
+    #expect(relaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+
+    // Repeat import before metadata edits is matched, idempotent, and keeps hold + Keychain.
+    let repeatPreview = try await relaunched.previewSettingsRestore(
+      at: backupAURL, password: "PushPassword#1"
+    ).get()
+    #expect(repeatPreview.diffItems.first { $0.id == "pushNotifications" }?.status == .matched)
+    _ = try await relaunched.commitSettingsRestore(
+      preview: repeatPreview, conflictChoices: [:], acknowledgedWeakeningIDs: []
+    ).get()
+    #expect(relaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    #expect(try pushSecrets.loadSecret(forKey: channelID.uuidString) == savedBSecretJSON)
+
+    // Metadata edits, toggling enabled, and test send must neither clear hold nor reach B.
+    relaunched.setPushChannelEnabled(false, id: channelID)
+    relaunched.setPushChannelEnabled(true, id: channelID)
+    var renamed = originalChannel
+    renamed.name = "Renamed Still Held"
+    relaunched.savePushChannelMetadata(renamed)
+    #expect(relaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+
+    let event = PushNotificationEvent(
+      eventType: .downloadCompleted,
+      severity: .info,
+      serverID: UUID(),
+      serverName: "TestServer",
+      torrentName: "Example.Torrent",
+      title: "Done",
+      subtitle: "TestServer",
+      body: "Completed"
+    )
+    relaunched.enqueuePushEvents([event])
+    await relaunched.waitForPendingPushDeliveriesForTesting()
+    let testResult = await relaunched.sendTestPushNotification(for: channelID)
+    #expect(!testResult.succeeded)
+    #expect(await pushTransport.allURLs().isEmpty)
+
+    // Saving fresh secrets releases the hold and delivers strictly to recipient A.
+    try relaunched.savePushChannel(originalChannel, secrets: recipientASecrets)
+    #expect(!relaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    relaunched.enqueuePushEvents([event])
+    await relaunched.waitForPendingPushDeliveriesForTesting()
+    let urlsAfterFreshSecrets = await pushTransport.allURLs()
+    #expect(urlsAfterFreshSecrets == [recipientAURL])
+    #expect(!urlsAfterFreshSecrets.contains { $0.contains("recipient-b") })
+
+    // Orphaned Keychain item scenario: remove channel via restore, then restore backup A again.
+    await pushTransport.reset()
+    let emptyPayload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(isEnabled: false, channels: []),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: []
+    )
+    let emptyStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("empty-backups", isDirectory: true)
+    )
+    _ = try emptyStorage.writeAndVerifyGeneration(
+      payload: emptyPayload, password: "PushPassword#1", iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let emptyArchiveURL = try #require(emptyStorage.activeArchiveURL())
+    let removePreview = try await relaunched.previewSettingsRestore(
+      at: emptyArchiveURL, password: "PushPassword#1"
+    ).get()
+    _ = try await relaunched.commitSettingsRestore(
+      preview: removePreview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    try pushSecrets.saveSecret(savedBSecretJSON, forKey: channelID.uuidString)
+
+    let restoreOrphanPreview = try await relaunched.previewSettingsRestore(
+      at: backupAURL, password: "PushPassword#1"
+    ).get()
+    _ = try await relaunched.commitSettingsRestore(
+      preview: restoreOrphanPreview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    let orphanRelaunched = makeState()
+    #expect(orphanRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    orphanRelaunched.releaseRestoredNotificationsHold()
+    orphanRelaunched.enqueuePushEvents([event])
+    await orphanRelaunched.waitForPendingPushDeliveriesForTesting()
+    #expect(await pushTransport.allURLs().isEmpty)
+
+    // Summary redacts path/token/headers; explicit confirmation allows dispatch.
+    let summary = try orphanRelaunched.loadPushChannelDestinationSummary(for: channelID)
+    #expect(summary.contains("https://recipient-b.example.invalid"))
+    #expect(!summary.contains("token-b"))
+    #expect(!summary.contains("beta"))
+    orphanRelaunched.confirmRestoredPushChannelDestination(id: channelID)
+    #expect(!orphanRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    orphanRelaunched.enqueuePushEvents([event])
+    await orphanRelaunched.waitForPendingPushDeliveriesForTesting()
+    #expect(await pushTransport.allURLs() == [recipientBURL])
+
+    // Corrupt safety hold recovery keeps push channels held after releasing connections hold.
+    defaults.set(Data("{corrupt".utf8), forKey: AppPersistenceKeys.restoreSafetyHold)
+    let corruptRelaunched = makeState()
+    await corruptRelaunched.waitForInitialRSSLoad()
+    #expect(corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
+    #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    corruptRelaunched.releaseRestoredConnectionsHold()
+    #expect(!corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
+    #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+  }
+
+  private final class ACLDeniedSavePushSecretStore: PushSecretStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+    private var denySaveKeys: Set<String> = []
+    private(set) var replaceCallCount = 0
+
+    func seed(_ value: String, forKey key: String, denySave: Bool) {
+      lock.withLock {
+        storage[key] = value
+        if denySave { denySaveKeys.insert(key) }
+      }
+    }
+
+    func loadSecret(forKey key: String) throws -> String? {
+      try lock.withLock {
+        if denySaveKeys.contains(key) {
+          throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+        }
+        return storage[key]
+      }
+    }
+
+    func saveSecret(_ secret: String, forKey key: String) throws {
+      try lock.withLock {
+        if denySaveKeys.contains(key) {
+          throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+        }
+        storage[key] = secret
+      }
+    }
+
+    func replaceSecret(_ secret: String, forKey key: String) throws {
+      lock.withLock {
+        replaceCallCount += 1
+        denySaveKeys.remove(key)
+        storage[key] = secret
+      }
+    }
+
+    func deleteSecret(forKey key: String) throws {
+      lock.withLock {
+        storage.removeValue(forKey: key)
+        denySaveKeys.remove(key)
+      }
+    }
+  }
+
+  @Test("Preview credential list and ACL-denied held channel replacement stay aligned")
+  func previewCredentialsAndACLDeniedReplacement() async throws {
+    let channelChanged = PushChannelConfig(
+      id: UUID(), name: "Changed", kind: .genericWebhook, isEnabled: true
+    )
+    let channelSecretMatch = PushChannelConfig(
+      id: UUID(), name: "Same Meta With Secret", kind: .genericWebhook, isEnabled: true
+    )
+    let live = LiveSettingsSnapshot(
+      serverProfiles: [
+        ServerProfile(
+          id: UUID(),
+          name: "Existing",
+          host: "127.0.0.1",
+          port: 9091,
+          rpcPath: "/transmission/rpc",
+          useHTTPS: false,
+          username: "",
+          password: ""
+        )
+      ],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: PushNotificationSettings(
+        isEnabled: true,
+        channels: [channelSecretMatch],
+        cooldownMinutes: 15
+      ),
+      generalPreferences: BackupGeneralPreferences(),
+      pushChannelIDsWithSecrets: [channelSecretMatch.id]
+    )
+    // Intentionally omit channelChanged from payload.credentialsRequiringReentry while keeping
+    // channelSecretMatch in channelIDsRequiringSecrets to verify both appear in preview.
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(
+        isEnabled: true,
+        channels: [channelChanged, channelSecretMatch],
+        cooldownMinutes: 5,
+        channelIDsRequiringSecrets: [channelSecretMatch.id]
+      ),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .pushChannelSecret,
+          targetID: channelSecretMatch.id,
+          displayName: channelSecretMatch.name
+        )
+      ]
+    )
+    let tempDir = try makeTempDir("push-acl-replace")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let storage = SettingsBackupStorage(directoryURL: tempDir.appendingPathComponent("backups"))
+    _ = try storage.writeAndVerifyGeneration(
+      payload: payload, password: "PushPassword#2", iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(storage.activeArchiveURL())
+    let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "PushPassword#2", liveSnapshot: live
+    )
+    let keepLocalItems = SettingsRestoreSheet.previewCredentialsRequiringReentry(
+      in: preview, conflictChoices: ["pushNotifications": .keepLocal]
+    )
+    #expect(keepLocalItems.isEmpty)
+
+    let useBackupItems = SettingsRestoreSheet.previewCredentialsRequiringReentry(
+      in: preview, conflictChoices: ["pushNotifications": .useBackup]
+    )
+    #expect(
+      Set(useBackupItems.filter { $0.kind == .pushChannelSecret }.map(\.targetID))
+        == [channelChanged.id, channelSecretMatch.id]
+    )
+
+    // Held channels must route fresh-secret saves through replaceSecret (allowACLReset: true).
+    #expect(
+      PushChannelEditorSheet.shouldReplaceSecrets(
+        didFailLoadingSecrets: false,
+        isHeldAfterRestore: true,
+        hasCredentialFailure: false,
+        hasDestinationSummaryError: false
+      ))
+    #expect(
+      PushChannelEditorSheet.shouldReplaceSecrets(
+        didFailLoadingSecrets: false,
+        isHeldAfterRestore: false,
+        hasCredentialFailure: true,
+        hasDestinationSummaryError: false
+      ))
+    #expect(
+      PushChannelEditorSheet.shouldReplaceSecrets(
+        didFailLoadingSecrets: false,
+        isHeldAfterRestore: false,
+        hasCredentialFailure: false,
+        hasDestinationSummaryError: true
+      ))
+    #expect(
+      !PushChannelEditorSheet.shouldReplaceSecrets(
+        didFailLoadingSecrets: false,
+        isHeldAfterRestore: false,
+        hasCredentialFailure: false,
+        hasDestinationSummaryError: false
+      ))
+
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "backup-push-acl-replace")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let aclStore = ACLDeniedSavePushSecretStore()
+    aclStore.seed(
+      "{\"webhookURL\":\"https://old.example/hook\"}", forKey: channelChanged.id.uuidString,
+      denySave: true)
+    let appState = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: aclStore
+    )
+    appState.pushNotificationSettings = PushNotificationSettings(
+      isEnabled: true, channels: [channelChanged]
+    )
+    appState.restoreSafetyHold = RestoreSafetyHoldState(
+      heldPushChannelIDs: [channelChanged.id],
+      holdOutgoingNotifications: false,
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .pushChannelSecret, targetID: channelChanged.id, displayName: channelChanged.name
+        )
+      ]
+    )
+    appState.restoreSafetyHold.save(to: defaults)
+
+    let freshSecrets = PushChannelSecrets(webhookURL: "https://fresh.example.invalid/hook")
+    #expect(throws: KeychainCredentialStoreError.self) {
+      try appState.savePushChannel(channelChanged, secrets: freshSecrets)
+    }
+    #expect(appState.restoreSafetyHold.isPushChannelHeld(channelChanged.id))
+
+    try appState.replacePushChannel(channelChanged, secrets: freshSecrets)
+    #expect(aclStore.replaceCallCount == 1)
+    #expect(!appState.restoreSafetyHold.isPushChannelHeld(channelChanged.id))
+    #expect(
+      !appState.restoreSafetyHold.credentialsRequiringReentry.contains {
+        $0.kind == .pushChannelSecret && $0.targetID == channelChanged.id
+      }
+    )
+  }
 }

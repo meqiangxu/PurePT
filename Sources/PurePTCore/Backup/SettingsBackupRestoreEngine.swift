@@ -829,10 +829,19 @@ public enum SettingsBackupRestoreEngine: Sendable {
       useBackupPush
       ? payload.pushNotifications.toPushNotificationSettings()
       : live.pushNotifications
+    var heldPushChannelIDs = Set<UUID>()
     if useBackupPush {
+      let liveChannelsByID = Dictionary(
+        live.pushNotifications.channels.map { ($0.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
       let secretChannelSet = Set(payload.pushNotifications.channelIDsRequiringSecrets)
-      for channel in payload.pushNotifications.channels where secretChannelSet.contains(channel.id)
-      {
+      for channel in payload.pushNotifications.channels
+      where liveChannelsByID[channel.id] != channel || secretChannelSet.contains(channel.id) {
+        // Hold every restored channel whose metadata changed, is absent locally,
+        // or had a secret at backup time so it cannot silently reuse an existing
+        // or orphaned Keychain item.
+        heldPushChannelIDs.insert(channel.id)
         credentialItems.append(
           CredentialReentryItem(
             kind: .pushChannelSecret,
@@ -857,6 +866,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
     let safetyHoldState = RestoreSafetyHoldState(
       heldProfileIDs: heldProfileIDs,
       heldRSSFeedIDs: heldRSSFeedIDs,
+      heldPushChannelIDs: heldPushChannelIDs,
       holdWatchFolder: holdWatchFolder,
       holdOutgoingNotifications: holdNotifications,
       restoredAt: now,

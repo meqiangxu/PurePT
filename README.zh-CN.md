@@ -343,6 +343,8 @@ open ./PurePT.app
 - **macOS 桌面小组件（`PurePTWidget`）：**
   提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc 或未配置描述文件的发布包不包含 `PurePTWidgetExtension.appex`。Homebrew 使用同一份发布版 DMG。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。WidgetKit 权限模板（`Extensions/Widget/PurePT.entitlements`、`Extensions/Widget/PurePTWidget.entitlements`）仅声明 `com.apple.security.application-groups`，**不会**为应用或辅助工具配置共享 Keychain Access Group。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
 - **Raycast 扩展（`Extensions/Raycast`）：**
+  **安装：** [从 Raycast Store 安装 PurePT 扩展](https://raycast.com/qiangxu2/purept)。需安装 PurePT macOS 版，并确保本机可使用其内置 `purept` CLI。
+
   通过本机 `purept` CLI 与 `purept://` 路由提供 **5 个命令**（**不包含**通用种子搜索功能）：
   - `status`（**PurePT Status**）— 实时速率、PT Safe Mode 状态、错误计数与 H&amp;R 倒计时。
   - `errors`（**PurePT Tracker Errors**）— 脱敏后的 Tracker 与本地种子错误诊断。
@@ -350,7 +352,7 @@ open ./PurePT.app
   - `reannounce-errors`（**Re-announce Errored Torrents**）— 对报错种子执行带冷却限流的重新汇报。
   - `add-torrent`（**Add Torrent to PurePT**）— 通过 `purept add` 添加 `magnet:?`、`http://`/`https://` 或本地 `.torrent` 文件（`magnet:?`/`http://`/`https://` 亦可直接通过 `purept://add` 打开）。
 
-  可选扩展设置项：`cliPath`（默认查找 `PurePT.app/Contents/Helpers/purept` 或 `PATH`）与 `defaultServer`（服务器名称或 UUID）。导入步骤见 [`Extensions/Raycast/README.md#development--offline-verification`](Extensions/Raycast/README.md#development--offline-verification)（在 `Extensions/Raycast` 目录执行 `npm install` 后，使用 Raycast 的 **Import Extension** 命令导入）。
+  可选扩展设置项：`cliPath`（默认查找 `PurePT.app/Contents/Helpers/purept` 或 `PATH`）与 `defaultServer`（服务器名称或 UUID）。本地开发及手动导入步骤见 [`Extensions/Raycast/README.md#development--offline-verification`](Extensions/Raycast/README.md#development--offline-verification)。
 
 **钥匙串访问与无头 MCP 宿主：**
 - **默认发布流水线与自定义签名配置的区别：** 无论 `.github/workflows/release.yml` 还是 `Scripts/bundle_app.sh`，当前均**不会**为 `PurePT.app`、`Contents/Helpers/purept` 或 `Contents/Helpers/purept-mcp` 写入 `keychain-access-groups` 权限——即便启用了 Developer ID 签名与 WidgetKit App Group 描述文件也是如此（`bundle_app.sh` 签发辅助工具时不传 `--entitlements`，`Extensions/Widget/*.entitlements` 亦仅声明 `com.apple.security.application-groups`）。`KeychainCredentialStore` **仅**在你于默认发布流程之外自行使用带匹配 `keychain-access-groups`（`<TEAM_ID>.com.purept.shared`）权限的证书/描述文件对主应用与各个辅助工具分别签名时，才会启用 Data Protection Keychain 共享。单独设置 `PUREPT_KEYCHAIN_ACCESS_GROUP` 仅指定查询的组名，**不会**授予权限（缺少权限时会回退至登录钥匙串）。

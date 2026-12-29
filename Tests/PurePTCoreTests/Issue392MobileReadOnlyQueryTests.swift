@@ -604,6 +604,43 @@ struct Issue392MobileReadOnlyQueryTests {
     #expect(status.activeTaskCount == nil)
   }
 
+  @Test("Transfer status rechecks Turtle Mode after a Transmission session rotation")
+  func transferSessionRotation() async throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.11")
+    let store = try makeStore(profiles: [profile])
+    for rotateAgain in [false, true] {
+      let transport = CoreMockRPCTransport { index, _, method, _ in
+        if index == 0 || index == 2 || (rotateAgain && index == 4) {
+          let headers = ["X-Transmission-Session-Id": "session-\(index)"]
+          return (Data(), makeHTTPResponse(statusCode: 409, headers: headers))
+        }
+        let json: String
+        if method == "session-get" {
+          json = """
+            {"result":"success","arguments":{"alt-speed-enabled":\(index == 1)}}
+            """
+        } else {
+          #expect(method == "torrent-get")
+          json = #"{"result":"success","arguments":{"torrents":[]}}"#
+        }
+        return (Data(json.utf8), makeHTTPResponse())
+      }
+      let result = await MobileReadOnlyQueryService(
+        store: store, backendFactory: { TransmissionRPCClient(profile: $0, transport: transport) }
+      ).getTransferStatus()
+      if rotateAgain {
+        #expect(result.availability == .unknown)
+        #expect(result.isTurtleModeEnabled == nil)
+        #expect(result.totalTaskCount == nil)
+      } else {
+        #expect(result.availability == .empty)
+        #expect(result.isTurtleModeEnabled == false)
+        #expect(result.totalTaskCount == 0)
+      }
+      #expect(transport.calls.count == (rotateAgain ? 6 : 5))
+    }
+  }
+
   @Test("Removing the server during session-get prevents the subsequent torrent request")
   func revokeDuringQuery() async throws {
     let profile = ServerProfile(name: "First", host: "198.51.100.11")

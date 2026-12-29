@@ -181,6 +181,11 @@ public struct SettingsRestoreCommitter: Sendable {
 
     var hold = plan.safetyHoldState
     hold.retainPendingReviews(from: RestoreSafetyHoldState.load(from: userDefaults))
+    let survivingPushChannelIDs = Set(plan.finalPushNotifications.channels.map(\.id))
+    hold.heldPushChannelIDs.formIntersection(survivingPushChannelIDs)
+    hold.credentialsRequiringReentry.removeAll {
+      $0.kind == .pushChannelSecret && !survivingPushChannelIDs.contains($0.targetID)
+    }
     try ensurePrivateDirectory(rollbackDirectoryURL, fileManager: fileManager)
     let rollbackURL = rollbackDirectoryURL.appendingPathComponent(
       Self.rollbackFilename,

@@ -1818,9 +1818,28 @@ public struct PurePTAutomationService: Sendable {
   {
     let backend = await backend(for: profile)
     return try await Self.withOptionalTimeout(timeout) {
-      let session = try await DaemonSafetyOperations.readSafetySession(
+      var session = try await DaemonSafetyOperations.readSafetySession(
         using: backend, timeout: timeout)
-      let response = try await backend.getTorrentDelta(target: .all)
+      let configSession = await backend.sessionSyncState
+      var response = try await backend.getTorrentDelta(target: .all)
+      // An automatic retry can succeed against a different daemon session.
+      let transferSession = await backend.sessionSyncState
+      if transferSession != configSession {
+        try Task.checkCancellation()
+        session = try await DaemonSafetyOperations.readSafetySession(
+          using: backend, timeout: timeout)
+        guard await backend.sessionSyncState == transferSession else {
+          throw TransmissionRPCError.decodingError("Inconsistent transfer snapshot")
+        }
+        // A qB tracker probe can reauthenticate after the main data was captured.
+        if backend.engineKind == .qbittorrent {
+          try Task.checkCancellation()
+          response = try await backend.getTorrentDelta(target: .all)
+          guard await backend.sessionSyncState == transferSession else {
+            throw TransmissionRPCError.decodingError("Inconsistent transfer snapshot")
+          }
+        }
+      }
       guard !response.hasUnresolvedIdentityChanges else {
         throw TransmissionRPCError.decodingError("Incomplete transfer snapshot")
       }

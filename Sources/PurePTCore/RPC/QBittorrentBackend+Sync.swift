@@ -739,7 +739,7 @@ extension QBittorrentBackend {
     // Stopped rows may never appear in subsequent deltas. Use the existing bounded
     // probe budget across the inventory and emit newly inspected rows as well.
     let candidates = resolveTrackers ? Array(cache.torrentsByHash.values) : pending.snapshotsToEmit
-    let probed = await probeTrackersForSnapshots(
+    let (probed, incomplete) = await probeTrackersForSnapshots(
       candidates,
       now: pending.now,
       expectedEpoch: expectedEpoch,
@@ -753,7 +753,9 @@ extension QBittorrentBackend {
         probed.contains($0.hash) && !emitted.contains($0.hash)
       }
     }
-    if Task.isCancelled {
+    // A failed Errors read has consumed the cursor but cannot deliver its rows.
+    // Invalidate that chain just as for cancellation so the retry starts at rid 0.
+    if Task.isCancelled || incomplete {
       if profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen {
         chain.firstCancelledGeneration = min(
           chain.firstCancelledGeneration ?? appliedGeneration, appliedGeneration
@@ -762,10 +764,13 @@ extension QBittorrentBackend {
           cache.lastRid = 0
         }
       }
-      throw CancellationError()
+      try Task.checkCancellation()
     }
     guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
       throw TransmissionRPCError.profileChanged
+    }
+    if incomplete {
+      throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
     }
     if let cancelled = chain.firstCancelledGeneration, cancelled < appliedGeneration {
       throw TransmissionRPCError.profileChanged
