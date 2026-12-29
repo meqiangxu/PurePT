@@ -417,6 +417,21 @@ public enum TrackerProfileValidator: Sendable {
 
 /// Resolves tracker hosts, destination health, and effective H&R rules for tracker profiles.
 public enum TrackerProfileResolver: Sendable {
+  /// Normalizes structured tracker URLs or hosts one entry at a time without free-form list
+  /// splitting.
+  static func normalizeStructuredHosts(_ rawInputs: [String]) -> [String] {
+    var result: [String] = []
+    var seen = Set<String>()
+    for raw in rawInputs {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      let normalized = TrackerHitAndRunOverride.normalizeHost(trimmed)
+      guard !normalized.isEmpty, seen.insert(normalized).inserted else { continue }
+      result.append(normalized)
+    }
+    return result
+  }
+
   /// Splits and normalizes raw hosts or announce URLs, stripping credentials, ports, and paths.
   public static func normalizeInputHosts(_ rawInputs: [String]) -> [String] {
     var result: [String] = []
@@ -497,7 +512,22 @@ public enum TrackerProfileResolver: Sendable {
     hitAndRunPolicy: HitAndRunPolicy,
     sessionDownloadDirsByServerID: [UUID: String] = [:]
   ) -> TrackerResolutionResult {
-    let normalizedHosts = normalizeInputHosts(rawTrackers)
+    resolve(
+      normalizedHosts: normalizeInputHosts(rawTrackers),
+      profiles: profiles,
+      servers: servers,
+      hitAndRunPolicy: hitAndRunPolicy,
+      sessionDownloadDirsByServerID: sessionDownloadDirsByServerID
+    )
+  }
+
+  static func resolve(
+    normalizedHosts: [String],
+    profiles: [TrackerProfile],
+    servers: [ServerProfile],
+    hitAndRunPolicy: HitAndRunPolicy,
+    sessionDownloadDirsByServerID: [UUID: String] = [:]
+  ) -> TrackerResolutionResult {
     guard !normalizedHosts.isEmpty, !profiles.isEmpty else {
       return .unmatched(normalizedHosts: normalizedHosts)
     }
