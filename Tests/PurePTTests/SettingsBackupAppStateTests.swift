@@ -2254,4 +2254,242 @@ struct SettingsBackupAppStateTests {
     #expect(RestoreSafetyHoldState.load(from: defaults).isProfileHeld(restoredProfile.id))
     #expect(!state.hasCompletedOnboarding)
   }
+
+  private final class DeniedReadCredentialStore: CredentialStoring, PushSecretStoring,
+    @unchecked Sendable
+  {
+    private let base = InMemoryCredentialStore()
+    private let deniedProfileIDs: Set<UUID>
+    private let deniedSecretKeys: Set<String>
+
+    init(deniedProfileIDs: Set<UUID>, deniedSecretKeys: Set<String>) {
+      self.deniedProfileIDs = deniedProfileIDs
+      self.deniedSecretKeys = deniedSecretKeys
+    }
+
+    func loadPassword(for profileID: UUID) throws -> String? {
+      if deniedProfileIDs.contains(profileID) {
+        throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      }
+      return try base.loadPassword(for: profileID)
+    }
+
+    func savePassword(_ password: String, for profileID: UUID) throws {
+      try base.savePassword(password, for: profileID)
+    }
+
+    func deletePassword(for profileID: UUID) throws {
+      try base.deletePassword(for: profileID)
+    }
+
+    func loadSecret(forKey key: String) throws -> String? {
+      if deniedSecretKeys.contains(key) {
+        throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      }
+      return try base.loadSecret(forKey: key)
+    }
+
+    func saveSecret(_ secret: String, forKey key: String) throws {
+      try base.saveSecret(secret, forKey: key)
+    }
+
+    func deleteSecret(forKey key: String) throws {
+      try base.deleteSecret(forKey: key)
+    }
+  }
+
+  @Test("Denied Keychain entries survive AppState preview, Keep Both commit, and relaunch")
+  func deniedKeychainEntriesSurviveAppStatePreviewCommitAndRelaunch() async throws {
+    let tempDir = try makeTempDir("denied-keychain-appstate")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let (srcDefaults, srcSuite) = try TestUserDefaults.makeIsolated(scope: "denied-kc-src")
+    let (targetDefaults, targetSuite) = try TestUserDefaults.makeIsolated(scope: "denied-kc-target")
+    defer {
+      TestUserDefaults.cleanup(defaults: srcDefaults, suiteName: srcSuite)
+      TestUserDefaults.cleanup(defaults: targetDefaults, suiteName: targetSuite)
+    }
+
+    let deniedServer = ServerProfile(
+      id: UUID(),
+      name: "Backup Denied",
+      host: "denied.example.invalid",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: ""
+    )
+    let absentServer = ServerProfile(
+      id: UUID(),
+      name: "Backup Absent",
+      host: "absent.example.invalid",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "",
+      password: ""
+    )
+    let deniedChannel = PushChannelConfig(
+      id: UUID(),
+      name: "Denied Push",
+      kind: .genericWebhook,
+      isEnabled: true
+    )
+    let absentChannel = PushChannelConfig(
+      id: UUID(),
+      name: "Absent Push",
+      kind: .genericWebhook,
+      isEnabled: true
+    )
+
+    let throwingCreds = DeniedReadCredentialStore(
+      deniedProfileIDs: [deniedServer.id],
+      deniedSecretKeys: [deniedChannel.id.uuidString]
+    )
+    let srcStore = PurePTStore(userDefaults: srcDefaults, credentialStore: throwingCreds)
+    let srcRSS = RSSFeedStore(
+      userDefaults: srcDefaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: throwingCreds,
+      fileURL: tempDir.appendingPathComponent("src-rss.json")
+    )
+    try srcStore.saveProfiles([deniedServer, absentServer])
+    srcStore.setSelectedProfileID(deniedServer.id)
+    srcDefaults.set(
+      try JSONEncoder().encode(
+        PushNotificationSettings(
+          isEnabled: true,
+          channels: [deniedChannel, absentChannel],
+          cooldownMinutes: 5
+        )
+      ),
+      forKey: AppPersistenceKeys.pushNotificationSettings
+    )
+
+    let (_, payload) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: srcStore,
+      rssFeedStore: srcRSS,
+      userDefaults: srcDefaults,
+      pushSecretStore: throwingCreds,
+      appVersion: "2.5.0"
+    )
+    let storage = SettingsBackupStorage(directoryURL: tempDir.appendingPathComponent("backups"))
+    _ = try storage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "DeniedPass#459",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(storage.activeArchiveURL())
+
+    // Configure target with conflicting server names and matching push channels
+    // (different cooldown).
+    let targetCreds = InMemoryCredentialStore()
+    let targetStore = PurePTStore(userDefaults: targetDefaults, credentialStore: targetCreds)
+    var localDenied = deniedServer
+    localDenied.name = "Local Denied"
+    var localAbsent = absentServer
+    localAbsent.name = "Local Absent"
+    try targetStore.saveProfiles([localDenied, localAbsent])
+    targetStore.setSelectedProfileID(localDenied.id)
+    targetDefaults.set(
+      try JSONEncoder().encode(
+        PushNotificationSettings(
+          isEnabled: true,
+          channels: [deniedChannel, absentChannel],
+          cooldownMinutes: 15
+        )
+      ),
+      forKey: AppPersistenceKeys.pushNotificationSettings
+    )
+    targetDefaults.set(true, forKey: AppState.Keys.hasCompletedOnboarding)
+
+    let targetState = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: targetDefaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: targetCreds,
+      rssFileURL: tempDir.appendingPathComponent("target-rss.json"),
+      pushSecretStore: targetCreds,
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      backupStorage: storage
+    )
+    defer { targetState.stopPolling() }
+
+    let previewResult = await targetState.previewSettingsRestore(
+      at: archiveURL, password: "DeniedPass#459"
+    )
+    guard case .success(let preview) = previewResult else {
+      Issue.record("Expected preview success, got \(previewResult)")
+      return
+    }
+    let choices: [String: RestoreConflictChoice] = [
+      "profile:\(deniedServer.id.uuidString)": .keepBothRemapped,
+      "profile:\(absentServer.id.uuidString)": .keepBothRemapped,
+      "pushNotifications": .useBackup,
+    ]
+    let previewItems = SettingsRestoreSheet.previewCredentialsRequiringReentry(
+      in: preview, conflictChoices: choices
+    )
+    #expect(
+      previewItems.map(\.id).sorted()
+        == [
+          "pushChannelSecret:\(deniedChannel.id.uuidString)",
+          "serverPassword:\(deniedServer.id.uuidString)",
+        ].sorted()
+    )
+
+    let commitResult = await targetState.commitSettingsRestore(
+      preview: preview, conflictChoices: choices, acknowledgedWeakeningIDs: []
+    )
+    guard case .success(let committed) = commitResult else {
+      Issue.record("Expected commit success, got \(commitResult)")
+      return
+    }
+    let remappedDeniedID = try #require(committed.profileIDRemap[deniedServer.id])
+    let remappedAbsentID = try #require(committed.profileIDRemap[absentServer.id])
+    #expect(remappedDeniedID != deniedServer.id)
+    #expect(remappedAbsentID != absentServer.id)
+
+    let expectedIDs = [
+      "pushChannelSecret:\(deniedChannel.id.uuidString)",
+      "serverPassword:\(remappedDeniedID.uuidString)",
+    ].sorted()
+    #expect(committed.safetyHoldState.credentialsRequiringReentry.map(\.id).sorted() == expectedIDs)
+    #expect(
+      targetState.restoreSafetyHold.credentialsRequiringReentry.map(\.id).sorted() == expectedIDs)
+    #expect(targetState.restoreSafetyHold.isPushChannelHeld(deniedChannel.id))
+    #expect(!targetState.restoreSafetyHold.isPushChannelHeld(absentChannel.id))
+
+    // Simulate app relaunch backed by the same UserDefaults.
+    let relaunched = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: targetDefaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: targetCreds,
+      rssFileURL: tempDir.appendingPathComponent("target-rss.json"),
+      pushSecretStore: targetCreds,
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      backupStorage: storage
+    )
+    defer { relaunched.stopPolling() }
+    #expect(
+      relaunched.restoreSafetyHold.credentialsRequiringReentry.map(\.id).sorted() == expectedIDs)
+    #expect(relaunched.restoreSafetyHold.isPushChannelHeld(deniedChannel.id))
+    #expect(!relaunched.restoreSafetyHold.isPushChannelHeld(absentChannel.id))
+    #expect(relaunched.restoreSafetyHold.isProfileHeld(remappedDeniedID))
+  }
 }

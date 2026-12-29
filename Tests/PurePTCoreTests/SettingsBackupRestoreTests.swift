@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 
 @testable import PurePTCore
@@ -1695,5 +1696,357 @@ struct SettingsBackupRestoreTests {
     )
     #expect(existingPlan.finalProfiles == [reviewedLocal])
     #expect(!existingPlan.safetyHoldState.isProfileHeld(reviewedLocal.id))
+  }
+
+  private final class SelectiveThrowingCredentialStore: CredentialStoring, PushSecretStoring,
+    @unchecked Sendable
+  {
+    private let lock = NSLock()
+    private let base = InMemoryCredentialStore()
+    private let deniedProfileIDs: Set<UUID>
+    private let deniedSecretKeys: Set<String>
+
+    init(deniedProfileIDs: Set<UUID>, deniedSecretKeys: Set<String>) {
+      self.deniedProfileIDs = deniedProfileIDs
+      self.deniedSecretKeys = deniedSecretKeys
+    }
+
+    func loadPassword(for profileID: UUID) throws -> String? {
+      if lock.withLock({ deniedProfileIDs.contains(profileID) }) {
+        throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      }
+      return try base.loadPassword(for: profileID)
+    }
+
+    func savePassword(_ password: String, for profileID: UUID) throws {
+      try base.savePassword(password, for: profileID)
+    }
+
+    func deletePassword(for profileID: UUID) throws {
+      try base.deletePassword(for: profileID)
+    }
+
+    func loadSecret(forKey key: String) throws -> String? {
+      if lock.withLock({ deniedSecretKeys.contains(key) }) {
+        throw KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+      }
+      return try base.loadSecret(forKey: key)
+    }
+
+    func saveSecret(_ secret: String, forKey key: String) throws {
+      try base.saveSecret(secret, forKey: key)
+    }
+
+    func deleteSecret(forKey key: String) throws {
+      try base.deleteSecret(forKey: key)
+    }
+  }
+
+  @Test("Denied Keychain entries remain distinct and survive restore, ID remaps, and dedup")
+  func deniedKeychainEntriesRemainDistinctAndSurviveRestore() throws {
+    let dir = try makeTempDir("denied-keychain-reentry")
+    let (srcDefaults, srcSuite) = try makeIsolatedDefaults("denied-keychain-src")
+    let (cleanDefaults, cleanSuite) = try makeIsolatedDefaults("denied-keychain-clean")
+    let (conflictDefaults, conflictSuite) = try makeIsolatedDefaults("denied-keychain-conflict")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+      srcDefaults.removePersistentDomain(forName: srcSuite)
+      cleanDefaults.removePersistentDomain(forName: cleanSuite)
+      conflictDefaults.removePersistentDomain(forName: conflictSuite)
+    }
+
+    let deniedServer = ServerProfile(
+      id: UUID(),
+      name: "Denied Server",
+      host: "denied.example.invalid",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: ""
+    )
+    let absentServer = ServerProfile(
+      id: UUID(),
+      name: "Absent Server",
+      host: "absent.example.invalid",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "",
+      password: ""
+    )
+    let presentServer = ServerProfile(
+      id: UUID(),
+      name: "Present Server",
+      host: "present.example.invalid",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "bob",
+      password: ""
+    )
+    let queryServer = ServerProfile(
+      id: UUID(),
+      name: "Query Server",
+      host: "query.example.invalid",
+      port: 9091,
+      rpcPath: "/transmission/rpc?token=secret",
+      useHTTPS: true,
+      username: "carol",
+      password: ""
+    )
+
+    let deniedChannel = PushChannelConfig(
+      id: UUID(),
+      name: "Denied Push",
+      kind: .genericWebhook,
+      isEnabled: true
+    )
+    let absentChannel = PushChannelConfig(
+      id: UUID(),
+      name: "Absent Push",
+      kind: .genericWebhook,
+      isEnabled: true
+    )
+    let presentChannel = PushChannelConfig(
+      id: UUID(),
+      name: "Present Push",
+      kind: .genericWebhook,
+      isEnabled: true
+    )
+
+    let throwingCreds = SelectiveThrowingCredentialStore(
+      deniedProfileIDs: [deniedServer.id, queryServer.id],
+      deniedSecretKeys: [deniedChannel.id.uuidString]
+    )
+    try throwingCreds.savePassword("secret-pass", for: presentServer.id)
+    try throwingCreds.saveSecret(
+      "{\"webhookURL\":\"https://present.example.invalid/hook\"}",
+      forKey: presentChannel.id.uuidString
+    )
+
+    let srcProfileStore = PurePTStore(userDefaults: srcDefaults, credentialStore: throwingCreds)
+    let srcRSSStore = RSSFeedStore(
+      userDefaults: srcDefaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: throwingCreds,
+      fileURL: nil
+    )
+    try srcProfileStore.saveProfiles([deniedServer, absentServer, presentServer, queryServer])
+    srcProfileStore.setSelectedProfileID(deniedServer.id)
+    let srcPush = PushNotificationSettings(
+      isEnabled: true,
+      channels: [deniedChannel, absentChannel, presentChannel],
+      cooldownMinutes: 5
+    )
+    srcDefaults.set(
+      try JSONEncoder().encode(srcPush),
+      forKey: AppPersistenceKeys.pushNotificationSettings
+    )
+
+    let (srcSnapshot, capturedPayload) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: srcProfileStore,
+      rssFeedStore: srcRSSStore,
+      userDefaults: srcDefaults,
+      pushSecretStore: throwingCreds,
+      appVersion: "2.5.0"
+    )
+    #expect(srcSnapshot.hadDeniedKeychainAccess)
+
+    // Denied reads stay distinct from both confirmed presence and confirmed absence.
+    let capturedProfiles = Dictionary(
+      uniqueKeysWithValues: capturedPayload.serverProfiles.map { ($0.id, $0) }
+    )
+    #expect(capturedProfiles[deniedServer.id]?.hadStoredCredential == false)
+    #expect(capturedProfiles[absentServer.id]?.hadStoredCredential == false)
+    #expect(capturedProfiles[presentServer.id]?.hadStoredCredential == true)
+    #expect(capturedProfiles[queryServer.id]?.hadStoredCredential == true)
+    #expect(capturedPayload.pushNotifications.channelIDsRequiringSecrets == [presentChannel.id])
+
+    let capturedServerReentry = capturedPayload.credentialsRequiringReentry.filter {
+      $0.kind == .serverPassword
+    }
+    let capturedPushReentry = capturedPayload.credentialsRequiringReentry.filter {
+      $0.kind == .pushChannelSecret
+    }
+    #expect(
+      Set(capturedServerReentry.map(\.targetID))
+        == [deniedServer.id, presentServer.id, queryServer.id]
+    )
+    #expect(capturedServerReentry.count == 3)
+    #expect(
+      Set(capturedPushReentry.map(\.targetID))
+        == [deniedChannel.id, presentChannel.id]
+    )
+    #expect(capturedPushReentry.count == 2)
+
+    let archiveURL = try writeBackupArchive(to: dir, payload: capturedPayload)
+
+    // 1. Clean restore retains denied-read entries and excludes confirmed-absent server.
+    let cleanCreds = InMemoryCredentialStore()
+    let cleanProfileStore = PurePTStore(userDefaults: cleanDefaults, credentialStore: cleanCreds)
+    let cleanRSSStore = RSSFeedStore(
+      userDefaults: cleanDefaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: cleanCreds,
+      fileURL: nil
+    )
+    let (cleanLive, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: cleanProfileStore,
+      rssFeedStore: cleanRSSStore,
+      userDefaults: cleanDefaults,
+      pushSecretStore: cleanCreds,
+      appVersion: "2.5.0"
+    )
+    let cleanPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: cleanLive
+    )
+    let cleanPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: cleanPreview, conflictChoices: [:], acknowledgedWeakeningIDs: []
+    )
+    #expect(
+      Set(
+        cleanPlan.safetyHoldState.credentialsRequiringReentry
+          .filter { $0.kind == .serverPassword }
+          .map(\.targetID)
+      ) == [deniedServer.id, presentServer.id, queryServer.id]
+    )
+    let cleanCommitted = try SettingsRestoreCommitter().commit(
+      plan: cleanPlan,
+      profileStore: cleanProfileStore,
+      rssFeedStore: cleanRSSStore,
+      userDefaults: cleanDefaults,
+      pushSecretStore: cleanCreds,
+      rollbackDirectoryURL: dir.appendingPathComponent("clean-rollback")
+    )
+    let cleanReloaded = RestoreSafetyHoldState.load(from: cleanDefaults)
+    #expect(
+      cleanReloaded.credentialsRequiringReentry
+        == cleanCommitted.safetyHoldState.credentialsRequiringReentry
+    )
+    #expect(
+      cleanReloaded.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == deniedServer.id
+      }
+    )
+    #expect(
+      !cleanReloaded.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == absentServer.id
+      }
+    )
+    #expect(
+      cleanReloaded.credentialsRequiringReentry.contains {
+        $0.kind == .pushChannelSecret && $0.targetID == deniedChannel.id
+      }
+    )
+
+    // 2. Reserved-ID clean restore remaps denied-read server entry to the fresh UUID.
+    let reservedPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: cleanPreview,
+      conflictChoices: [:],
+      acknowledgedWeakeningIDs: [],
+      reservedProfileIDs: [deniedServer.id]
+    )
+    let reservedRemappedID = try #require(reservedPlan.profileIDRemap[deniedServer.id])
+    #expect(reservedRemappedID != deniedServer.id)
+    #expect(
+      reservedPlan.safetyHoldState.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == reservedRemappedID
+      }
+    )
+    #expect(
+      !reservedPlan.safetyHoldState.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == deniedServer.id
+      }
+    )
+
+    // 3. Keep Both remaps denied-read server entry; Use Backup holds unchanged-metadata
+    // denied push channel while leaving confirmed-absent unchanged push channel unheld.
+    let conflictCreds = InMemoryCredentialStore()
+    let conflictProfileStore = PurePTStore(
+      userDefaults: conflictDefaults, credentialStore: conflictCreds
+    )
+    let conflictRSSStore = RSSFeedStore(
+      userDefaults: conflictDefaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: conflictCreds,
+      fileURL: nil
+    )
+    var localDenied = deniedServer
+    localDenied.name = "Local Denied"
+    var localAbsent = absentServer
+    localAbsent.name = "Local Absent"
+    try conflictProfileStore.saveProfiles([localDenied, localAbsent])
+    conflictProfileStore.setSelectedProfileID(localDenied.id)
+    let localPush = PushNotificationSettings(
+      isEnabled: true,
+      channels: [deniedChannel, absentChannel, presentChannel],
+      cooldownMinutes: 15
+    )
+    conflictDefaults.set(
+      try JSONEncoder().encode(localPush),
+      forKey: AppPersistenceKeys.pushNotificationSettings
+    )
+    let (conflictLive, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: conflictProfileStore,
+      rssFeedStore: conflictRSSStore,
+      userDefaults: conflictDefaults,
+      pushSecretStore: conflictCreds,
+      appVersion: "2.5.0"
+    )
+    let conflictPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: conflictLive
+    )
+    let conflictPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: conflictPreview,
+      conflictChoices: [
+        "profile:\(deniedServer.id.uuidString)": .keepBothRemapped,
+        "profile:\(absentServer.id.uuidString)": .keepBothRemapped,
+        "pushNotifications": .useBackup,
+      ],
+      acknowledgedWeakeningIDs: []
+    )
+    let remappedDeniedID = try #require(conflictPlan.profileIDRemap[deniedServer.id])
+    let remappedAbsentID = try #require(conflictPlan.profileIDRemap[absentServer.id])
+    #expect(remappedDeniedID != deniedServer.id)
+    #expect(remappedAbsentID != absentServer.id)
+    #expect(
+      Set(
+        conflictPlan.safetyHoldState.credentialsRequiringReentry
+          .filter { $0.kind == .serverPassword }
+          .map(\.targetID)
+      ) == [remappedDeniedID, presentServer.id, queryServer.id]
+    )
+    #expect(
+      conflictPlan.safetyHoldState.heldPushChannelIDs == [deniedChannel.id, presentChannel.id])
+    #expect(
+      Set(
+        conflictPlan.safetyHoldState.credentialsRequiringReentry
+          .filter { $0.kind == .pushChannelSecret }
+          .map(\.targetID)
+      ) == [deniedChannel.id, presentChannel.id]
+    )
+
+    // 4. Duplicate re-entry records in a payload are deduplicated across preview and hold.
+    var dupPayload = capturedPayload
+    dupPayload.credentialsRequiringReentry += capturedPayload.credentialsRequiringReentry
+    let dupURL = try writeBackupArchive(
+      to: dir.appendingPathComponent("dup-backup", isDirectory: true),
+      payload: dupPayload
+    )
+    let dupPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: dupURL, password: "RestorePass#99", liveSnapshot: cleanLive
+    )
+    #expect(
+      dupPreview.credentialsRequiringReentry.count
+        == Set(dupPreview.credentialsRequiringReentry.map(\.id)).count
+    )
+    let dupPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: dupPreview, conflictChoices: [:], acknowledgedWeakeningIDs: []
+    )
+    #expect(
+      dupPlan.safetyHoldState.credentialsRequiringReentry.count
+        == Set(dupPlan.safetyHoldState.credentialsRequiringReentry.map(\.id)).count
+    )
   }
 }
