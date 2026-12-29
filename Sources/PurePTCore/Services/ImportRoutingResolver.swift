@@ -486,13 +486,13 @@ public enum ImportRoutingResolver: Sendable {
       let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
       return cleaned.isEmpty ? nil : cleaned
     }
-    return TrackerProfileResolver.normalizeInputHosts(trackers)
+    return TrackerProfileResolver.normalizeStructuredHosts(trackers)
   }
 
   /// Extracts normalized tracker hosts directly from parsed `.torrent` metadata.
   public static func extractTrackerHosts(from metadata: TorrentFileMetadata) -> [String] {
     if !metadata.trackerHosts.isEmpty {
-      return TrackerProfileResolver.normalizeInputHosts(metadata.trackerHosts)
+      return TrackerProfileResolver.normalizeStructuredHosts(metadata.trackerHosts)
     }
     var candidates: [String] = []
     if let announce = metadata.announceURL {
@@ -501,7 +501,7 @@ public enum ImportRoutingResolver: Sendable {
     if let host = metadata.trackerHost {
       candidates.append(host)
     }
-    return TrackerProfileResolver.normalizeInputHosts(candidates)
+    return TrackerProfileResolver.normalizeStructuredHosts(candidates)
   }
 
   /// Computes a deterministic revision key for a server profile covering connection, auth, and
@@ -635,7 +635,7 @@ public enum ImportRoutingResolver: Sendable {
     let trackerResolution: TrackerResolutionResult
     if request.enableTrackerProfileRouting && !request.trackerInputs.isEmpty {
       trackerResolution = TrackerProfileResolver.resolve(
-        rawTrackers: request.trackerInputs,
+        normalizedHosts: TrackerProfileResolver.normalizeStructuredHosts(request.trackerInputs),
         profiles: request.trackerProfiles,
         servers: request.servers,
         hitAndRunPolicy: request.hitAndRunPolicy,

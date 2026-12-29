@@ -106,6 +106,120 @@ struct ImportRoutingResolverTests {
     #expect(ImportRoutingResolver.extractTrackerHosts(fromSource: httpURL).isEmpty)
   }
 
+  @Test("Single magnet tr with comma in path parses as one URL while two tr params match both")
+  func singleMagnetTrackerWithCommaInPathIsNotSplit() {
+    let singleCommaMagnet =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ffirst.example%2Fannounce%2Csecond.example"
+    let twoTrackerMagnet =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ffirst.example%2Fannounce"
+      + "&tr=https%3A%2F%2Fsecond.example%2Fannounce"
+
+    let singleExtracted = ImportRoutingResolver.extractTrackerHosts(fromSource: singleCommaMagnet)
+    #expect(singleExtracted == ["first.example"])
+
+    let twoExtracted = ImportRoutingResolver.extractTrackerHosts(fromSource: twoTrackerMagnet)
+    #expect(twoExtracted == ["first.example", "second.example"])
+
+    let serverA = Self.makeServer(name: "Default-A", port: 9091, presets: ["/data/a"])
+    let serverB = Self.makeServer(name: "Server-B", port: 9092, presets: ["/data/b"])
+    let profileFirst = Self.makeTrackerProfile(
+      name: "FirstSite",
+      hosts: ["first.example"],
+      serverID: serverA.id,
+      preset: "/data/a",
+      unattendedRoutingEnabled: true
+    )
+    let profileSecond = Self.makeTrackerProfile(
+      name: "SecondSite",
+      hosts: ["second.example"],
+      serverID: serverB.id,
+      preset: "/data/b",
+      unattendedRoutingEnabled: true
+    )
+
+    // With only second.example configured, comma text in path must not redirect to server B.
+    let unmatchedDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: singleExtracted,
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profileSecond]
+    )
+    #expect(unmatchedDecision.plan?.targetServer.id == serverA.id)
+    #expect(unmatchedDecision.plan?.matchedProfile == nil)
+    #expect(unmatchedDecision.plan?.routesAwayFromFallbackServer == false)
+
+    // Passing the decoded URL directly to resolve() must likewise not split the path comma.
+    let directDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: ["https://first.example/announce,second.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profileSecond]
+    )
+    #expect(directDecision.plan?.targetServer.id == serverA.id)
+    #expect(directDecision.plan?.matchedProfile == nil)
+
+    // With both configured, single tr resolves cleanly to first.example with no false conflict.
+    let singleBothDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: singleExtracted,
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profileFirst, profileSecond]
+    )
+    #expect(singleBothDecision.plan?.matchedProfile?.id == profileFirst.id)
+    #expect(singleBothDecision.plan?.matchedHost == "first.example")
+
+    // Control: two real tr parameters match both profiles and hold for conflict.
+    let twoBothDecision = resolveDecision(
+      entryPoint: .rssAutoAdd,
+      trackerInputs: twoExtracted,
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [profileFirst, profileSecond]
+    )
+    #expect(
+      twoBothDecision.hold?.reason
+        == .conflictingProfiles(profileNames: ["FirstSite", "SecondSite"])
+    )
+
+    // Additional structured inputs must not be split on commas, semicolons, or newlines.
+    for encodedTracker in [
+      "https%3A%2F%2Ffirst.example%2Fannounce%2C%20https%3A%2F%2Fsecond.example%2Fannounce",
+      "https%3A%2F%2Ffirst.example%2Fannounce%3Bsecond.example",
+      "https%3A%2F%2Ffirst.example%2Fannounce%0Asecond.example",
+    ] {
+      let magnet =
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=\(encodedTracker)"
+      #expect(ImportRoutingResolver.extractTrackerHosts(fromSource: magnet) == ["first.example"])
+    }
+
+    for malformed in [
+      "first.example%2Csecond.example",
+      "https%3A%2F%2Ffirst.example%3A443%2Csecond.example",
+    ] {
+      let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=\(malformed)"
+      #expect(ImportRoutingResolver.extractTrackerHosts(fromSource: magnet).isEmpty)
+    }
+
+    let metadata = TorrentFileMetadata(
+      sourceURL: URL(fileURLWithPath: "/tmp/sample.torrent"),
+      name: "Sample",
+      totalSize: 100,
+      fileCount: 1,
+      files: [],
+      announceURL: "https://first.example/announce,second.example",
+      trackerHost: nil,
+      isPrivate: true,
+      torrentFileBytes: 128,
+      metainfoBase64: ""
+    )
+    #expect(ImportRoutingResolver.extractTrackerHosts(from: metadata) == ["first.example"])
+  }
+
   @Test(
     "Table-driven routing across entry points and engines",
     arguments: [
