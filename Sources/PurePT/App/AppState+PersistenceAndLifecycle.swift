@@ -552,6 +552,10 @@ extension AppState {
       let prevMatches = previous.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       let nextMatches = next.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       return prevMatches == nextMatches
+    case .category(let category):
+      return previous.hasCategory(category) == next.hasCategory(category)
+    case .uncategorized:
+      return previous.isUncategorized == next.isUncategorized
     case .label(let label):
       return previous.hasLabel(label) == next.hasLabel(label)
     }
@@ -1042,6 +1046,7 @@ extension AppState {
     if summary.discoveredDownloadDirs != discoveredDownloadDirs {
       discoveredDownloadDirs = summary.discoveredDownloadDirs
     }
+    recomputeCategoryGroups()
     let nextHasAny = !torrents.isEmpty
     if nextHasAny != hasAnyTorrents {
       hasAnyTorrents = nextHasAny
@@ -1082,7 +1087,7 @@ extension AppState {
       switch sidebarFilter {
       case .status(let filter):
         nextHasFiltered = filterCounts.count(for: filter) > 0
-      case .tracker, .label:
+      case .tracker, .category, .uncategorized, .label:
         nextHasFiltered = torrents.contains { matchesSidebarFilter($0) }
       }
     } else {

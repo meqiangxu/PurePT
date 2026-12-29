@@ -5,6 +5,7 @@ struct SidebarView: View {
   @Environment(AppState.self) private var appState
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openSettings) private var openSettings
+  @State private var pendingCategoryRemoval: CategoryGroup?
 
   private var sidebarSelectionBinding: Binding<SidebarFilter?> {
     Binding(
@@ -37,6 +38,44 @@ struct SidebarView: View {
             }
           } header: {
             Text("Trackers")
+          }
+        }
+
+        if appState.supportsCategories {
+          Section(isExpanded: $state.isSidebarCategoriesExpanded) {
+            ForEach(displayedCategoryGroups) { group in
+              categoryRow(for: group)
+                .tag(
+                  group.isUncategorized
+                    ? SidebarFilter.uncategorized
+                    : SidebarFilter.category(group.name)
+                )
+                .contextMenu {
+                  if !group.isUncategorized {
+                    Button("Edit Category…") {
+                      appState.openCategoryManager(editing: group.name)
+                    }
+                    Button("Remove Category…", role: .destructive) {
+                      pendingCategoryRemoval = group
+                    }
+                  }
+                }
+            }
+          } header: {
+            HStack {
+              Text("Categories")
+              Spacer()
+              Button {
+                appState.openCategoryManager()
+              } label: {
+                Image(systemName: "plus")
+                  .font(.system(size: 11, weight: .semibold))
+              }
+              .buttonStyle(.plain)
+              .foregroundStyle(.secondary)
+              .help("Manage Categories")
+              .accessibilityLabel(L10n.string("Manage Categories"))
+            }
           }
         }
 
@@ -105,6 +144,36 @@ struct SidebarView: View {
       SidebarFooterView()
     }
     .navigationSplitViewColumnWidth(min: 205, ideal: 230, max: 270)
+    .confirmationDialog(
+      L10n.string("Remove Category?"),
+      isPresented: Binding(
+        get: { pendingCategoryRemoval != nil },
+        set: { if !$0 { pendingCategoryRemoval = nil } }
+      ),
+      titleVisibility: .visible
+    ) {
+      if let group = pendingCategoryRemoval {
+        Button("Remove", role: .destructive) {
+          Task {
+            await appState.removeCategories([group.name])
+            pendingCategoryRemoval = nil
+          }
+        }
+      }
+      Button("Cancel", role: .cancel) {
+        pendingCategoryRemoval = nil
+      }
+    } message: {
+      if let group = pendingCategoryRemoval {
+        Text(
+          L10n.format(
+            "Removing \"%@\" will leave %lld torrent(s) uncategorized. Tags are preserved.",
+            group.name,
+            group.torrentCount
+          )
+        )
+      }
+    }
   }
 
   private var shouldShowTrackersSection: Bool {
@@ -139,6 +208,49 @@ struct SidebarView: View {
       groups.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
     return groups
+  }
+
+  private var displayedCategoryGroups: [CategoryGroup] {
+    var groups = appState.categoryGroups
+    if groups.isEmpty {
+      groups.append(CategoryGroup(name: "", savePath: "", torrentCount: 0, isUncategorized: true))
+    }
+    if case .category(let activeCategory) = appState.sidebarFilter,
+      !groups.contains(where: { !$0.isUncategorized && $0.name == activeCategory })
+    {
+      groups.append(
+        CategoryGroup(name: activeCategory, savePath: "", torrentCount: 0, isUncategorized: false)
+      )
+    }
+    return groups
+  }
+
+  private func categoryRow(for group: CategoryGroup) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: group.isUncategorized ? "folder" : "folder.fill")
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(group.isUncategorized ? Color.secondary : Color.accentColor)
+        .frame(width: 18)
+
+      Text(group.isUncategorized ? L10n.string("Uncategorized") : group.name)
+        .font(.system(size: 12.5, weight: .medium))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .help(
+          group.isUncategorized
+            ? L10n.string("Uncategorized")
+            : (group.savePath.isEmpty ? group.name : "\(group.name)\n\(group.savePath)"))
+
+      Spacer(minLength: 4)
+
+      Text("\(group.torrentCount)")
+        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1.5)
+        .background(Capsule().fill(Color.primary.opacity(0.08)))
+        .foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 1)
   }
 
   private func trackerRow(for group: TrackerGroup) -> some View {

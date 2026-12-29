@@ -825,6 +825,8 @@ extension AppState {
     downloadDir: String?,
     paused: Bool,
     labels: [String] = [],
+    category: String? = nil,
+    autoManaged: Bool? = nil,
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
@@ -835,12 +837,16 @@ extension AppState {
     try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
+    let addAutoManaged = supportsCategories ? autoManaged : nil
     let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
       try await client.addTorrent(
         metainfoBase64: metainfoBase64,
         downloadDir: downloadDir,
         paused: paused,
         labels: addLabels,
+        category: addCategory,
+        autoManaged: addAutoManaged,
         filesUnwanted: filesUnwanted,
         canSubmit: canSubmit
       )
@@ -861,6 +867,8 @@ extension AppState {
     downloadDir: String?,
     paused: Bool,
     labels: [String] = [],
+    category: String? = nil,
+    autoManaged: Bool? = nil,
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
     canSubmit: TorrentAddCheck? = nil,
@@ -870,12 +878,16 @@ extension AppState {
     try await prepareTorrentAdd(epoch: epoch, paused: paused, showSafetyWarning: showSafetyWarning)
     let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
+    let addAutoManaged = supportsCategories ? autoManaged : nil
     let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
       try await client.addTorrent(
         filenameOrMagnet: filenameOrMagnet,
         downloadDir: downloadDir,
         paused: paused,
         labels: addLabels,
+        category: addCategory,
+        autoManaged: addAutoManaged,
         canSubmit: canSubmit
       )
     }

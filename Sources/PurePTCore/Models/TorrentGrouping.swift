@@ -133,12 +133,16 @@ public enum TorrentSortOption: String, CaseIterable, Identifiable, Hashable, Sen
   }
 }
 
-/// Sidebar selection scope across status, tracker host, or user label.
+/// Sidebar selection scope across status, tracker host, category, or user label.
 public enum SidebarFilter: Hashable, Sendable {
   /// Filter by lifecycle status.
   case status(TorrentFilter)
   /// Filter by tracker host.
   case tracker(String)
+  /// Filter by qBittorrent category name (exact match).
+  case category(String)
+  /// Filter by torrents without an assigned category.
+  case uncategorized
   /// Filter by user-assigned label.
   case label(String)
 
@@ -149,6 +153,10 @@ public enum SidebarFilter: Hashable, Sendable {
       return filter.localizedTitle
     case .tracker(let host):
       return host
+    case .category(let category):
+      return category
+    case .uncategorized:
+      return L10n.string("Uncategorized")
     case .label(let label):
       return label
     }
@@ -161,6 +169,10 @@ public enum SidebarFilter: Hashable, Sendable {
       return filter.symbolName
     case .tracker:
       return "globe"
+    case .category:
+      return "folder.fill"
+    case .uncategorized:
+      return "folder"
     case .label:
       return "tag.fill"
     }
@@ -209,6 +221,83 @@ public struct LabelGroup: Identifiable, Equatable, Hashable, Sendable {
 
   /// Case-insensitive stable identifier for the label.
   public var id: String { name.lowercased() }
+}
+
+/// Server-configured torrent category (e.g., qBittorrent category with optional save path).
+public struct TorrentCategory: Codable, Identifiable, Equatable, Hashable, Sendable {
+  /// Exact category name configured on the daemon.
+  public let name: String
+  /// Configured save path for this category (may be empty to use the daemon default).
+  public let savePath: String
+
+  /// Creates a `TorrentCategory`.
+  public init(name: String, savePath: String = "") {
+    self.name = name
+    self.savePath = savePath
+  }
+
+  /// Stable identifier matching the exact category name.
+  public var id: String { name }
+}
+
+/// Aggregated torrent count for a server category or the uncategorized bucket in the sidebar.
+public struct CategoryGroup: Identifiable, Equatable, Hashable, Sendable {
+  /// Display category name (or empty for the uncategorized bucket).
+  public let name: String
+  /// Configured save path for this category.
+  public let savePath: String
+  /// Number of torrents currently assigned to this category.
+  public let torrentCount: Int
+  /// True when representing torrents without an assigned category.
+  public let isUncategorized: Bool
+
+  /// Creates a category sidebar group.
+  public init(
+    name: String,
+    savePath: String = "",
+    torrentCount: Int,
+    isUncategorized: Bool = false
+  ) {
+    self.name = name
+    self.savePath = savePath
+    self.torrentCount = torrentCount
+    self.isUncategorized = isUncategorized
+  }
+
+  /// Stable identifier distinguishing the uncategorized bucket from named categories.
+  public var id: String {
+    isUncategorized ? "\0uncategorized" : "cat:\(name)"
+  }
+}
+
+/// Helpers for validating and normalizing qBittorrent category names and save paths.
+public enum TorrentCategoryUtility {
+  /// Trims leading/trailing whitespace and rejects empty or newline-containing category names.
+  ///
+  /// Preserves internal spaces, Unicode characters, and case because qBittorrent treats category
+  /// names independently of tags and uses newlines to delimit `removeCategories`.
+  public static func normalizeName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.contains(where: \.isNewline) else { return nil }
+    return trimmed
+  }
+
+  /// Validates a category name and returns the normalized value or `nil` if invalid.
+  public static func isValidName(_ raw: String) -> Bool {
+    normalizeName(raw) != nil
+  }
+
+  /// Trims leading/trailing whitespace and newlines from a category save path, preserving Unicode.
+  public static func normalizeSavePath(_ raw: String?) -> String {
+    guard let raw else { return "" }
+    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Returns `true` when `lhs` and `rhs` differ after trimming whitespace.
+  public static func savePathChanged(from lhs: String, to rhs: String) -> Bool {
+    normalizeSavePath(lhs) != normalizeSavePath(rhs)
+  }
 }
 
 /// Helpers for normalizing, parsing, merging, and coloring torrent labels.

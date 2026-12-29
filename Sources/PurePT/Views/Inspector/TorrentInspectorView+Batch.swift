@@ -307,6 +307,10 @@ extension TorrentInspectorView {
           .background(
             RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme)))
 
+          if appState.supportsCategories {
+            categoryCard(for: selected)
+          }
+
           labelsCard(for: selected, labelIndex: summary.labelIndex)
 
           batchBandwidthAndQueueCard(for: selected, summary: summary)
@@ -388,6 +392,13 @@ extension TorrentInspectorView {
         }
         .padding(14)
       }
+    }
+  }
+
+  @ViewBuilder
+  func categoryCard(for targets: [Torrent]) -> some View {
+    if appState.supportsCategories {
+      TorrentCategoryCardView(targets: targets)
     }
   }
 
@@ -679,4 +690,131 @@ extension TorrentInspectorView {
       .foregroundStyle(tint)
   }
 
+}
+
+private struct TorrentCategoryCardView: View {
+  @Environment(AppState.self) private var appState
+  @Environment(\.colorScheme) private var colorScheme
+
+  let targets: [Torrent]
+
+  @State private var isConfirmingAutoManageEnable = false
+
+  var body: some View {
+    let categories = Set(targets.compactMap(\.category))
+    let commonCategory: String? = categories.count == 1 ? categories.first : nil
+    let hasMixed =
+      categories.count > 1
+      || (categories.count == 1 && targets.contains(where: \.isUncategorized))
+    let autoValues = Set(targets.compactMap(\.autoManaged))
+    let autoLabel: String =
+      autoValues.count == 1
+      ? (autoValues.first == true ? L10n.string("On") : L10n.string("Off"))
+      : (autoValues.isEmpty ? L10n.string("Unknown") : L10n.string("Mixed"))
+
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text("Category")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Manage…") {
+          appState.openCategoryManager(editing: commonCategory)
+        }
+        .buttonStyle(.plain)
+        .font(.caption2)
+        .foregroundStyle(Color.accentColor)
+      }
+
+      HStack(spacing: 6) {
+        Menu {
+          Button {
+            Task { await appState.setCategory(nil, for: targets) }
+          } label: {
+            HStack {
+              Text("Uncategorized")
+              if !hasMixed && commonCategory == nil {
+                Image(systemName: "checkmark")
+              }
+            }
+          }
+
+          if !appState.serverCategories.isEmpty {
+            Divider()
+            ForEach(appState.serverCategories) { category in
+              Button {
+                Task { await appState.setCategory(category.name, for: targets) }
+              } label: {
+                HStack {
+                  Text(category.name)
+                  if !hasMixed && commonCategory == category.name {
+                    Image(systemName: "checkmark")
+                  }
+                }
+              }
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: commonCategory != nil ? "folder.fill" : "folder")
+              .font(.caption2)
+            Text(
+              hasMixed
+                ? L10n.string("Mixed")
+                : (commonCategory ?? L10n.string("Uncategorized"))
+            )
+            .font(.caption)
+            .lineLimit(1)
+            Spacer()
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.system(size: 8))
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 4)
+          .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+        }
+        .menuStyle(.borderlessButton)
+
+        Menu {
+          Button("Enable Auto Management…") {
+            isConfirmingAutoManageEnable = true
+          }
+          Button("Disable Auto Management") {
+            Task { await appState.setAutoManagement(false, for: targets) }
+          }
+        } label: {
+          Text(L10n.format("Auto TMM: %@", autoLabel))
+            .font(.caption2)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+      }
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 8).fill(ThemePalette.cardFill(for: colorScheme))
+    )
+    .confirmationDialog(
+      L10n.string("Enable Auto Management?"),
+      isPresented: $isConfirmingAutoManageEnable,
+      titleVisibility: .visible
+    ) {
+      Button("Enable Auto Management") {
+        Task { await appState.setAutoManagement(true, for: targets) }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(
+        L10n.format(
+          "Enabling automatic torrent management on %lld torrent(s) may move their files on disk.",
+          targets.count
+        )
+      )
+    }
+  }
 }

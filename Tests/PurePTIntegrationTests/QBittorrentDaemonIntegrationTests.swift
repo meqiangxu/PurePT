@@ -565,4 +565,62 @@ struct QBittorrentDaemonIntegrationTests {
     try await backend.setSession(SessionUpdate(diskCacheAutomatic: true))
     #expect((try await fetchRawPrefs()["disk_cache"] as? Int) == -1)
   }
+
+  @Test("Manage categories with Unicode paths and same-name tags independently on live daemon")
+  func manageCategoriesIndependentlyOfTagsOnLiveDaemon() async throws {
+    let harness = try await QBittorrentDaemonHarness.start()
+    defer { harness.stop() }
+
+    let backend = QBittorrentBackend(profile: harness.profile)
+    _ = try await backend.getSession()
+
+    let baseDir = harness.downloadDir.appendingPathComponent("categories-test", isDirectory: true)
+    let unicodePath1 = baseDir.appendingPathComponent("电影/初版", isDirectory: true).path
+    let unicodePath2 = baseDir.appendingPathComponent("电影/更新版", isDirectory: true).path
+    let categoryName = "Movies-电影"
+
+    try await backend.createCategory(name: categoryName, savePath: unicodePath1)
+    let createdCats = try await backend.getCategories()
+    #expect(createdCats.contains { $0.name == categoryName && $0.savePath == unicodePath1 })
+
+    let fixture = TorrentFixtureBuilder.makePrivatePaddedMultiFileFixture(
+      name: "CatTagTest",
+      passkey: "qbtcat111111111111111"
+    )
+    let added = try await backend.addTorrent(
+      metainfoBase64: fixture.metainfoBase64,
+      downloadDir: nil,
+      paused: true,
+      labels: [categoryName, "ExtraTag"],
+      category: categoryName,
+      autoManaged: false,
+      filesUnwanted: [],
+      canSubmit: nil
+    )
+
+    // Verify category and same-name tag coexist independently
+    let initial = try await backend.getTorrents(ids: [added.id])
+    let t0 = try #require(initial.first)
+    #expect(t0.category == categoryName)
+    #expect(t0.labels.contains(categoryName))
+    #expect(t0.labels.contains("ExtraTag"))
+    #expect(t0.autoManaged == false)
+
+    // Edit category save path (Unicode) and confirm tags/autoManaged preserved
+    try await backend.editCategory(name: categoryName, savePath: unicodePath2)
+    let editedCats = try await backend.getCategories()
+    #expect(editedCats.contains { $0.name == categoryName && $0.savePath == unicodePath2 })
+
+    // Remove category and confirm torrent becomes uncategorized while tags remain
+    try await backend.removeCategories(names: [categoryName])
+    let afterRemoveCats = try await backend.getCategories()
+    #expect(!afterRemoveCats.contains { $0.name == categoryName })
+
+    let afterRemove = try await backend.getTorrents(ids: [added.id])
+    let t1 = try #require(afterRemove.first)
+    #expect(t1.category == nil)
+    #expect(t1.labels.contains(categoryName))
+    #expect(t1.labels.contains("ExtraTag"))
+    #expect(t1.autoManaged == false)
+  }
 }

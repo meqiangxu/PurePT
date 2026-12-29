@@ -169,6 +169,9 @@ struct AddTorrentSheet: View {
   @State private var directoryTarget: AddTorrentSheetPolicy.DirectoryTarget?
   @State private var lastAutoFilledDownloadDir: String = ""
   @State private var labelsInput: String = ""
+  @State private var selectedCategory: String = ""
+  @State private var autoManagedSelection: Int = 0  // 0: Preserve default, 1: On, 2: Off
+  @State private var isNestedCategoryManagerPresented: Bool = false
   @State private var startPaused: Bool = false
   @State private var isSubmitting: Bool = false
   @State private var isParsingTorrentFile: Bool = false
@@ -287,6 +290,11 @@ struct AddTorrentSheet: View {
 
       // Download directory & presets
       downloadDirSection
+
+      // Optional category & auto-management (qBittorrent only)
+      if appState.supportsCategories {
+        categorySection
+      }
 
       // Optional labels (Transmission RPC v16+)
       if appState.supportsLabels {
@@ -448,6 +456,8 @@ struct AddTorrentSheet: View {
       }
       downloadDir = defaultDir
       lastAutoFilledDownloadDir = defaultDir
+      selectedCategory = ""
+      autoManagedSelection = 0
       selectedCrossSeedCandidateID = nil
       freeSpaceState = .idle
       hasCompletedInitialSpaceProbe = false
@@ -752,6 +762,51 @@ struct AddTorrentSheet: View {
         freeSpaceBadge
       }
     )
+  }
+
+  private var categorySection: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text("Category (optional)")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Manage…") {
+          appState.categoryErrorMessage = nil
+          appState.categoryManagerEditingName = TorrentCategoryUtility.normalizeName(
+            selectedCategory)
+          isNestedCategoryManagerPresented = true
+          Task { await appState.refreshCategories() }
+        }
+        .buttonStyle(.link)
+        .font(.caption2)
+        .sheet(isPresented: $isNestedCategoryManagerPresented) {
+          CategoryManagerSheet()
+            .environment(appState)
+            .environment(\.locale, appState.languageMode.effectiveLocale)
+            .preferredColorScheme(appState.appearanceMode.colorScheme)
+        }
+      }
+
+      HStack(spacing: 10) {
+        Picker("Category", selection: $selectedCategory) {
+          Text("Uncategorized").tag("")
+          ForEach(appState.serverCategories) { category in
+            Text(category.name).tag(category.name)
+          }
+        }
+        .labelsHidden()
+        .frame(maxWidth: .infinity)
+
+        Picker("Auto Management", selection: $autoManagedSelection) {
+          Text("Default TMM").tag(0)
+          Text("Auto TMM On").tag(1)
+          Text("Auto TMM Off").tag(2)
+        }
+        .labelsHidden()
+        .frame(width: 140)
+      }
+    }
   }
 
   private var labelsSection: some View {
@@ -1329,7 +1384,11 @@ struct AddTorrentSheet: View {
             downloadDir = chosenDir
             startPaused = true
             Task {
-              await submit(downloadDirOverride: chosenDir, pausedOverride: true)
+              await submit(
+                downloadDirOverride: chosenDir,
+                pausedOverride: true,
+                autoManagedOverride: false
+              )
             }
           }
           .buttonStyle(.borderedProminent)
@@ -1521,7 +1580,8 @@ struct AddTorrentSheet: View {
 
   private func submit(
     downloadDirOverride: String? = nil,
-    pausedOverride: Bool? = nil
+    pausedOverride: Bool? = nil,
+    autoManagedOverride: Bool? = nil
   ) async {
     guard !isSubmitting else { return }
     errorMessage = nil
@@ -1560,14 +1620,40 @@ struct AddTorrentSheet: View {
     let effectivePaused = pausedOverride ?? explicitPausedOverride ?? basePlan.paused
     let parsedLabels = TorrentLabelUtility.parseInput(labelsInput)
     let finalLabels = parsedLabels.isEmpty ? basePlan.labels : parsedLabels
+    let targetSupportsCategories = basePlan.targetServer.capabilities.supportsCategories
+    let chosenCategory: String? =
+      targetSupportsCategories
+      ? (TorrentCategoryUtility.normalizeName(selectedCategory) ?? basePlan.category)
+      : nil
+    let chosenAutoManaged: Bool? =
+      if let autoManagedOverride, targetSupportsCategories {
+        autoManagedOverride
+      } else if targetSupportsCategories {
+        switch autoManagedSelection {
+        case 1: true
+        case 2: false
+        default: nil
+        }
+      } else {
+        nil
+      }
+    let resolvedDirArg: String?
+    if targetSupportsCategories,
+      explicitInputDir == nil,
+      chosenCategory != nil || chosenAutoManaged != false
+    {
+      resolvedDirArg = nil
+    } else {
+      resolvedDirArg = dirArg
+    }
 
     let finalBinding = ImportTargetBinding(
       serverID: basePlan.binding.serverID,
       engine: basePlan.binding.engine,
       endpointKey: basePlan.binding.endpointKey,
       serverRevisionKey: basePlan.binding.serverRevisionKey,
-      downloadDir: dirArg,
-      category: basePlan.category,
+      downloadDir: resolvedDirArg,
+      category: chosenCategory,
       labels: finalLabels,
       paused: effectivePaused,
       matchedProfileID: basePlan.binding.matchedProfileID
@@ -1577,8 +1663,8 @@ struct AddTorrentSheet: View {
       routesAwayFromFallbackServer: basePlan.routesAwayFromFallbackServer,
       matchedProfile: basePlan.matchedProfile,
       matchedHost: basePlan.matchedHost,
-      downloadDir: dirArg,
-      category: basePlan.category,
+      downloadDir: resolvedDirArg,
+      category: chosenCategory,
       labels: finalLabels,
       paused: effectivePaused,
       reason: basePlan.reason,
@@ -1595,6 +1681,7 @@ struct AddTorrentSheet: View {
         _ = try await appState.addTorrentRouted(
           plan: finalPlan,
           metainfoBase64: meta.metainfoBase64,
+          autoManaged: chosenAutoManaged,
           filesUnwanted: unwantedFileIndices
         )
         appState.finishWatchFolderSheetAdd(
@@ -1606,7 +1693,8 @@ struct AddTorrentSheet: View {
         guard !input.isEmpty else { return }
         _ = try await appState.addTorrentRouted(
           plan: finalPlan,
-          filenameOrMagnet: input
+          filenameOrMagnet: input,
+          autoManaged: chosenAutoManaged
         )
       }
       clearPendingAndDismiss()

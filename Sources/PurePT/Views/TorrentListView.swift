@@ -288,6 +288,14 @@ struct TorrentListView: View {
             Image(systemName: "globe")
               .font(.system(size: 12, weight: .semibold))
               .foregroundStyle(.secondary)
+          } else if case .category = appState.sidebarFilter {
+            Image(systemName: "folder.fill")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(Color.accentColor)
+          } else if case .uncategorized = appState.sidebarFilter {
+            Image(systemName: "folder")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(.secondary)
           } else if case .label(let activeLabel) = appState.sidebarFilter {
             Image(systemName: "tag.fill")
               .font(.system(size: 11.5, weight: .semibold))

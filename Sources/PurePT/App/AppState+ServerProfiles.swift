@@ -62,6 +62,11 @@ extension AppState {
       setKeyboardScrollTarget(nil)
       isLabelEditorPresented = false
       labelEditorTargetIDs = []
+      serverCategories = []
+      categoryGroups = []
+      isCategoryManagerPresented = false
+      categoryManagerEditingName = nil
+      categoryErrorMessage = nil
       isMoveDataSheetPresented = false
       moveDataTargetIDs = []
       trackerEditorRequest = nil
@@ -106,6 +111,9 @@ extension AppState {
         self.startPolling(initialManualRefresh: false)
       } else if self.lastRefreshStartedEpoch != epoch {
         await self.refresh(forceSessionFetch: true, forceFullSync: true)
+      }
+      if self.supportsCategories, !Task.isCancelled, epoch == self.connectionEpoch {
+        await self.refreshCategories()
       }
       if checkLocalDaemon && profile.isLocalTransmission {
         guard !Task.isCancelled, epoch == self.connectionEpoch else { return }

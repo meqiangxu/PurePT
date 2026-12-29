@@ -178,6 +178,7 @@ extension AppState {
     plan: ImportRoutingPlan,
     metainfoBase64: String? = nil,
     filenameOrMagnet: String? = nil,
+    autoManaged: Bool? = nil,
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
@@ -209,6 +210,8 @@ extension AppState {
           downloadDir: plan.downloadDir,
           paused: plan.paused,
           labels: plan.labels,
+          category: plan.category,
+          autoManaged: autoManaged,
           filesUnwanted: filesUnwanted,
           refreshAfterAdd: refreshAfterAdd,
           showSafetyWarning: showSafetyWarning,
@@ -224,6 +227,8 @@ extension AppState {
         downloadDir: plan.downloadDir,
         paused: plan.paused,
         labels: plan.labels,
+        category: plan.category,
+        autoManaged: autoManaged,
         refreshAfterAdd: refreshAfterAdd,
         showSafetyWarning: showSafetyWarning,
         canSubmit: boundCheck,
@@ -296,6 +301,10 @@ extension AppState {
     let addLabels = targetSupportsLabelsOnAdd ? normalizedLabels : []
     let pendingLabels = targetSupportsLabelsOnAdd ? [] : normalizedLabels
 
+    let targetSupportsCategories = liveProfile.capabilities.supportsCategories
+    let addCategory =
+      targetSupportsCategories ? TorrentCategoryUtility.normalizeName(plan.category) : nil
+    let addAutoManaged = targetSupportsCategories ? autoManaged : nil
     let result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
       if let metainfoBase64 {
         return try await backend.addTorrent(
@@ -303,6 +312,8 @@ extension AppState {
           downloadDir: plan.downloadDir,
           paused: plan.paused,
           labels: addLabels,
+          category: addCategory,
+          autoManaged: addAutoManaged,
           filesUnwanted: filesUnwanted,
           canSubmit: boundCheck
         )
@@ -315,6 +326,8 @@ extension AppState {
         downloadDir: plan.downloadDir,
         paused: plan.paused,
         labels: addLabels,
+        category: addCategory,
+        autoManaged: addAutoManaged,
         canSubmit: boundCheck
       )
     }

@@ -850,6 +850,21 @@ extension QBittorrentBackend {
         cache.freeSpaceRevision &+= 1
       }
     }
+    if let rawCategories = response.categories {
+      var nextCategories: [String: TorrentCategory] = [:]
+      nextCategories.reserveCapacity(rawCategories.count)
+      for (key, dto) in rawCategories {
+        guard
+          let name = TorrentCategoryUtility.normalizeName(dto.name)
+            ?? TorrentCategoryUtility.normalizeName(key)
+        else { continue }
+        let savePath = TorrentCategoryUtility.normalizeSavePath(dto.savePath)
+        nextCategories[name] = TorrentCategory(name: name, savePath: savePath)
+      }
+      cache.categoriesByName = nextCategories
+    } else {
+      cache.categoriesByName.removeAll()
+    }
     cache.lastRid = response.rid
     cache.hasCompletedFullSync = true
     cache.syncGeneration &+= 1
@@ -920,6 +935,23 @@ extension QBittorrentBackend {
       cache.hasServerState = true
       if serverStatePatch.freeSpaceOnDisk != nil {
         cache.freeSpaceRevision &+= 1
+      }
+    }
+    if let updatedCategories = response.categories {
+      for (key, dto) in updatedCategories {
+        guard
+          let name = TorrentCategoryUtility.normalizeName(dto.name)
+            ?? TorrentCategoryUtility.normalizeName(key)
+        else { continue }
+        let savePath = TorrentCategoryUtility.normalizeSavePath(dto.savePath)
+        cache.categoriesByName[name] = TorrentCategory(name: name, savePath: savePath)
+      }
+    }
+    if let removedCategories = response.categoriesRemoved {
+      for rawName in removedCategories {
+        if let name = TorrentCategoryUtility.normalizeName(rawName) {
+          cache.categoriesByName.removeValue(forKey: name)
+        }
       }
     }
     cache.lastRid = response.rid
