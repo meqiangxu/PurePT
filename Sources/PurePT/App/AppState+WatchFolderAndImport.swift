@@ -159,7 +159,6 @@ extension AppState {
       // Bind the entire discovery batch before the first suspension. A repeat event
       // for a pending file must never transfer ownership to another profile.
       let profile = selectedProfile
-      let epoch = connectionEpoch
       for file in files {
         if let index = pendingWatchImports.firstIndex(where: { $0.url.path == file.path }) {
           guard pendingWatchImports[index].signature != file.signature else { continue }
@@ -167,17 +166,14 @@ extension AppState {
         }
         pendingWatchImports.append(PendingWatchImport(file: file, profile: profile))
       }
-      if connectionState.isConnected && !isDaemonVerifiedPTSafeForAutoAdd {
-        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
-      }
-      guard epoch == connectionEpoch, !Task.isCancelled else { return }
-      guard connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd else {
+      guard !Task.isCancelled else { return }
+      guard connectionState.isConnected else {
         guard let pending = pendingWatchImports.last(where: { $0.matches(profile) }) else { return }
-        let name = pending.url.lastPathComponent
         showNotice(
-          connectionState.isConnected
-            ? L10n.format("Watch folder held %@ until PT Safe Mode is verified", name)
-            : L10n.format("Watch folder queued %@ until daemon connects", name),
+          L10n.format(
+            "Watch folder queued %@ until daemon connects",
+            pending.url.lastPathComponent
+          ),
           style: .warning
         )
         return
@@ -304,9 +300,8 @@ extension AppState {
     }
   }
 
-  func flushPendingAutoAddTorrentsIfNeeded() async {
+  func flushPendingAutoAddTorrentsIfNeeded(allowFallbackEnforcement: Bool = true) async {
     guard connectionState.isConnected,
-      isDaemonVerifiedPTSafeForAutoAdd,
       !isFlushingPendingAutoAdds,
       !pendingWatchImports.isEmpty,
       watchFolderSettings.isEnabled,
@@ -322,18 +317,32 @@ extension AppState {
     // retain their destination, and a refresh nested inside addTorrent cannot replay them.
     // Recheck the live queue after each await, but leave failures for the next flush.
     var attempted = Set<UUID>()
+    var canEnforceFallbackSafety = allowFallbackEnforcement
     while let pending = pendingWatchImports.first(where: {
       $0.matches(profile) && !attempted.contains($0.id)
     }) {
       attempted.insert(pending.id)
-      guard !Task.isCancelled, epoch == connectionEpoch,
-        connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
-      else { break }
-      await autoImportWatchedTorrent(pending, epoch: epoch)
+      guard !Task.isCancelled, epoch == connectionEpoch, connectionState.isConnected else { break }
+      let didFailFallbackSafety = await autoImportWatchedTorrent(
+        pending,
+        epoch: epoch,
+        allowFallbackEnforcement: canEnforceFallbackSafety
+      )
+      if didFailFallbackSafety {
+        canEnforceFallbackSafety = false
+      }
     }
   }
 
-  private func autoImportWatchedTorrent(_ pending: PendingWatchImport, epoch: Int) async {
+  /// Imports a single queued watch-folder torrent.
+  ///
+  /// Returns `true` if fallback-server PT safety verification failed so the current flush avoids
+  /// hammering that unsafe server repeatedly.
+  private func autoImportWatchedTorrent(
+    _ pending: PendingWatchImport,
+    epoch: Int,
+    allowFallbackEnforcement: Bool
+  ) async -> Bool {
     let isCurrent = makeCurrentCheck(for: epoch) { [weak self] in
       guard let self else { return false }
       return pending.matches(self.selectedProfile)
@@ -341,7 +350,7 @@ extension AppState {
         && self.pendingWatchImports.contains { $0.id == pending.id }
     }
 
-    guard isCurrent() else { return }
+    guard isCurrent() else { return false }
     let standardized = pending.url
     let metadata: TorrentFileMetadata
     do {
@@ -355,11 +364,11 @@ extension AppState {
       }.value
       guard let parsed else {
         pendingWatchImports.removeAll { $0.id == pending.id }
-        return
+        return false
       }
       metadata = parsed
     } catch {
-      guard isCurrent() else { return }
+      guard isCurrent() else { return false }
       pendingWatchImports.removeAll { $0.id == pending.id }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       showNotice(
@@ -370,10 +379,9 @@ extension AppState {
         ),
         style: .error
       )
-      return
+      return false
     }
-    guard isCurrent(), connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
-    else { return }
+    guard isCurrent(), connectionState.isConnected else { return false }
 
     let routingDecision = resolveImportRouting(
       entryPoint: .watchFolderAutoAdd,
@@ -393,9 +401,33 @@ extension AppState {
         ),
         style: .warning
       )
-      return
+      return false
     case .ready(let plan):
       routingPlan = plan
+    }
+
+    if !routingPlan.routesAwayFromFallbackServer && !isDaemonVerifiedPTSafeForAutoAdd {
+      if allowFallbackEnforcement {
+        await enforcePTSafeModeIfNeeded(announceIfChanged: true)
+        guard !Task.isCancelled, isCurrent() else { return false }
+      }
+      guard connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd else {
+        if allowFallbackEnforcement {
+          showNotice(
+            connectionState.isConnected
+              ? L10n.format(
+                "Watch folder held %@ until PT Safe Mode is verified",
+                standardized.lastPathComponent
+              )
+              : L10n.format(
+                "Watch folder queued %@ until daemon connects",
+                standardized.lastPathComponent
+              ),
+            style: .warning
+          )
+        }
+        return connectionState.isConnected
+      }
     }
 
     var blockedBySafeMode = false
@@ -426,13 +458,14 @@ extension AppState {
         canSubmit: canSubmit,
         isCurrent: isCurrent
       )
-      guard isCurrent() else { return }
+      guard isCurrent() else { return false }
       pendingWatchImports.removeAll { $0.id == pending.id }
       if watchFolderSettings.moveToTrashAfterImport {
         await moveWatchedTorrentToTrashOffMainActor(standardized, expected: pending.signature)
       }
+      return false
     } catch {
-      guard isCurrent() else { return }
+      guard isCurrent() else { return false }
       if error is PTSafeModeGuardError || (error is CancellationError && blockedBySafeMode) {
         showNotice(
           L10n.format(
@@ -441,10 +474,10 @@ extension AppState {
           ),
           style: .warning
         )
-        return
+        return !routingPlan.routesAwayFromFallbackServer
       }
       if Self.isCancellationOrProfileChange(error) {
-        return
+        return false
       }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       if Self.isTransientWatchFolderError(error), pending.retries < 3,
@@ -459,7 +492,7 @@ extension AppState {
           ),
           style: .warning
         )
-        return
+        return false
       }
       pendingWatchImports.removeAll { $0.id == pending.id }
       showNotice(
@@ -470,6 +503,7 @@ extension AppState {
         ),
         style: .error
       )
+      return false
     }
   }
 

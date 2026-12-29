@@ -964,7 +964,7 @@ struct RSSWatcherTests {
     release.continuation.finish()
     let result = await poll.value
     #expect(rpc.methods == ["session-get"])
-    #expect(http.requestedURLs.count == (stage == .metainfo ? 2 : 1))
+    #expect(http.requestedURLs.count == (stage == .magnet ? 1 : 2))
     #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
     switch change {
     case .disconnect:
