@@ -465,7 +465,8 @@ extension QBittorrentBackend {
     includeFiles: Bool,
     includeFileStats: Bool,
     includePeers: Bool,
-    includePieces: Bool
+    includePieces: Bool,
+    forceRefresh: Bool = false
   ) async throws -> TorrentDeltaResponse {
     guard !ids.isEmpty else {
       return TorrentDeltaResponse(torrents: [], removedIDs: [])
@@ -496,7 +497,9 @@ extension QBittorrentBackend {
     }
 
     var localSnapshotsByHash: [String: QBittorrentTorrentSnapshot] = [:]
-    let missingHashes = ids.map(\.rawValue).filter { cache.torrentsByHash[$0] == nil }
+    let missingHashes = ids.map(\.rawValue).filter {
+      forceRefresh || cache.torrentsByHash[$0] == nil
+    }
     if !missingHashes.isEmpty {
       let patches = try await fetchTorrentInfoPatches(
         hashes: missingHashes,
@@ -527,10 +530,11 @@ extension QBittorrentBackend {
       let hash = id.rawValue
       guard seenHashes.insert(hash).inserted,
         cache.pendingFileIndexScans[operationID]?.contains(hash) == true,
-        let snapshot = cache.torrentsByHash[hash] ?? localSnapshotsByHash[hash]
+        let snapshot = forceRefresh
+          ? localSnapshotsByHash[hash] : (cache.torrentsByHash[hash] ?? localSnapshotsByHash[hash])
       else { continue }
 
-      let cachedProperties = cache.propertiesByHash[hash]
+      let cachedProperties = forceRefresh ? nil : cache.propertiesByHash[hash]
       partialResultsByHash[hash] = InspectorPartialResult(
         snapshot: snapshot,
         properties: cachedProperties
@@ -655,7 +659,8 @@ extension QBittorrentBackend {
       guard cache.pendingFileIndexScans[operationID]?.contains(hash) == true,
         let partial = partialResultsByHash[hash]
       else { continue }
-      let latestSnapshot = cache.torrentsByHash[hash] ?? partial.snapshot
+      let latestSnapshot =
+        forceRefresh ? partial.snapshot : (cache.torrentsByHash[hash] ?? partial.snapshot)
       torrents.append(
         latestSnapshot.toTorrent(
           cachedTrackers: partial.trackers,

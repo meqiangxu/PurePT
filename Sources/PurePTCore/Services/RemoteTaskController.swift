@@ -412,7 +412,12 @@ public struct TaskRemovalConfirmationState: Equatable, Sendable {
   /// Target task canonical identifier.
   public let torrentID: TorrentID
   /// Passkey-redacted task name.
-  public let redactedTaskName: String
+  public var redactedTaskName: String {
+    let name = safetyReport.items.first { $0.id == torrentID }?.redactedName
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let name, !name.isEmpty else { return torrentID.rawValue }
+    return name
+  }
   /// Whether the user intends to delete remote payload data in addition to removing the task.
   public var deleteLocalData: Bool
   /// Latest safety report evaluated for this removal target and effect.
@@ -453,7 +458,12 @@ public struct TaskPauseConfirmationState: Equatable, Sendable {
   /// Target task canonical identifier.
   public let torrentID: TorrentID
   /// Passkey-redacted task name.
-  public let redactedTaskName: String
+  public var redactedTaskName: String {
+    let name = safetyReport.items.first { $0.id == torrentID }?.redactedName
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let name, !name.isEmpty else { return torrentID.rawValue }
+    return name
+  }
   /// Latest H&R safety report for pausing this task.
   public var safetyReport: TransferActionSafetyReport
   /// True while executing confirmation re-evaluation and RPC dispatch.
@@ -504,6 +514,7 @@ public final class RemoteTaskController {
   private let errorDictionary: TrackerErrorDictionary
   private let now: @Sendable () -> Date
 
+  private var activeEpoch: UInt64?
   private var activeServer: ServerProfile?
   private var activeBackend: (any TorrentBackend)?
   private var activeTorrentID: TorrentID?
@@ -585,6 +596,7 @@ public final class RemoteTaskController {
     detailLoadTask = nil
     removalProbeTask?.cancel()
     removalProbeTask = nil
+    activeEpoch = nil
     activeServer = nil
     activeBackend = nil
     activeTorrentID = nil
@@ -645,6 +657,23 @@ public final class RemoteTaskController {
     return (torrentID, server, backend)
   }
 
+  private func matchesSelection(_ snapshot: BackendProfileSnapshot, generation: UInt64) -> Bool {
+    guard generation == sessionGeneration, snapshot.profile == activeServer,
+      activeEpoch == nil || activeEpoch == snapshot.epoch
+    else { return false }
+    activeEpoch = snapshot.epoch
+    return true
+  }
+
+  private func boundSafetyGuard() -> MobileSafetyGuard {
+    var engine = safetyGuardProvider()
+    let generation = sessionGeneration
+    engine.selectionIsCurrent = { [weak self] snapshot in
+      self?.matchesSelection(snapshot, generation: generation) == true
+    }
+    return engine
+  }
+
   // MARK: - Pause / Resume / Reannounce
 
   /// Pauses the inspected task, prompting for confirmation if H&R protection applies.
@@ -673,7 +702,7 @@ public final class RemoteTaskController {
       }
     }
 
-    let guardEngine = safetyGuardProvider()
+    let guardEngine = boundSafetyGuard()
     let report = await guardEngine.prepareTransferAction(
       targetIDs: [context.torrentID],
       action: .pause,
@@ -694,12 +723,10 @@ public final class RemoteTaskController {
       return
     }
     if !report.restrictedItems.isEmpty {
-      let safeName = detail?.name ?? report.restrictedItems[0].redactedName
       pauseConfirmation = TaskPauseConfirmationState(
         serverID: context.server.id,
         serverName: report.serverName,
         torrentID: context.torrentID,
-        redactedTaskName: safeName,
         safetyReport: report,
         isConfirming: false,
         requiresReconfirmation: false
@@ -752,7 +779,7 @@ public final class RemoteTaskController {
       }
     }
 
-    let guardEngine = safetyGuardProvider()
+    let guardEngine = boundSafetyGuard()
     await executePause(
       context: context,
       guardEngine: guardEngine,
@@ -789,12 +816,10 @@ public final class RemoteTaskController {
         pauseConfirmation = nil
         feedback = .failed(message: freshReport.summaryExplanation)
       case .needsReconfirmation(let freshReport):
-        let safeName = detail?.name ?? freshReport.items.first?.redactedName ?? ""
         pauseConfirmation = TaskPauseConfirmationState(
           serverID: context.server.id,
           serverName: freshReport.serverName,
           torrentID: context.torrentID,
-          redactedTaskName: safeName,
           safetyReport: freshReport,
           isConfirming: false,
           requiresReconfirmation: true
@@ -838,7 +863,7 @@ public final class RemoteTaskController {
       }
     }
 
-    let guardEngine = safetyGuardProvider()
+    let guardEngine = boundSafetyGuard()
     let report = await guardEngine.prepareTransferAction(
       targetIDs: [context.torrentID],
       action: .resume,
@@ -927,7 +952,24 @@ public final class RemoteTaskController {
       }
     }
 
+    // An external client may have paused or removed the task since the last load.
+    await refreshDetail()
+    guard expectedGen == sessionGeneration else { return }
+    guard detail?.canReannounce == true, detailError == nil else {
+      feedback = .failed(
+        message: detailError ?? detail?.reannounceUnavailableReason
+          ?? L10n.string("Reannounce is unavailable for this task.")
+      )
+      return
+    }
     let snapshot = await context.backend.profileSnapshot
+    guard matchesSelection(snapshot, generation: expectedGen) else {
+      if expectedGen == sessionGeneration {
+        feedback = .failed(
+          message: L10n.string("The active server changed. Action was cancelled safely."))
+      }
+      return
+    }
     let binding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(context.backend)),
       expectedProfileID: snapshot.profile.id,
@@ -983,8 +1025,7 @@ public final class RemoteTaskController {
     let probeGen = removalProbeGeneration
     let expectedGen = sessionGeneration
     isPreparingRemoval = true
-    let guardEngine = safetyGuardProvider()
-    let safeName = detail?.name ?? context.torrentID.rawValue
+    let guardEngine = boundSafetyGuard()
 
     let task = Task { @MainActor [weak self] in
       defer {
@@ -1046,7 +1087,6 @@ public final class RemoteTaskController {
         serverName: report.serverName,
         engine: context.server.engine,
         torrentID: context.torrentID,
-        redactedTaskName: safeName,
         deleteLocalData: effectiveDeleteLocalData,
         safetyReport: report,
         isProbingSafety: false,
@@ -1092,7 +1132,7 @@ public final class RemoteTaskController {
     confirmation.feedbackMessage = nil
     removalConfirmation = confirmation
 
-    let guardEngine = safetyGuardProvider()
+    let guardEngine = boundSafetyGuard()
     let task = Task { @MainActor [weak self] in
       let freshReport = await guardEngine.prepareTransferAction(
         targetIDs: [context.torrentID],
@@ -1163,7 +1203,7 @@ public final class RemoteTaskController {
       }
     }
 
-    let guardEngine = safetyGuardProvider()
+    let guardEngine = boundSafetyGuard()
     do {
       let outcome = try await guardEngine.executeConfirmedTransferAction(
         targetIDs: [context.torrentID],
@@ -1199,7 +1239,17 @@ public final class RemoteTaskController {
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
         confirmation.feedbackMessage = freshReport.summaryExplanation
-        removalConfirmation = confirmation
+        if freshReport.blockedItems.contains(where: { $0.restrictions.contains(.taskMissing) }) {
+          detailLoadGeneration &+= 1
+          detailLoadTask?.cancel()
+          isLoadingDetail = false
+          latestTorrent = nil
+          detail = nil
+          detailError = L10n.string("This task is no longer available on the server.")
+          removalConfirmation = nil
+        } else {
+          removalConfirmation = confirmation
+        }
         feedback = .failed(message: freshReport.summaryExplanation)
         await onAfterMutation?()
 
@@ -1242,6 +1292,13 @@ public final class RemoteTaskController {
     }
 
     let snapshot = await backend.profileSnapshot
+    guard expectedGeneration == sessionGeneration, loadGeneration == detailLoadGeneration else {
+      return
+    }
+    guard matchesSelection(snapshot, generation: expectedGeneration) else {
+      detailError = L10n.string("The active server changed. Action was cancelled safely.")
+      return
+    }
     let binding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(backend)),
       expectedProfileID: snapshot.profile.id,
@@ -1301,7 +1358,17 @@ public final class RemoteTaskController {
     binding: BackendProfileBinding
   ) async throws -> [Torrent] {
     try await BackendProfileBinding.withBinding(binding) {
-      try await backend.getTorrents(
+      if let qb = backend as? QBittorrentBackend {
+        return try await qb.fetchInspectorTorrents(
+          ids: [torrentID],
+          includeFiles: true,
+          includeFileStats: true,
+          includePeers: false,
+          includePieces: false,
+          forceRefresh: true
+        ).torrents
+      }
+      return try await backend.getTorrents(
         ids: [torrentID],
         includeFiles: true,
         includeFileStats: true,

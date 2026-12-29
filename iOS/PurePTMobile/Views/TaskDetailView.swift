@@ -50,6 +50,7 @@ struct TaskDetailView: View {
             controller.close()
             dismiss()
           }
+          .disabled(controller.pendingAction != nil)
         }
         if controller.detail != nil {
           ToolbarItem(placement: .primaryAction) {
@@ -84,6 +85,7 @@ struct TaskDetailView: View {
             confirmation: confirmation,
             controller: controller
           )
+          .interactiveDismissDisabled(confirmation.isConfirming)
         }
       }
       .sheet(
@@ -101,9 +103,11 @@ struct TaskDetailView: View {
             confirmation: confirmation,
             controller: controller
           )
+          .interactiveDismissDisabled(confirmation.isConfirming)
         }
       }
     }
+    .interactiveDismissDisabled(controller.pendingAction != nil)
   }
 
   @ViewBuilder
@@ -207,13 +211,13 @@ struct TaskDetailView: View {
         let evaluation = detail.hitAndRunEvaluation
         HStack {
           Label(
-            evaluation.isProtected
+            evaluation.requiresRemovalWarning
               ? L10n.string("Protected")
               : L10n.string("Not Protected"),
-            systemImage: evaluation.isProtected
+            systemImage: evaluation.requiresRemovalWarning
               ? "clock.badge.exclamationmark" : "checkmark.shield"
           )
-          .foregroundStyle(evaluation.isProtected ? .orange : .green)
+          .foregroundStyle(evaluation.requiresRemovalWarning ? .orange : .green)
           Spacer()
           if let host = evaluation.matchedTrackerHost {
             Text(host)
@@ -221,7 +225,7 @@ struct TaskDetailView: View {
               .foregroundStyle(.secondary)
           }
         }
-        Text(evaluation.detailedRemainingDescription)
+        Text(evaluation.tooltipText)
           .font(.footnote)
           .foregroundStyle(.secondary)
       }

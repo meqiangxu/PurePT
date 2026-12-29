@@ -483,6 +483,34 @@ struct QBittorrentBackendTests {
     #expect(resumeReq != nil)
   }
 
+  @Test("Mobile inspector reloads the live state even with a warm qBittorrent cache")
+  @MainActor
+  func mobileInspectorRefresh() async {
+    let hash = String(repeating: "d", count: 40)
+    let transport = MockQBitTransport { request, history in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        let count = history.filter { $0.path.hasSuffix("/torrents/info") }.count
+        let state = count == 1 ? "uploading" : "pausedUP"
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"hash":"\#(hash)","name":"Sample","state":"\#(state)","progress":1.0}]"#
+        )
+      }
+      let list = url.path.hasSuffix("/trackers") || url.path.hasSuffix("/files")
+      return makeQBitJSONResponse(url: url, json: list ? "[]" : "{}")
+    }
+    let profile = makeQBitProfile(username: "", password: "")
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let controller = RemoteTaskController()
+    controller.open(
+      torrentID: TorrentID(hash), initialTorrent: nil, server: profile, backend: backend)
+    await controller.refreshDetail()
+    #expect(controller.detail?.canPause == true)
+    await controller.refreshDetail()
+    #expect(controller.detail?.canResume == true)
+  }
+
   @Test("Inspector enrichment filters pseudo-trackers and builds TorrentPieceMap")
   func inspectorEnrichmentAndPseudoTrackers() async throws {
     let hash = String(repeating: "d", count: 40)

@@ -426,6 +426,9 @@ public struct MobileSafetyGuard: Sendable {
   /// Recorded purchase state for audit parity only; never alters safeguard behavior.
   public let purchaseState: MobilePurchaseState
 
+  /// A single-task inspector can be closed or rebound while safety checks suspend.
+  var selectionIsCurrent: (@MainActor @Sendable (BackendProfileSnapshot) -> Bool)?
+
   /// Creates a mobile safety guard with the supplied local policy settings.
   public init(
     ptSafeModeEnabled: Bool = true,
@@ -457,6 +460,9 @@ public struct MobileSafetyGuard: Sendable {
     let binding = Self.resolveBinding(for: backend, snapshot: snapshot)
 
     do {
+      if let selectionIsCurrent, !(await selectionIsCurrent(snapshot)) {
+        throw TransmissionRPCError.profileChanged
+      }
       return try await BackendProfileBinding.withBinding(binding) {
         var ptSafeAssessment: PTSafeModeAssessment?
         if case .resume = action {
@@ -697,6 +703,9 @@ public struct MobileSafetyGuard: Sendable {
       try Task.checkCancellation()
       guard await backend.profileSnapshot == snapshot, await backend.sessionSyncState == session
       else {
+        throw TransmissionRPCError.profileChanged
+      }
+      if let selectionIsCurrent, !(await selectionIsCurrent(snapshot)) {
         throw TransmissionRPCError.profileChanged
       }
       try await BackendProfileBinding.$confirmedSession.withValue(session) {

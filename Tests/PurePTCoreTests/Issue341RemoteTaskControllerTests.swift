@@ -15,6 +15,12 @@ private actor TaskControllerTestBackend: TorrentBackend {
   var torrents: [Torrent]
   var fileListsByID: [TorrentID: [TorrentFile]] = [:]
 
+  private var inventoryHook: (@Sendable () async -> Void)?
+
+  func onNextInventory(_ hook: @escaping @Sendable () async -> Void) {
+    inventoryHook = hook
+  }
+
   var getTorrentsError: Error?
   var getFileListsError: Error?
   var startError: Error?
@@ -150,7 +156,12 @@ private actor TaskControllerTestBackend: TorrentBackend {
     includePieces: Bool
   ) async throws -> [Torrent] {
     if let getTorrentsError { throw getTorrentsError }
-    guard let ids else { return torrents }
+    guard let ids else {
+      let hook = inventoryHook
+      inventoryHook = nil
+      await hook?()
+      return torrents
+    }
     let wanted = Set(ids)
     return torrents.filter { wanted.contains($0.id) }
   }
@@ -708,6 +719,8 @@ struct Issue341RemoteTaskControllerTests {
     #expect((await backend.removeCalls).isEmpty)
     #expect(controller.removalConfirmation?.requiresReconfirmation == true)
 
+    #expect(controller.removalConfirmation?.redactedTaskName == drifted.name)
+
     // Confirming again succeeds with deleteLocalData: false.
     await controller.confirmRemoval()
     #expect((await backend.removeCalls).count == 1)
@@ -741,7 +754,7 @@ struct Issue341RemoteTaskControllerTests {
 
   @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
   @MainActor
-  func noOpRemovalClearsStaleDetail(engine: EngineKind) async {
+  func missingTaskDuringRemovalClearsStaleDetail(engine: EngineKind) async {
     let target = makeFixtureTorrent(status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000)
     let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
     let profile = await backend.currentProfile
@@ -765,6 +778,66 @@ struct Issue341RemoteTaskControllerTests {
     await controller.confirmRemoval()
     #expect((await backend.removeCalls).isEmpty)
     #expect(controller.feedback?.isError == true)
+    #expect(controller.detail == nil)
+    #expect(controller.detailError != nil)
+    await controller.reannounce()
+    #expect((await backend.reannounceCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func closeDuringRemovalRecheckPreventsDispatch(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 2, secondsSeeding: 300_000)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.prepareRemoval()
+    #expect(controller.removalConfirmation?.isConfirmDisabled == false)
+    await backend.onNextInventory { await controller.close() }
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func staleTaskAndChangedServerRejectCommands(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 2, secondsSeeding: 300_000)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.refreshDetail()
+    await backend.setTorrents([makeFixtureTorrent(status: .stopped)])
+    await controller.reannounce()
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect(controller.detail?.canResume == true)
+    await backend.setTorrents([target])
+    await controller.refreshDetail()
+    await backend.updateProfile(profile)
+    await controller.pause()
+    await controller.reannounce()
+    #expect((await backend.reannounceCalls).isEmpty)
+    #expect((await backend.stopCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func blankRemovalTargetUsesCanonicalID(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .seed, uploadRatio: 2, secondsSeeding: 300_000)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.prepareRemoval()
+    let unnamed = makeFixtureTorrent(
+      name: "   ", status: .seed, uploadRatio: 2.0, secondsSeeding: 300_000
+    )
+    await backend.setTorrents([unnamed])
+    await controller.updateRemovalDeleteLocalData(true)
+    #expect(controller.removalConfirmation?.redactedTaskName == unnamed.id.rawValue)
+    controller.cancelRemoval()
+    #expect((await backend.removeCalls).isEmpty)
   }
 
   @Test("rawErrorCandidate ignores unannounced tracker message when error code is zero")
