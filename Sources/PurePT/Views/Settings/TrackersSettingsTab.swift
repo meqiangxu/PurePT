@@ -23,6 +23,58 @@ enum TrackerProfileEditorPolicy: Sendable {
     !destination.serverStatus.isMissing && !destination.directoryStatus.isMissingPreset
   }
 
+  static func canToggleUnattendedRouting(
+    draft: TrackerProfile,
+    destination: TrackerDestinationResolution
+  ) -> Bool {
+    draft.unattendedRoutingEnabled || destination.canEnableUnattendedRouting
+  }
+
+  static func clearRoutingHold(in draft: TrackerProfile) -> TrackerProfile {
+    var updated = draft
+    updated.routingHoldReasons = []
+    updated.unattendedRoutingEnabled = false
+    return updated
+  }
+
+  static func setUnattendedRouting(
+    _ enabled: Bool,
+    in draft: TrackerProfile,
+    destination: TrackerDestinationResolution
+  ) -> TrackerProfile {
+    var updated = draft
+    updated.unattendedRoutingEnabled = enabled ? destination.canEnableUnattendedRouting : false
+    return updated
+  }
+
+  static func selectServer(
+    _ serverID: UUID?,
+    in draft: TrackerProfile
+  ) -> TrackerProfile {
+    var updated = draft
+    if updated.serverID != serverID {
+      updated.serverID = serverID
+      updated.unattendedRoutingEnabled = false
+      if serverID == nil {
+        updated.downloadDirectoryPreset = nil
+      }
+    }
+    return updated
+  }
+
+  static func selectDirectoryPreset(
+    _ preset: String?,
+    in draft: TrackerProfile
+  ) -> TrackerProfile {
+    var updated = draft
+    let normalized = TrackerProfile.normalizePresetPath(preset)
+    if updated.downloadDirectoryPreset != normalized {
+      updated.downloadDirectoryPreset = normalized
+      updated.unattendedRoutingEnabled = false
+    }
+    return updated
+  }
+
   static func parseLabelsText(_ text: String) -> [String] {
     let rawParts = text.components(separatedBy: CharacterSet(charactersIn: ",;\n\r"))
     return TrackerProfile.normalizeLabels(rawParts)
@@ -200,6 +252,17 @@ struct TrackersSettingsTab: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
+          if appState.trackerProfilesUnreadable {
+            Label(
+              ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
+              systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.red)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+          }
           editorSection
           previewSection
         }
@@ -381,8 +444,7 @@ struct TrackersSettingsTab: View {
           }
           if TrackerProfileEditorPolicy.canConfirmDestination(draftDestination) {
             Button(L10n.string("Confirm Destination & Clear Hold")) {
-              draft.routingHoldReasons = []
-              if draft.serverID == nil { draft.unattendedRoutingEnabled = false }
+              draft = TrackerProfileEditorPolicy.clearRoutingHold(in: draft)
             }
             .controlSize(.small)
           }
@@ -390,6 +452,8 @@ struct TrackersSettingsTab: View {
         .padding(8)
         .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
       }
+
+      unattendedRoutingSection
 
       HStack {
         Button(L10n.string("Save Profile")) {
@@ -484,16 +548,78 @@ struct TrackersSettingsTab: View {
     }
   }
 
+  private var serverSelectionBinding: Binding<UUID?> {
+    Binding(
+      get: { draft.serverID },
+      set: { serverID in
+        draft = TrackerProfileEditorPolicy.selectServer(serverID, in: draft)
+      }
+    )
+  }
+
+  private var directoryPresetBinding: Binding<String?> {
+    Binding(
+      get: { draft.downloadDirectoryPreset },
+      set: { preset in
+        draft = TrackerProfileEditorPolicy.selectDirectoryPreset(preset, in: draft)
+      }
+    )
+  }
+
+  private var unattendedRoutingBinding: Binding<Bool> {
+    Binding(
+      get: { draft.unattendedRoutingEnabled },
+      set: { enabled in
+        draft = TrackerProfileEditorPolicy.setUnattendedRouting(
+          enabled,
+          in: draft,
+          destination: draftDestination
+        )
+      }
+    )
+  }
+
+  private var unattendedRoutingSection: some View {
+    let destination = draftDestination
+    let canToggle = TrackerProfileEditorPolicy.canToggleUnattendedRouting(
+      draft: draft,
+      destination: destination
+    )
+    return VStack(alignment: .leading, spacing: 4) {
+      Toggle(
+        L10n.string("Allow RSS and Watch Folder auto-add to this destination"),
+        isOn: unattendedRoutingBinding
+      )
+      .disabled(!canToggle)
+
+      if !destination.canEnableUnattendedRouting {
+        Label(
+          L10n.string(
+            "Unattended routing cannot be enabled until the destination is resolved and confirmed."
+          ),
+          systemImage: "hand.raised.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(draft.unattendedRoutingEnabled ? .orange : .secondary)
+      } else {
+        Text(
+          L10n.string(
+            "Off by default and cleared after restore, endpoint changes, or destination edits."
+          )
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+    }
+  }
+
   private var destinationEditor: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Picker(L10n.string("Home Server"), selection: $draft.serverID) {
+      Picker(L10n.string("Home Server"), selection: serverSelectionBinding) {
         Text(L10n.string("None (Active Server)")).tag(UUID?.none)
         ForEach(appState.profiles) { server in
           Text(server.name).tag(UUID?.some(server.id))
         }
-      }
-      .onChange(of: draft.serverID) { _, serverID in
-        if serverID == nil { draft.downloadDirectoryPreset = nil }
       }
 
       if case .missingServer = draftDestination.serverStatus {
@@ -505,7 +631,7 @@ struct TrackersSettingsTab: View {
         .foregroundStyle(.orange)
       }
 
-      Picker(L10n.string("Directory Preset"), selection: $draft.downloadDirectoryPreset) {
+      Picker(L10n.string("Directory Preset"), selection: directoryPresetBinding) {
         Text(L10n.string("Server Default Directory")).tag(String?.none)
         ForEach(availableDirectoryPresets, id: \.self) { path in
           Text(path).tag(String?.some(path))
@@ -526,7 +652,7 @@ struct TrackersSettingsTab: View {
           .foregroundStyle(.orange)
           Spacer()
           Button(L10n.string("Reset to Default")) {
-            draft.downloadDirectoryPreset = nil
+            draft = TrackerProfileEditorPolicy.selectDirectoryPreset(nil, in: draft)
           }
           .controlSize(.small)
         }

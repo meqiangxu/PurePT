@@ -617,6 +617,291 @@ struct QBittorrentBackendTests {
 
   }
 
+  @Test(
+    "Incomplete qBittorrent tracker lists fail closed for linked H&R rules",
+    arguments: [
+      #"[{"url":"https://a.test/announce","status":2,"tier":0}]"#,
+      #"""
+      [{"url":"https://a.test/announce","status":2,"tier":0},
+       {"url":"https://a.test/announce","status":2,"tier":1}]
+      """#,
+      #"""
+      [{"url":"https://a.test/announce","status":2,"tier":0},
+       {"url":"** [DHT] **","status":0,"tier":-1,"msg":"This torrent is private"}]
+      """#,
+      #"[{"url":"https://b.test/announce","status":2,"tier":1}]"#,
+      #"""
+      [{"url":"https://a.test/announce","status":2,"tier":0},
+       {"url":"not-a-valid-url","status":2,"tier":1}]
+      """#,
+    ]
+  )
+  func incompleteTrackersRejectLinkedRules(incompleteTrackersJSON: String) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "incomplete-qbit")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = makeQBitProfile(username: "", password: "")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.saveProfiles([profile])
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "main.test",
+      rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: 2.0)
+    )
+    try store.saveHitAndRunPolicy(
+      HitAndRunPolicy(
+        defaultRule: HitAndRunRule(minimumSeedHours: 72, targetRatio: 1.0),
+        trackerOverrides: [strict]
+      )
+    )
+    try store.saveTrackerProfiles([
+      TrackerProfile(
+        displayName: "Site", hostRules: [TrackerHostRule(host: "b.test")],
+        linkedHitAndRunOverrideID: strict.id
+      )
+    ])
+    let hash = String(repeating: "c", count: 40)
+    final class FixtureState: @unchecked Sendable {
+      let lock = NSLock()
+      var returnComplete = false
+      var seedingSeconds = 80 * 3600
+      func snapshot() -> (Bool, Int) { lock.withLock { (returnComplete, seedingSeconds) } }
+      func setComplete(_ value: Bool) { lock.withLock { returnComplete = value } }
+      func setSeedingSeconds(_ value: Int) { lock.withLock { seedingSeconds = value } }
+    }
+    let state = FixtureState()
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      let (complete, seconds) = state.snapshot()
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(hash)","name":"Sample","state":"uploading","progress":1.0,
+              "size":4096,"total_size":4096,"amount_left":0,"seeding_time":\(seconds),
+              "ratio":0.2,"tracker":"https://a.test/announce","trackers_count":2}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        let json =
+          complete
+          ? """
+          [{"url":"https://a.test/announce","status":2,"tier":0},
+           {"url":"https://b.test/announce","status":2,"tier":1}]
+          """
+          : incompleteTrackersJSON
+        return makeQBitJSONResponse(url: url, json: json)
+      }
+      return makeQBitJSONResponse(url: url, json: #"{"is_private":true}"#)
+    }
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let service = PurePTAutomationService(store: store, backendFactory: { _ in backend })
+
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await service.findReclaimableSeeds()
+    }
+    await #expect(throws: PurePTAutomationError.self) {
+      _ = try await service.pauseTorrents(pauseAll: true)
+    }
+    // safetyTorrents must also reject incomplete lists and must not cache them.
+    let inventory = try await backend.safetyInventory()
+    let id = try #require(TorrentID(validating: hash))
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await backend.safetyTorrents(in: inventory, affectedIDs: [id])
+    }
+    #expect(!(await backend.hasCachedTrackers(for: hash)))
+    #expect(
+      !transport.requests().contains {
+        $0.path.hasSuffix("/torrents/stop") || $0.path.hasSuffix("/torrents/pause")
+      }
+    )
+
+    // Once the complete tracker list is returned, the 168h linked rule still blocks the 80h seed.
+    state.setComplete(true)
+    let blocked = try await service.pauseTorrents(pauseAll: true)
+    #expect(blocked.pausedIDs.isEmpty)
+    #expect(blocked.blockedProtectedTorrents.map(\.torrentID) == [hash])
+    #expect(
+      !transport.requests().contains {
+        $0.path.hasSuffix("/torrents/stop") || $0.path.hasSuffix("/torrents/pause")
+      }
+    )
+
+    // After the 168h obligation clears, pausing succeeds.
+    state.setSeedingSeconds(200 * 3600)
+    let cleared = try await service.pauseTorrents(pauseAll: true)
+    #expect(cleared.pausedIDs == [hash])
+  }
+
+  @Test("loadTargetsWithTrackers refreshes stale cached trackers_count before validating")
+  func loadTargetsWithTrackersRefreshesStaleSnapshot() async throws {
+    let hash = String(repeating: "f", count: 40)
+    final class SnapshotState: @unchecked Sendable {
+      let lock = NSLock()
+      var liveTrackersCount = 1
+      var returnCompleteTrackers = true
+      func snapshot() -> (Int, Bool) {
+        lock.withLock { (liveTrackersCount, returnCompleteTrackers) }
+      }
+      func update(count: Int? = nil, complete: Bool) {
+        lock.withLock {
+          if let count { liveTrackersCount = count }
+          returnCompleteTrackers = complete
+        }
+      }
+    }
+    let state = SnapshotState()
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      let (count, complete) = state.snapshot()
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{"\(hash)":{
+              "name":"Sample","state":"uploading","progress":1.0,"size":4096,"total_size":4096,
+              "amount_left":0,"seeding_time":288000,"ratio":0.2,
+              "tracker":"https://a.test/announce","trackers_count":1}}}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(hash)","name":"Sample","state":"uploading","progress":1.0,
+              "size":4096,"total_size":4096,"amount_left":0,"seeding_time":288000,
+              "ratio":0.2,"tracker":"https://a.test/announce","trackers_count":\(count)}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        let json =
+          complete
+          ? """
+          [{"url":"https://a.test/announce","status":2,"tier":0},
+           {"url":"https://b.test/announce","status":2,"tier":1}]
+          """
+          : #"[{"url":"https://a.test/announce","status":2,"tier":0}]"#
+        return makeQBitJSONResponse(url: url, json: json)
+      }
+      return makeQBitJSONResponse(url: url, json: #"{"is_private":true}"#)
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let initial = try await backend.getTorrentDelta(target: .all).torrents
+    #expect(initial.count == 1)
+
+    // Secondary tracker was added remotely after sync/maindata cached trackers_count == 1.
+    state.update(count: 2, complete: false)
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await DaemonSafetyOperations.loadTargetsWithTrackers(initial, using: backend)
+    }
+
+    state.update(complete: true)
+    let verified = try await DaemonSafetyOperations.loadTargetsWithTrackers(
+      initial, using: backend
+    )
+    #expect(verified.first?.trackerStats.count == 2)
+  }
+
+  @Test(
+    "Missing, null, or negative trackers_count fails closed during tracker verification",
+    arguments: ["", #","trackers_count":null"#, #","trackers_count":-1"#]
+  )
+  func missingNullOrNegativeTrackersCountFailsClosed(countField: String) async throws {
+    let hash = String(repeating: "a", count: 40)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [{"hash":"\(hash)","name":"Sample","state":"uploading","progress":1.0,
+              "size":4096,"total_size":4096,"amount_left":0,"seeding_time":288000,
+              "ratio":0.2,"tracker":"https://a.test/announce"\(countField)}]
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: #"[{"url":"https://a.test/announce","status":2,"tier":0}]"#
+        )
+      }
+      return makeQBitJSONResponse(url: url, json: #"{"is_private":true}"#)
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let inventory = try await backend.safetyInventory()
+    let id = try #require(TorrentID(validating: hash))
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await backend.safetyTorrents(in: inventory, affectedIDs: [id])
+    }
+    let target = try #require(inventory.snapshots.first?.toTorrent())
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await DaemonSafetyOperations.loadTargetsWithTrackers([target], using: backend)
+    }
+    #expect(!(await backend.hasCachedTrackers(for: hash)))
+  }
+
+  @Test("Duplicate torrents/info patches fail closed without mutating cached snapshots")
+  func duplicateTorrentInfoPatchesDoNotMutateCache() async throws {
+    let hashA = String(repeating: "1", count: 40)
+    let hashB = String(repeating: "2", count: 40)
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            {"rid":1,"full_update":true,"torrents":{
+              "\(hashA)":{"name":"A","state":"uploading","progress":1.0,"size":4096,
+                "total_size":4096,"amount_left":0,"seeding_time":288000,"ratio":0.2,
+                "tracker":"https://a.test/announce","trackers_count":2},
+              "\(hashB)":{"name":"B","state":"uploading","progress":1.0,"size":4096,
+                "total_size":4096,"amount_left":0,"seeding_time":288000,"ratio":0.2,
+                "tracker":"https://a.test/announce","trackers_count":2}
+            }}
+            """
+        )
+      }
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(
+          url: url,
+          json: """
+            [
+              {"hash":"\(hashA)","name":"A","state":"stoppedUP","progress":1.0,"size":4096,
+               "total_size":4096,"amount_left":0,"seeding_time":288000,"ratio":0.2,
+               "tracker":"https://a.test/announce","trackers_count":1},
+              {"hash":"\(hashB)","name":"B","state":"uploading","progress":1.0,"size":4096,
+               "total_size":4096,"amount_left":0,"seeding_time":288000,"ratio":0.2,
+               "tracker":"https://a.test/announce","trackers_count":2},
+              {"hash":"\(hashB)","name":"B-dup","state":"uploading","progress":1.0,"size":4096,
+               "total_size":4096,"amount_left":0,"seeding_time":288000,"ratio":0.2,
+               "tracker":"https://a.test/announce","trackers_count":2}
+            ]
+            """
+        )
+      }
+      return makeQBitJSONResponse(url: url, json: #"{"is_private":true}"#)
+    }
+    let backend = QBittorrentBackend(
+      profile: makeQBitProfile(username: "", password: ""), transport: transport
+    )
+    let initial = try await backend.getTorrentDelta(target: .all).torrents
+    #expect(initial.count == 2)
+
+    await #expect(throws: TransmissionRPCError.self) {
+      _ = try await DaemonSafetyOperations.loadTargetsWithTrackers(initial, using: backend)
+    }
+    let cachedState = await backend.cachedSnapshotStateForTesting(hash: hashA)
+    #expect(cachedState.trackersCount == 2)
+    #expect(cachedState.state == "uploading")
+    #expect(cachedState.pausedCount == 0)
+  }
+
   @Test("Inspector enrichment filters pseudo-trackers and builds TorrentPieceMap")
   func inspectorEnrichmentAndPseudoTrackers() async throws {
     let hash = String(repeating: "d", count: 40)
@@ -6156,5 +6441,18 @@ private actor AsyncGate {
     await withCheckedContinuation { continuation in
       waiters.append(continuation)
     }
+  }
+}
+
+extension QBittorrentBackend {
+  fileprivate func hasCachedTrackers(for hash: String) -> Bool {
+    cache.trackersByHash[hash] != nil
+  }
+
+  fileprivate func cachedSnapshotStateForTesting(hash: String) -> (
+    trackersCount: Int?, state: String?, pausedCount: Int
+  ) {
+    let snap = cache.torrentsByHash[hash]
+    return (snap?.trackersCount, snap?.state, cache.pausedTorrentCount)
   }
 }

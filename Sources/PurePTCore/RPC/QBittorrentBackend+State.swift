@@ -303,6 +303,7 @@ extension QBittorrentBackend {
 
     var torrentsByHash: [String: QBittorrentTorrentSnapshot] = [:]
     var pausedTorrentCount = 0
+    var categoriesByName: [String: TorrentCategory] = [:]
 
     var hasReportedShareLimitAction = false
     var pendingShareLimits: [String: PendingShareLimitUpdate] = [:]
@@ -414,6 +415,7 @@ extension QBittorrentBackend {
       undeliveredRemovals.removeAll()
       cacheResetGeneration &+= 1
       clearTorrents()
+      categoriesByName.removeAll()
       pendingShareLimits.removeAll()
       hasReportedShareLimitAction = false
       serverState = QBittorrentServerState()

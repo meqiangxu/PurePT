@@ -209,6 +209,14 @@ struct GeneralSettingsTab: View {
           }
 
           if appState.watchFolderSettings.importMode == .autoAdd {
+            if appState.trackerProfilesUnreadable {
+              Label(
+                ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
+                systemImage: "exclamationmark.triangle.fill"
+              )
+              .font(.caption)
+              .foregroundStyle(.red)
+            }
             let profile = appState.selectedProfile
             HStack(spacing: 8) {
               TextField(

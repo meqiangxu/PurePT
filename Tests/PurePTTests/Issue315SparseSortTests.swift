@@ -16,6 +16,8 @@ struct Issue315SparseSortTests {
     rateUpload: Int64 = 0,
     rateDownload: Int64 = 0,
     labels: [String] = [],
+    category: String? = nil,
+    downloadDir: String = "/downloads",
     transmissionID: Int? = nil,
     idOverride: TorrentID? = nil
   ) -> Torrent {
@@ -35,9 +37,10 @@ struct Issue315SparseSortTests {
       eta: -1,
       error: 0,
       errorString: "",
-      downloadDir: "/downloads",
+      downloadDir: downloadDir,
       addedDate: 1_700_000_000,
       labels: labels,
+      category: category,
       secondsSeeding: 600
     )
   }
@@ -463,5 +466,147 @@ struct Issue315SparseSortTests {
     #expect(overState.filteredTorrents.map(\.id) == overLibrary.sorted(using: comparator).map(\.id))
     #expect(overState.filteredTorrentsSparseReorderCountForTesting == overSparse)
     #expect(overState.filteredTorrentsRecomputeCountForTesting == overRecomputes + 1)
+  }
+
+  @Test("qBittorrent sparse speed-only deltas reuse categoryGroups until inputs change")
+  @MainActor
+  func qBittorrentCategoryGroupsCacheReuseOnSparseDeltas() throws {
+    let (state, cleanup) = try Self.makeState(scope: "qbit-category-cache")
+    defer { cleanup() }
+
+    let qbit = ServerProfile(name: "qBit", host: "127.0.0.1", port: 8080, engine: .qbittorrent)
+    state.profiles = [qbit]
+    state.selectedProfileID = qbit.id
+    state.serverCategories = [
+      TorrentCategory(name: "Movies", savePath: "/movies"),
+      TorrentCategory(name: "TV", savePath: "/tv"),
+      TorrentCategory(name: "Empty", savePath: "/empty"),
+    ]
+
+    let count = 200
+    let library: [Torrent] = (1...count).map { index in
+      let category: String? =
+        if index <= 80 {
+          "Movies"
+        } else if index <= 140 {
+          "TV"
+        } else {
+          nil
+        }
+      return Self.makeTorrent(
+        index: index,
+        rateUpload: Int64(index),
+        category: category
+      )
+    }
+    state.isSidebarCategoriesExpanded = false
+    state.torrents = library
+
+    #expect(state.categoryGroups.first(where: { $0.isUncategorized })?.torrentCount == 60)
+    #expect(state.categoryGroups.first(where: { $0.name == "Movies" })?.torrentCount == 80)
+    #expect(state.categoryGroups.first(where: { $0.name == "TV" })?.torrentCount == 60)
+    #expect(state.categoryGroups.first(where: { $0.name == "Empty" })?.torrentCount == 0)
+    let baselineRecomputes = state.categoryGroupsRecomputeCountForTesting
+    #expect(baselineRecomputes == 1)
+
+    func commitSparse(updated: [Torrent], removedIDs: [TorrentID] = []) throws {
+      let plan = try #require(
+        TorrentDeltaMerger.planSparseInPlaceUpdate(
+          current: state.untrackedTorrents,
+          updated: updated,
+          removedIDs: removedIDs,
+          identityIndex: state.torrentDeltaIdentityIndex
+        )
+      )
+      #expect(plan.didChange)
+      let mergeResult = try #require(state.applySparseInPlaceTorrentUpdate(plan: plan))
+      state.applyDeltaTorrents(
+        mergeResult.torrents,
+        changedTorrents: mergeResult.changedTorrents,
+        removedIDs: mergeResult.actuallyRemovedIDs,
+        reboundIdentityIndex: mergeResult.reboundIdentityIndex
+      )
+    }
+
+    // 1. Speed-only sparse delta with category section collapsed skips recompute.
+    let fasterMovie = Self.makeTorrent(index: 10, rateUpload: 500_000, category: "Movies")
+    try commitSparse(updated: [fasterMovie])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes)
+    #expect(state.torrent(withID: fasterMovie.id)?.rateUpload == 500_000)
+
+    // 2. Speed-only sparse delta with category section expanded also skips recompute.
+    state.isSidebarCategoriesExpanded = true
+    let fasterUncat = Self.makeTorrent(index: 150, rateUpload: 600_000, category: nil)
+    try commitSparse(updated: [fasterUncat])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes)
+
+    // 3. Torrent downloadDir edit updates discoveredDownloadDirs without rebuilding categories.
+    let movedMovie = Self.makeTorrent(
+      index: 10,
+      rateUpload: 500_000,
+      category: "Movies",
+      downloadDir: "/fast-nvme"
+    )
+    try commitSparse(updated: [movedMovie])
+    #expect(state.discoveredDownloadDirs.contains(where: { $0.path == "/fast-nvme" }))
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes)
+
+    // 4. Category assignment (uncategorized -> Movies) rebuilds and updates counts.
+    let assigned = Self.makeTorrent(index: 150, rateUpload: 600_000, category: "Movies")
+    try commitSparse(updated: [assigned])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 1)
+    #expect(state.categoryGroups.first(where: { $0.isUncategorized })?.torrentCount == 59)
+    #expect(state.categoryGroups.first(where: { $0.name == "Movies" })?.torrentCount == 81)
+
+    // 5. Category move (Movies -> TV) rebuilds and updates counts.
+    let movedCat = Self.makeTorrent(index: 150, rateUpload: 600_000, category: "TV")
+    try commitSparse(updated: [movedCat])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 2)
+    #expect(state.categoryGroups.first(where: { $0.name == "Movies" })?.torrentCount == 80)
+    #expect(state.categoryGroups.first(where: { $0.name == "TV" })?.torrentCount == 61)
+
+    // 6. Category clear (TV -> nil) rebuilds and updates counts.
+    let clearedCat = Self.makeTorrent(index: 150, rateUpload: 600_000, category: nil)
+    try commitSparse(updated: [clearedCat])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 3)
+    #expect(state.categoryGroups.first(where: { $0.name == "TV" })?.torrentCount == 60)
+    #expect(state.categoryGroups.first(where: { $0.isUncategorized })?.torrentCount == 60)
+
+    // 7. Removal updates counts.
+    let removedID = library[0].id
+    var withoutFirst = state.untrackedTorrents
+    withoutFirst.removeAll { $0.id == removedID }
+    state.applyDeltaTorrentsForTesting(
+      withoutFirst,
+      changedTorrents: [],
+      removedIDs: [removedID]
+    )
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 4)
+    #expect(state.categoryGroups.first(where: { $0.name == "Movies" })?.torrentCount == 79)
+
+    // 8. Addition updates counts.
+    let added = Self.makeTorrent(index: 201, rateUpload: 100, category: "Empty")
+    var withAdded = state.untrackedTorrents
+    withAdded.append(added)
+    state.applyDeltaTorrentsForTesting(withAdded, changedTorrents: [added], removedIDs: [])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 5)
+    #expect(state.categoryGroups.first(where: { $0.name == "Empty" })?.torrentCount == 1)
+
+    // 9. Server category savePath edit invalidates cache and updates group metadata on next delta.
+    state.serverCategories = [
+      TorrentCategory(name: "Movies", savePath: "/archive/movies"),
+      TorrentCategory(name: "TV", savePath: "/tv"),
+      TorrentCategory(name: "Empty", savePath: "/empty"),
+    ]
+    let speedAfterPathEdit = Self.makeTorrent(index: 201, rateUpload: 200, category: "Empty")
+    try commitSparse(updated: [speedAfterPathEdit])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 6)
+    #expect(
+      state.categoryGroups.first(where: { $0.name == "Movies" })?.savePath == "/archive/movies")
+
+    // 10. Subsequent speed-only delta reuses cache again.
+    let speedAgain = Self.makeTorrent(index: 201, rateUpload: 300, category: "Empty")
+    try commitSparse(updated: [speedAgain])
+    #expect(state.categoryGroupsRecomputeCountForTesting == baselineRecomputes + 6)
   }
 }

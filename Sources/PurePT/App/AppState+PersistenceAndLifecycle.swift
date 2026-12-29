@@ -329,6 +329,11 @@ extension AppState {
     }
   }
 
+  struct CategoryGroupsCacheState: Equatable {
+    let supportsCategories: Bool
+    let serverCategories: [TorrentCategory]
+  }
+
   struct DerivedTorrentSummary {
     let activeCount: Int
     let downloadingCount: Int
@@ -490,6 +495,7 @@ extension AppState {
     index.reserveCapacity(torrents.count)
     // Compare rows during indexing. A hash alone may identify multiple Transmission rows.
     var reuseDirectories = previous.count == torrents.count
+    var reuseCategories = previous.count == torrents.count
     for (offset, torrent) in torrents.enumerated() {
       index[torrent.id] = torrent
       if change != .payload {
@@ -500,6 +506,9 @@ extension AppState {
       }
       if reuseDirectories && !Self.directoryInputsMatch(previous[offset], torrent) {
         reuseDirectories = false
+      }
+      if reuseCategories && previous[offset].category != torrent.category {
+        reuseCategories = false
       }
     }
     untrackedTorrents = torrents
@@ -514,7 +523,10 @@ extension AppState {
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
     selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
-    syncStructuralSummaryCaches(reuseDirectories: reuseDirectories)
+    syncStructuralSummaryCaches(
+      reuseDirectories: reuseDirectories,
+      reuseCategories: reuseCategories
+    )
     syncFleetTelemetryCaches()
     fleetSearchRevision &+= 1
   }
@@ -552,6 +564,10 @@ extension AppState {
       let prevMatches = previous.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       let nextMatches = next.primaryTrackerHost?.caseInsensitiveCompare(host) == .orderedSame
       return prevMatches == nextMatches
+    case .category(let category):
+      return previous.hasCategory(category) == next.hasCategory(category)
+    case .uncategorized:
+      return previous.isUncategorized == next.isUncategorized
     case .label(let label):
       return previous.hasLabel(label) == next.hasLabel(label)
     }
@@ -825,6 +841,7 @@ extension AppState {
       removedIDs.isEmpty && !hadDuplicateTorrentIDs ? .none : .payload
     var activityChanged = false
     var reuseDirectories = hasUniqueIndexAndStableCount
+    var reuseCategories = hasUniqueIndexAndStableCount
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
       searchableUpdated.reserveCapacity(changedTorrents.count)
@@ -865,6 +882,7 @@ extension AppState {
       }
       guard let previous = torrentsByID[torrent.id] else {
         reuseDirectories = false
+        reuseCategories = false
         fleetSearchRelevantChanged = true
         reclaimChange = .payload
         canPreserveFilteredCache = false
@@ -875,6 +893,9 @@ extension AppState {
           searchableUpdated.append(torrent)
         }
         continue
+      }
+      if reuseCategories && previous.category != torrent.category {
+        reuseCategories = false
       }
       if !SeedingAnalyticsBuilder.aggregationContributionMatches(previous, torrent) {
         seedingAnalyticsChanged = true
@@ -999,7 +1020,10 @@ extension AppState {
     } else {
       invalidateFilteredTorrentsCache()
     }
-    syncStructuralSummaryCaches(reuseDirectories: reuseDirectories)
+    syncStructuralSummaryCaches(
+      reuseDirectories: reuseDirectories,
+      reuseCategories: reuseCategories
+    )
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
@@ -1016,7 +1040,10 @@ extension AppState {
     applyDeltaTorrents(merged, changedTorrents: changedTorrents, removedIDs: removedIDs)
   }
 
-  func syncStructuralSummaryCaches(reuseDirectories: Bool = false) {
+  func syncStructuralSummaryCaches(
+    reuseDirectories: Bool = false,
+    reuseCategories: Bool = true
+  ) {
     let summary = resolvedDerivedSummary(reuseDirectories: reuseDirectories)
     let nextFilterCounts = SidebarFilterCounts(
       all: torrents.count,
@@ -1042,6 +1069,7 @@ extension AppState {
     if summary.discoveredDownloadDirs != discoveredDownloadDirs {
       discoveredDownloadDirs = summary.discoveredDownloadDirs
     }
+    syncCategoryGroupsIfNeeded(reuseCategories: reuseCategories)
     let nextHasAny = !torrents.isEmpty
     if nextHasAny != hasAnyTorrents {
       hasAnyTorrents = nextHasAny
@@ -1082,7 +1110,7 @@ extension AppState {
       switch sidebarFilter {
       case .status(let filter):
         nextHasFiltered = filterCounts.count(for: filter) > 0
-      case .tracker, .label:
+      case .tracker, .category, .uncategorized, .label:
         nextHasFiltered = torrents.contains { matchesSidebarFilter($0) }
       }
     } else {

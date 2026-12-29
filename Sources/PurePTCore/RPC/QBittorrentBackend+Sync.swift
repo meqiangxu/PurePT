@@ -462,6 +462,20 @@ extension QBittorrentBackend {
     return SafetyInventory(snapshots: snapshots, epoch: epoch, reset: reset)
   }
 
+  static func isTrackerListComplete(
+    _ trackers: [TrackerStat], for snapshot: QBittorrentTorrentSnapshot
+  ) -> Bool {
+    guard snapshot.hasTrackersCount, snapshot.trackersCount >= 0 else { return false }
+    let announces = Set(trackers.map { TrackerURLValidator.identityBytes($0.announce) })
+    guard announces.count >= snapshot.trackersCount,
+      snapshot.tracker.isEmpty
+        || announces.contains(TrackerURLValidator.identityBytes(snapshot.tracker))
+    else {
+      return false
+    }
+    return trackers.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
+  }
+
   /// Resolve all trackers for the actual affected set, including stopped siblings.
   func safetyTorrents(in source: SafetyInventory, affectedIDs: Set<TorrentID>) async throws
     -> [TorrentID: Torrent]
@@ -473,15 +487,12 @@ extension QBittorrentBackend {
       let hash = snapshot.hash
       guard let id = TorrentID(validating: hash), affectedIDs.contains(id) else { continue }
       let live = try await resolveTrackers(
-        for: hash, forceRefresh: true, expectedEpoch: epoch, expectedResetGen: reset
+        for: hash,
+        forceRefresh: true,
+        expectedEpoch: epoch,
+        expectedResetGen: reset,
+        validateAgainst: snapshot
       )
-      let announces = Set(live.trackers.map { TrackerURLValidator.identityBytes($0.announce) })
-      guard announces.count >= snapshot.trackersCount,
-        snapshot.tracker.isEmpty
-          || announces.contains(TrackerURLValidator.identityBytes(snapshot.tracker))
-      else {
-        throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
-      }
       inventory[id] = snapshot.toTorrent(
         cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
     }
@@ -850,6 +861,21 @@ extension QBittorrentBackend {
         cache.freeSpaceRevision &+= 1
       }
     }
+    if let rawCategories = response.categories {
+      var nextCategories: [String: TorrentCategory] = [:]
+      nextCategories.reserveCapacity(rawCategories.count)
+      for (key, dto) in rawCategories {
+        guard
+          let name = TorrentCategoryUtility.normalizeName(dto.name)
+            ?? TorrentCategoryUtility.normalizeName(key)
+        else { continue }
+        let savePath = TorrentCategoryUtility.normalizeSavePath(dto.savePath)
+        nextCategories[name] = TorrentCategory(name: name, savePath: savePath)
+      }
+      cache.categoriesByName = nextCategories
+    } else {
+      cache.categoriesByName.removeAll()
+    }
     cache.lastRid = response.rid
     cache.hasCompletedFullSync = true
     cache.syncGeneration &+= 1
@@ -920,6 +946,23 @@ extension QBittorrentBackend {
       cache.hasServerState = true
       if serverStatePatch.freeSpaceOnDisk != nil {
         cache.freeSpaceRevision &+= 1
+      }
+    }
+    if let updatedCategories = response.categories {
+      for (key, dto) in updatedCategories {
+        guard
+          let name = TorrentCategoryUtility.normalizeName(dto.name)
+            ?? TorrentCategoryUtility.normalizeName(key)
+        else { continue }
+        let savePath = TorrentCategoryUtility.normalizeSavePath(dto.savePath)
+        cache.categoriesByName[name] = TorrentCategory(name: name, savePath: savePath)
+      }
+    }
+    if let removedCategories = response.categoriesRemoved {
+      for rawName in removedCategories {
+        if let name = TorrentCategoryUtility.normalizeName(rawName) {
+          cache.categoriesByName.removeValue(forKey: name)
+        }
       }
     }
     cache.lastRid = response.rid

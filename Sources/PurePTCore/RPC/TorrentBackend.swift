@@ -223,6 +223,47 @@ public protocol TorrentBackend: Actor {
   /// Replaces the label/tag list for the specified torrents.
   func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws
 
+  /// Fetches server-configured categories (supported when `capabilities.supportsCategories`).
+  func getCategories() async throws -> [TorrentCategory]
+
+  /// Creates a category with an optional save path.
+  func createCategory(name: String, savePath: String) async throws
+
+  /// Edits the save path of an existing category.
+  func editCategory(name: String, savePath: String) async throws
+
+  /// Removes the specified categories (torrents inside become uncategorized).
+  func removeCategories(names: [String]) async throws
+
+  /// Assigns or clears (`nil` / empty) the category on `ids` without altering tags.
+  func setTorrentCategory(ids: [TorrentID], category: String?) async throws
+
+  /// Explicitly enables or disables automatic torrent management on the specified torrents.
+  func setTorrentAutoManagement(ids: [TorrentID], enabled: Bool) async throws
+
+  /// Adds a torrent from base64-encoded `.torrent` metainfo with optional category & autoTMM.
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult
+
+  /// Adds a torrent from a magnet URI or remote file path with optional category & auto-management.
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult
+
   /// Relocates or re-points the download directory for the specified torrents.
   func setLocation(ids: [TorrentID], location: String, move: Bool) async throws
 
@@ -348,6 +389,98 @@ extension TorrentBackend {
       paused: paused,
       labels: labels,
       canSubmit: nil
+    )
+  }
+
+  /// Default unsupported implementation for backends without category support.
+  public func getCategories() async throws -> [TorrentCategory] {
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string("Categories are not supported by this backend.")
+    )
+  }
+
+  /// Default unsupported implementation for backends without category support.
+  public func createCategory(name: String, savePath: String) async throws {
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string("Categories are not supported by this backend.")
+    )
+  }
+
+  /// Default unsupported implementation for backends without category support.
+  public func editCategory(name: String, savePath: String) async throws {
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string("Categories are not supported by this backend.")
+    )
+  }
+
+  /// Default unsupported implementation for backends without category support.
+  public func removeCategories(names: [String]) async throws {
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string("Categories are not supported by this backend.")
+    )
+  }
+
+  /// Default unsupported implementation for backends without category support.
+  public func setTorrentCategory(ids: [TorrentID], category: String?) async throws {
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string("Categories are not supported by this backend.")
+    )
+  }
+
+  /// Default unsupported implementation for backends without automatic torrent management.
+  public func setTorrentAutoManagement(ids: [TorrentID], enabled: Bool) async throws {
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string("Automatic torrent management is not supported by this backend.")
+    )
+  }
+
+  /// Default forwarding implementation for backends without category support.
+  public func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    if TorrentCategoryUtility.normalizeName(category) != nil || autoManaged != nil {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Categories are not supported by this backend.")
+      )
+    }
+    return try await addTorrent(
+      metainfoBase64: metainfoBase64,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      filesUnwanted: filesUnwanted,
+      canSubmit: canSubmit
+    )
+  }
+
+  /// Default forwarding implementation for backends without category support.
+  public func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    if TorrentCategoryUtility.normalizeName(category) != nil || autoManaged != nil {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Categories are not supported by this backend.")
+      )
+    }
+    return try await addTorrent(
+      filenameOrMagnet: filenameOrMagnet,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      canSubmit: canSubmit
     )
   }
 

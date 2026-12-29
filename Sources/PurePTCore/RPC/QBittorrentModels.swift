@@ -70,6 +70,12 @@ public struct QBittorrentWebAPIVersion: Comparable, Equatable, Sendable {
   }
 }
 
+/// Wire category object returned by `GET /api/v2/torrents/categories` or `sync/maindata`.
+struct QBittorrentCategoryDTO: Decodable, Sendable {
+  let name: String?
+  let savePath: String?
+}
+
 /// Wire response from `GET /api/v2/sync/maindata?rid=<rid>`.
 struct QBittorrentSyncMainDataResponse: Decodable, Sendable {
   /// Monotonic response ID for the next incremental delta query.
@@ -86,6 +92,10 @@ struct QBittorrentSyncMainDataResponse: Decodable, Sendable {
   let tags: [String]?
   /// Tags removed since the previous `rid`.
   let tagsRemoved: [String]?
+  /// Known categories added or updated on the daemon.
+  let categories: [String: QBittorrentCategoryDTO]?
+  /// Category names removed since the previous `rid`.
+  let categoriesRemoved: [String]?
 
   enum CodingKeys: String, CodingKey {
     case rid
@@ -95,6 +105,8 @@ struct QBittorrentSyncMainDataResponse: Decodable, Sendable {
     case serverState = "server_state"
     case tags
     case tagsRemoved = "tags_removed"
+    case categories
+    case categoriesRemoved = "categories_removed"
   }
 }
 
@@ -124,6 +136,8 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
   let seedingTime: Int64?
   let tracker: String?
   let tags: String?
+  let category: String?
+  let autoTMM: Bool?
   let numSeeds: Int?
   let numLeechs: Int?
   let numComplete: Int?
@@ -163,6 +177,8 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
     case seedingTime = "seeding_time"
     case tracker
     case tags
+    case category
+    case autoTMM = "auto_tmm"
     case numSeeds = "num_seeds"
     case numLeechs = "num_leechs"
     case numComplete = "num_complete"
@@ -209,6 +225,8 @@ struct QBittorrentTorrentPatch: Decodable, Sendable {
     seedingTime = try c.decodeIfPresent(Int64.self, forKey: .seedingTime)
     tracker = try c.decodeIfPresent(String.self, forKey: .tracker)
     tags = try c.decodeIfPresent(String.self, forKey: .tags)
+    category = try c.decodeIfPresent(String.self, forKey: .category)
+    autoTMM = try c.decodeIfPresent(Bool.self, forKey: .autoTMM)
     numSeeds = try c.decodeIfPresent(Int.self, forKey: .numSeeds)
     numLeechs = try c.decodeIfPresent(Int.self, forKey: .numLeechs)
     numComplete = try c.decodeIfPresent(Int.self, forKey: .numComplete)
@@ -258,6 +276,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var seedingTime: Int64
   var tracker: String
   var tags: String
+  var category: String?
+  var autoTMM: Bool?
   var numSeeds: Int
   var numLeechs: Int
   var numComplete: Int
@@ -270,6 +290,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var upLimit: Int64
   var priority: Int
   var trackersCount: Int
+  var hasTrackersCount: Bool
   var isPrivate: Bool?
 
   /// Creates a snapshot from a dictionary key hash and initial patch.
@@ -298,6 +319,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.seedingTime = patch.seedingTime ?? 0
     self.tracker = patch.tracker ?? ""
     self.tags = patch.tags ?? ""
+    self.category = TorrentCategoryUtility.normalizeName(patch.category)
+    self.autoTMM = patch.autoTMM
     self.numSeeds = patch.numSeeds ?? 0
     self.numLeechs = patch.numLeechs ?? 0
     self.numComplete = patch.numComplete ?? -1
@@ -310,6 +333,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.upLimit = patch.upLimit ?? 0
     self.priority = patch.priority ?? 0
     self.trackersCount = patch.trackersCount ?? 0
+    self.hasTrackersCount = patch.trackersCount != nil
     self.isPrivate = patch.isPrivate
   }
 
@@ -337,6 +361,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let seedingTime = patch.seedingTime { self.seedingTime = seedingTime }
     if let tracker = patch.tracker { self.tracker = tracker }
     if let tags = patch.tags { self.tags = tags }
+    if let category = patch.category {
+      self.category = TorrentCategoryUtility.normalizeName(category)
+    }
+    if let autoTMM = patch.autoTMM { self.autoTMM = autoTMM }
     if let numSeeds = patch.numSeeds { self.numSeeds = numSeeds }
     if let numLeechs = patch.numLeechs { self.numLeechs = numLeechs }
     if let numComplete = patch.numComplete { self.numComplete = numComplete }
@@ -354,7 +382,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let dlLimit = patch.dlLimit { self.dlLimit = dlLimit }
     if let upLimit = patch.upLimit { self.upLimit = upLimit }
     if let priority = patch.priority { self.priority = priority }
-    if let trackersCount = patch.trackersCount { self.trackersCount = trackersCount }
+    if let trackersCount = patch.trackersCount {
+      self.trackersCount = trackersCount
+      self.hasTrackersCount = true
+    }
     if let isPrivate = patch.isPrivate { self.isPrivate = isPrivate }
   }
 
@@ -500,6 +531,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       files: files,
       fileStats: fileStats,
       labels: parsedTags,
+      category: category,
+      autoManaged: autoTMM,
       hashString: hash,
       isPrivate: explicitOrInferredPrivate ?? false,
       isPrivateUnknown: explicitOrInferredPrivate == nil,

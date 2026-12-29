@@ -143,6 +143,7 @@ extension AppState {
         fallbackServer: selectedProfile,
         servers: profiles,
         trackerProfiles: trackerProfiles,
+        trackerProfilesUnreadable: trackerProfilesUnreadable,
         hitAndRunPolicy: hitAndRunPolicy,
         sessionDownloadDirsByServerID: knownDirs,
         heldServerIDs: heldIDs
@@ -178,6 +179,7 @@ extension AppState {
     plan: ImportRoutingPlan,
     metainfoBase64: String? = nil,
     filenameOrMagnet: String? = nil,
+    autoManaged: Bool? = nil,
     filesUnwanted: [Int] = [],
     refreshAfterAdd: Bool = true,
     showSafetyWarning: Bool = true,
@@ -209,6 +211,8 @@ extension AppState {
           downloadDir: plan.downloadDir,
           paused: plan.paused,
           labels: plan.labels,
+          category: plan.category,
+          autoManaged: autoManaged,
           filesUnwanted: filesUnwanted,
           refreshAfterAdd: refreshAfterAdd,
           showSafetyWarning: showSafetyWarning,
@@ -224,6 +228,8 @@ extension AppState {
         downloadDir: plan.downloadDir,
         paused: plan.paused,
         labels: plan.labels,
+        category: plan.category,
+        autoManaged: autoManaged,
         refreshAfterAdd: refreshAfterAdd,
         showSafetyWarning: showSafetyWarning,
         canSubmit: boundCheck,
@@ -296,6 +302,10 @@ extension AppState {
     let addLabels = targetSupportsLabelsOnAdd ? normalizedLabels : []
     let pendingLabels = targetSupportsLabelsOnAdd ? [] : normalizedLabels
 
+    let targetSupportsCategories = liveProfile.capabilities.supportsCategories
+    let addCategory =
+      targetSupportsCategories ? TorrentCategoryUtility.normalizeName(plan.category) : nil
+    let addAutoManaged = targetSupportsCategories ? autoManaged : nil
     let result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
       if let metainfoBase64 {
         return try await backend.addTorrent(
@@ -303,6 +313,8 @@ extension AppState {
           downloadDir: plan.downloadDir,
           paused: plan.paused,
           labels: addLabels,
+          category: addCategory,
+          autoManaged: addAutoManaged,
           filesUnwanted: filesUnwanted,
           canSubmit: boundCheck
         )
@@ -315,6 +327,8 @@ extension AppState {
         downloadDir: plan.downloadDir,
         paused: plan.paused,
         labels: addLabels,
+        category: addCategory,
+        autoManaged: addAutoManaged,
         canSubmit: boundCheck
       )
     }
@@ -378,16 +392,26 @@ extension AppState {
     return false
   }
 
-  static func connectionOrCredentialsChanged(
+  static func endpointOrAccountChanged(
     from previous: ServerProfile?,
     to updated: ServerProfile
   ) -> Bool {
-    guard let previous else { return true }
-    return !previous.matchesConnection(of: updated)
+    guard let previous else { return false }
+    return !previous.matchesEndpoint(of: updated)
+      || previous.username != updated.username
       || previous.rpcURL != updated.rpcURL
       || previous.host != updated.host
       || previous.port != updated.port
       || previous.rpcPath != updated.rpcPath
       || previous.useHTTPS != updated.useHTTPS
+  }
+
+  static func connectionOrCredentialsChanged(
+    from previous: ServerProfile?,
+    to updated: ServerProfile
+  ) -> Bool {
+    guard let previous else { return true }
+    return endpointOrAccountChanged(from: previous, to: updated)
+      || previous.password != updated.password
   }
 }

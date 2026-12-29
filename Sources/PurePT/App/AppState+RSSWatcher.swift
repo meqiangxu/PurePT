@@ -796,6 +796,7 @@ extension AppState {
     var duplicateCount = 0
     var blockedCount = 0
     var failedCount = 0
+    var heldForUnreadableTrackerProfiles = false
     var lastItemError: String?
     var notificationPayloads: [AppNotificationPayload] = []
 
@@ -864,6 +865,10 @@ extension AppState {
       case .failed(let detail):
         failedCount += 1
         lastItemError = detail
+      case .heldForUnreadableProfiles(let detail):
+        failedCount += 1
+        heldForUnreadableTrackerProfiles = true
+        lastItemError = detail
       }
     }
 
@@ -886,6 +891,13 @@ extension AppState {
     if blockedCount > 0 {
       showNotice(
         L10n.format("RSS held %lld item(s) until PT Safe Mode is verified.", Int64(blockedCount)),
+        style: .warning
+      )
+    }
+
+    if heldForUnreadableTrackerProfiles {
+      showNotice(
+        ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
         style: .warning
       )
     }
@@ -957,7 +969,8 @@ extension AppState {
         persistRSSFeeds()
       }
       return true
-    case .disconnected(let detail), .blockedByPTSafeMode(let detail), .failed(let detail):
+    case .disconnected(let detail), .blockedByPTSafeMode(let detail), .failed(let detail),
+      .heldForUnreadableProfiles(let detail):
       showNotice(detail, style: .warning)
       return false
     }
@@ -970,6 +983,7 @@ extension AppState {
     case disconnected(String)
     case blockedByPTSafeMode(String)
     case failed(String)
+    case heldForUnreadableProfiles(String)
   }
 
   private func addRSSItem(
@@ -1070,6 +1084,35 @@ extension AppState {
     let explicitRulePaused: Bool? = (rule?.addPaused == true) ? true : nil
     let routingEntryPoint: ImportRoutingEntryPoint = source.isManual ? .rssManualAdd : .rssAutoAdd
 
+    func heldOutcome(for hold: ImportRoutingHold?) -> RSSAddItemOutcome {
+      let detail =
+        hold?.reason.localizedDescription
+        ?? L10n.string("Import held for review.")
+      let message = L10n.format(
+        "RSS held %@ (%@): %@",
+        SensitiveTextRedactor.redactSensitiveText(item.title),
+        SensitiveTextRedactor.redactSensitiveText(source.feed.name),
+        detail
+      )
+      if hold?.reason == .unreadableTrackerProfiles {
+        return .heldForUnreadableProfiles(message)
+      }
+      return .failed(message)
+    }
+
+    if !source.isManual && trackerProfilesUnreadable {
+      let routingDecision = resolveImportRouting(
+        entryPoint: routingEntryPoint,
+        explicitDownloadDir: explicitRuleDir,
+        explicitLabels: ruleLabels,
+        explicitPaused: explicitRulePaused,
+        defaultPaused: paused
+      )
+      if case .held(let hold) = routingDecision {
+        return heldOutcome(for: hold)
+      }
+    }
+
     do {
       let result: AddTorrentResult
       if scheme == "magnet" {
@@ -1082,17 +1125,7 @@ extension AppState {
           defaultPaused: paused
         )
         guard case .ready(let plan) = routingDecision else {
-          let detail =
-            routingDecision.hold?.reason.localizedDescription
-            ?? L10n.string("Import held for review.")
-          return .failed(
-            L10n.format(
-              "RSS held %@ (%@): %@",
-              SensitiveTextRedactor.redactSensitiveText(item.title),
-              SensitiveTextRedactor.redactSensitiveText(source.feed.name),
-              detail
-            )
-          )
+          return heldOutcome(for: routingDecision.hold)
         }
         result = try await addTorrentRouted(
           plan: plan,
@@ -1115,17 +1148,7 @@ extension AppState {
           defaultPaused: paused
         )
         guard case .ready(let plan) = routingDecision else {
-          let detail =
-            routingDecision.hold?.reason.localizedDescription
-            ?? L10n.string("Import held for review.")
-          return .failed(
-            L10n.format(
-              "RSS held %@ (%@): %@",
-              SensitiveTextRedactor.redactSensitiveText(item.title),
-              SensitiveTextRedactor.redactSensitiveText(source.feed.name),
-              detail
-            )
-          )
+          return heldOutcome(for: routingDecision.hold)
         }
         result = try await addTorrentRouted(
           plan: plan,

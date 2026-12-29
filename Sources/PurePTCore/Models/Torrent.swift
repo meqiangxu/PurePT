@@ -664,6 +664,10 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
   public let fileStats: [TorrentFileStat]
   /// Normalized deduplicated torrent labels.
   public let labels: [String]
+  /// Optional daemon category name (e.g., qBittorrent category, distinct from tags/labels).
+  public let category: String?
+  /// Optional automatic torrent management flag reported by daemons that support categories.
+  public let autoManaged: Bool?
 
   /// Original infohash string reported by the backend.
   public let hashString: String
@@ -731,7 +735,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     case id, transmissionID, name, status, percentDone, totalSize, leftUntilDone
     case rateDownload, rateUpload, uploadRatio, uploadedEver, downloadedEver
     case eta, error, errorString, downloadDir, addedDate
-    case trackerStats, files, fileStats, labels
+    case trackerStats, files, fileStats, labels, category, autoManaged
     case hashString, isPrivate, isPrivateUnknown, sizeWhenDone, recheckProgress
     case peersConnected, peersSendingToUs, peersGettingFromUs, peers
     case pieces, pieceCount, pieceSize
@@ -764,6 +768,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     files: [TorrentFile] = [],
     fileStats: [TorrentFileStat] = [],
     labels: [String] = [],
+    category: String? = nil,
+    autoManaged: Bool? = nil,
     hashString: String? = nil,
     isPrivate: Bool = false,
     isPrivateUnknown: Bool = false,
@@ -814,6 +820,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     self.files = files
     self.fileStats = fileStats
     self.labels = TorrentLabelUtility.normalizeList(labels)
+    self.category = TorrentCategoryUtility.normalizeName(category)
+    self.autoManaged = autoManaged
     self.hashString = hashString ?? (id.isFallbackTransmissionID ? "" : id.rawValue)
     self.isPrivate = isPrivate
     self.isPrivateUnknown = isPrivateUnknown
@@ -913,6 +921,10 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
     let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
     labels = TorrentLabelUtility.normalizeList(rawLabels)
+    category = TorrentCategoryUtility.normalizeName(
+      try c.decodeIfPresent(String.self, forKey: .category)
+    )
+    autoManaged = try c.decodeIfPresent(Bool.self, forKey: .autoManaged)
     let privacy = try c.decodeIfPresent(Bool.self, forKey: .isPrivate)
     isPrivate = privacy ?? false
     isPrivateUnknown =
@@ -977,6 +989,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     try c.encode(files, forKey: .files)
     try c.encode(fileStats, forKey: .fileStats)
     try c.encode(labels, forKey: .labels)
+    try c.encodeIfPresent(category, forKey: .category)
+    try c.encodeIfPresent(autoManaged, forKey: .autoManaged)
     try c.encode(hashString, forKey: .hashString)
     try c.encode(isPrivate, forKey: .isPrivate)
     try c.encode(isPrivateUnknown, forKey: .isPrivateUnknown)
@@ -1277,6 +1291,21 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     }
   }
 
+  /// True when the torrent has no assigned category.
+  public var isUncategorized: Bool {
+    category == nil
+  }
+
+  /// Returns `true` when the torrent belongs to the exact category `name`.
+  public func hasCategory(_ name: String) -> Bool {
+    guard let normalizedTarget = TorrentCategoryUtility.normalizeName(name),
+      let current = category
+    else {
+      return false
+    }
+    return current == normalizedTarget
+  }
+
   /// Returns a copy with specified fields replaced for optimistic UI updates.
   public func updatingOptimisticFields(
     status: TorrentStatus? = nil,
@@ -1291,8 +1320,22 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     honorsSessionLimits: Bool? = nil,
     bandwidthPriority: TorrentBandwidthPriority? = nil,
     queuePosition: Int? = nil,
-    labels: [String]? = nil
+    labels: [String]? = nil,
+    category: String?? = nil,
+    autoManaged: Bool?? = nil
   ) -> Torrent {
+    let nextCategory: String? =
+      if let category {
+        TorrentCategoryUtility.normalizeName(category)
+      } else {
+        self.category
+      }
+    let nextAutoManaged: Bool? =
+      if let autoManaged {
+        autoManaged
+      } else {
+        self.autoManaged
+      }
     var copy = Torrent(
       id: id,
       transmissionID: transmissionID,
@@ -1315,6 +1358,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       files: files,
       fileStats: fileStats ?? self.fileStats,
       labels: labels ?? self.labels,
+      category: nextCategory,
+      autoManaged: nextAutoManaged,
       hashString: hashString,
       isPrivate: isPrivate,
       isPrivateUnknown: isPrivateUnknown,

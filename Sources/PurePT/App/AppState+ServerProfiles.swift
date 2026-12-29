@@ -62,6 +62,12 @@ extension AppState {
       setKeyboardScrollTarget(nil)
       isLabelEditorPresented = false
       labelEditorTargetIDs = []
+      serverCategories = []
+      categoryGroups = []
+      cachedCategoryGroupsState = nil
+      isCategoryManagerPresented = false
+      categoryManagerEditingName = nil
+      categoryErrorMessage = nil
       isMoveDataSheetPresented = false
       moveDataTargetIDs = []
       trackerEditorRequest = nil
@@ -106,6 +112,9 @@ extension AppState {
         self.startPolling(initialManualRefresh: false)
       } else if self.lastRefreshStartedEpoch != epoch {
         await self.refresh(forceSessionFetch: true, forceFullSync: true)
+      }
+      if self.supportsCategories, !Task.isCancelled, epoch == self.connectionEpoch {
+        await self.refreshCategories()
       }
       if checkLocalDaemon && profile.isLocalTransmission {
         guard !Task.isCancelled, epoch == self.connectionEpoch else { return }
@@ -226,12 +235,19 @@ extension AppState {
     explicitlyReplacePassword: Bool = false
   ) -> CredentialSaveStatus {
     let previousProfile = profiles.first(where: { $0.id == updated.id })
+    let endpointOrAccountChanged = Self.endpointOrAccountChanged(
+      from: previousProfile,
+      to: updated
+    )
     let endpointOrCredentialsChanged = Self.connectionOrCredentialsChanged(
       from: previousProfile,
       to: updated
     )
+    // Never publish a changed endpoint or account before its credential update or clear succeeds,
+    // otherwise relaunch pairs the existing Keychain secret with the new server or user.
     let discardOnFailure =
       explicitlyReplacePassword
+      || endpointOrAccountChanged
       || (endpointOrCredentialsChanged && hasFailedCredentialLoad(for: updated.id))
     let status = syncCredentialStore(
       for: updated,
