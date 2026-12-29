@@ -35,6 +35,8 @@ public enum PurePTAutomationError: LocalizedError, Equatable, Sendable {
   case rateLimiterUnavailable(detail: String)
   /// Torrent was added, but applying post-add labels via `torrent-set` failed.
   case labelAssignmentFailed(serverName: String, torrentName: String, detail: String)
+  /// Import routing held the add for review instead of falling back to another server.
+  case routingHeld(detail: String)
 
   /// Localized human-readable error message with passkeys and credentials redacted.
   public var errorDescription: String? {
@@ -61,6 +63,8 @@ public enum PurePTAutomationError: LocalizedError, Equatable, Sendable {
       raw = "Re-announce rate limiter unavailable: \(detail)"
     case .labelAssignmentFailed(let serverName, let torrentName, let detail):
       raw = "Added '\(torrentName)' on \(serverName), but failed to assign labels: \(detail)"
+    case .routingHeld(let detail):
+      raw = detail
     }
     return SensitiveTextRedactor.redactSensitiveText(raw)
   }
@@ -1602,6 +1606,33 @@ public struct RedactedAddTorrentResult: Codable, Equatable, Sendable {
   public let paused: Bool
   /// Whether PT Safe Mode was verified on the daemon before adding.
   public let ptSafeModeVerified: Bool
+  /// Optional routing reason code when tracker-profile routing was evaluated.
+  public let routingReason: String?
+  /// Optional matched tracker profile name (redacted).
+  public let matchedProfileName: String?
+
+  /// Creates a `RedactedAddTorrentResult`.
+  public init(
+    serverID: UUID,
+    serverName: String,
+    torrentID: String?,
+    torrentName: String,
+    isDuplicate: Bool,
+    paused: Bool,
+    ptSafeModeVerified: Bool,
+    routingReason: String? = nil,
+    matchedProfileName: String? = nil
+  ) {
+    self.serverID = serverID
+    self.serverName = serverName
+    self.torrentID = torrentID
+    self.torrentName = torrentName
+    self.isDuplicate = isDuplicate
+    self.paused = paused
+    self.ptSafeModeVerified = ptSafeModeVerified
+    self.routingReason = routingReason
+    self.matchedProfileName = matchedProfileName
+  }
 }
 
 private actor AutomationBackendCache {
@@ -2176,7 +2207,9 @@ public struct PurePTAutomationService: Sendable {
     source: String,
     downloadDir: String? = nil,
     paused: Bool = false,
-    labels: [String] = []
+    labels: [String] = [],
+    category: String? = nil,
+    routeByTracker: Bool = false
   ) async throws -> RedactedAddTorrentResult {
     let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedSource.isEmpty else {
@@ -2184,12 +2217,10 @@ public struct PurePTAutomationService: Sendable {
     }
 
     let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let effectiveDir = (trimmedDir?.isEmpty == false) ? trimmedDir : nil
+    let explicitDir = (trimmedDir?.isEmpty == false) ? trimmedDir : nil
     let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
-
-    let profile = try resolveProfile(matching: server)
-    let backend = await backend(for: profile)
-    let ptSafeRequired = !paused && store.isPTSafeModeEnabled()
+    let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicitCategory = (trimmedCategory?.isEmpty == false) ? trimmedCategory : nil
 
     let isMagnetOrHTTP =
       trimmedSource.lowercased().hasPrefix("magnet:?")
@@ -2212,6 +2243,120 @@ public struct PurePTAutomationService: Sendable {
       }
     }
 
+    let profile: ServerProfile
+    let effectiveDir: String?
+    let effectivePaused: Bool
+    let effectiveLabelsInput: [String]
+    let routingReasonCode: String?
+    let matchedProfileName: String?
+    let lockedBinding: ImportTargetBinding?
+
+    if routeByTracker || explicitCategory != nil {
+      let allServers: [ServerProfile]
+      do {
+        let persisted = try store.loadStoredProfilesStrict()
+        allServers = persisted.isEmpty ? [.defaultLocal] : persisted
+      } catch {
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        throw PurePTAutomationError.routingHeld(
+          detail: "Import held: could not load server profiles safely (\(detail))."
+        )
+      }
+      let holdState = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
+      let heldServerIDs = Set(allServers.filter { holdState.isProfileHeld($0.id) }.map(\.id))
+      let fallback = try resolveProfile(matching: nil)
+      let trackerProfiles: [TrackerProfile]
+      do {
+        trackerProfiles = (try store.loadTrackerProfilesStrict()) ?? []
+      } catch {
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        throw PurePTAutomationError.routingHeld(
+          detail: "Import held: could not load tracker profiles safely (\(detail))."
+        )
+      }
+      let trackerInputs: [String]
+      if let parsedTorrent {
+        trackerInputs = ImportRoutingResolver.extractTrackerHosts(from: parsedTorrent)
+      } else {
+        trackerInputs = ImportRoutingResolver.extractTrackerHosts(fromSource: trimmedSource)
+      }
+      let decision = ImportRoutingResolver.resolve(
+        ImportRoutingRequest(
+          entryPoint: .cli,
+          trackerInputs: trackerInputs,
+          explicitServerQuery: server,
+          explicitDownloadDir: explicitDir,
+          explicitCategory: explicitCategory,
+          explicitLabels: normalizedLabels,
+          explicitPaused: paused ? true : nil,
+          defaultPaused: paused,
+          enableTrackerProfileRouting: routeByTracker,
+          fallbackServer: fallback,
+          servers: allServers,
+          trackerProfiles: trackerProfiles,
+          hitAndRunPolicy: store.loadHitAndRunPolicy(),
+          heldServerIDs: heldServerIDs
+        )
+      )
+      switch decision {
+      case .held(let hold):
+        throw PurePTAutomationError.routingHeld(detail: hold.reason.localizedDescription)
+      case .ready(let plan):
+        let hydrated: ServerProfile
+        do {
+          hydrated = try store.resolveProfile(id: plan.targetServer.id)
+        } catch let error as PurePTStoreError {
+          throw PurePTAutomationError.storeError(error)
+        }
+        guard !holdState.isProfileHeld(hydrated.id) else {
+          throw PurePTAutomationError.routingHeld(
+            detail: ImportRoutingHoldReason.unavailableServer(
+              description: L10n.format("%@ is held for restore review", hydrated.name)
+            ).localizedDescription
+          )
+        }
+        // Check that metadata/endpoint/presets didn't change between plan resolution and hydration.
+        // Note: `plan.targetServer` was unhydrated (empty password), so compare with hydrated.
+        var unhydratedLive = hydrated
+        unhydratedLive.password = plan.targetServer.password
+        guard plan.binding.matches(liveProfile: unhydratedLive) else {
+          throw PurePTAutomationError.routingHeld(
+            detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
+          )
+        }
+        profile = hydrated
+        effectiveDir = plan.downloadDir
+        effectivePaused = plan.paused
+        effectiveLabelsInput = plan.labels
+        routingReasonCode = plan.reason.diagnosticCode
+        matchedProfileName = plan.matchedProfile.map {
+          SensitiveTextRedactor.redactSensitiveText($0.displayName)
+        }
+        lockedBinding = ImportTargetBinding(
+          serverID: hydrated.id,
+          engine: hydrated.engine,
+          endpointKey: hydrated.normalizedEndpointKey,
+          serverRevisionKey: ImportRoutingResolver.serverRevisionKey(for: hydrated),
+          downloadDir: plan.downloadDir,
+          category: plan.category,
+          labels: plan.labels,
+          paused: plan.paused,
+          matchedProfileID: plan.matchedProfile?.id
+        )
+      }
+    } else {
+      profile = try resolveProfile(matching: server)
+      effectiveDir = explicitDir
+      effectivePaused = paused
+      effectiveLabelsInput = normalizedLabels
+      routingReasonCode = nil
+      matchedProfileName = nil
+      lockedBinding = nil
+    }
+
+    let backend = await backend(for: profile)
+    let ptSafeRequired = !effectivePaused && store.isPTSafeModeEnabled()
+
     let sessionConfig: SessionConfig?
     if ptSafeRequired {
       let verifiedConfig = try await performRPC(profile: profile) {
@@ -2224,7 +2369,7 @@ public struct PurePTAutomationService: Sendable {
         )
       }
       sessionConfig = verifiedConfig
-    } else if profile.engine == .transmission && !normalizedLabels.isEmpty {
+    } else if profile.engine == .transmission && !effectiveLabelsInput.isEmpty {
       sessionConfig = try await performRPC(profile: profile) {
         try await backend.getSession()
       }
@@ -2232,9 +2377,32 @@ public struct PurePTAutomationService: Sendable {
       sessionConfig = nil
     }
 
+    if let lockedBinding {
+      let liveHold = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
+      guard !liveHold.isProfileHeld(lockedBinding.serverID) else {
+        throw PurePTAutomationError.routingHeld(
+          detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
+        )
+      }
+      let liveProfile: ServerProfile
+      do {
+        _ = try store.loadStoredProfilesStrict()
+        liveProfile = try store.resolveProfile(id: lockedBinding.serverID)
+      } catch {
+        throw PurePTAutomationError.routingHeld(
+          detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
+        )
+      }
+      guard lockedBinding.matches(liveProfile: liveProfile) else {
+        throw PurePTAutomationError.routingHeld(
+          detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
+        )
+      }
+    }
+
     let supportsLabels = sessionConfig?.supportsLabels ?? true
     let supportsLabelsOnAdd = sessionConfig?.supportsLabelsOnAdd ?? true
-    let effectiveLabels = supportsLabels ? normalizedLabels : []
+    let effectiveLabels = supportsLabels ? effectiveLabelsInput : []
     let addLabels = supportsLabelsOnAdd ? effectiveLabels : []
     let pendingLabels = supportsLabelsOnAdd ? [] : effectiveLabels
 
@@ -2243,7 +2411,7 @@ public struct PurePTAutomationService: Sendable {
         return try await backend.addTorrent(
           metainfoBase64: parsedTorrent.metainfoBase64,
           downloadDir: effectiveDir,
-          paused: paused,
+          paused: effectivePaused,
           labels: addLabels,
           filesUnwanted: []
         )
@@ -2251,7 +2419,7 @@ public struct PurePTAutomationService: Sendable {
       return try await backend.addTorrent(
         filenameOrMagnet: trimmedSource,
         downloadDir: effectiveDir,
-        paused: paused,
+        paused: effectivePaused,
         labels: addLabels
       )
     }
@@ -2289,8 +2457,10 @@ public struct PurePTAutomationService: Sendable {
       torrentID: reportedTorrentID,
       torrentName: SensitiveTextRedactor.redactSensitiveText(displayTorrentName),
       isDuplicate: addResult.isDuplicate,
-      paused: paused,
-      ptSafeModeVerified: ptSafeRequired
+      paused: effectivePaused,
+      ptSafeModeVerified: ptSafeRequired,
+      routingReason: routingReasonCode,
+      matchedProfileName: matchedProfileName
     )
   }
 

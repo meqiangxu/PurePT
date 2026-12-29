@@ -49500,6 +49500,622 @@
           }
         }
       }
+    },
+    "Import Held for Review": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Held for Review"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida para revisión"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停等待审核"
+          }
+        }
+      }
+    },
+    "Blocked add on %@ because PT Safe Mode could not disable %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked add on %@ because PT Safe Mode could not disable %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se bloqueó la adición en %@ porque el modo seguro PT no pudo desactivar %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止添加到 %@，因为 PT 安全模式无法禁用 %@"
+          }
+        }
+      }
+    },
+    "Already in %@: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Already in %@: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya está en %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存在于 %@：%@"
+          }
+        }
+      }
+    },
+    "Added %@ to %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@ to %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se añadió %@ a %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 添加到 %@"
+          }
+        }
+      }
+    },
+    "Added %@ to %@, but failed to assign labels: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@ to %@, but failed to assign labels: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se añadió %@ a %@, pero no se pudieron asignar etiquetas: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 添加到 %@，但分配标签失败：%@"
+          }
+        }
+      }
+    },
+    "Import held for review.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held for review."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida para revisión."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停等待审核。"
+          }
+        }
+      }
+    },
+    "RSS held %@ (%@): %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RSS held %@ (%@): %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RSS retuvo %@ (%@): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RSS 已暂停 %@（%@）：%@"
+          }
+        }
+      }
+    },
+    "Watch folder held %@: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watch folder held %@: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La carpeta vigilada retuvo %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "监控文件夹已暂停 %@：%@"
+          }
+        }
+      }
+    },
+    "Routed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routed"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enrutado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已路由"
+          }
+        }
+      }
+    },
+    "Server default folder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server default folder"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carpeta predeterminada del servidor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器默认目录"
+          }
+        }
+      }
+    },
+    "Started": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开始"
+          }
+        }
+      }
+    },
+    "Server: %@ · Folder: %@ · Labels: %@ · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server: %@ · Folder: %@ · Labels: %@ · %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servidor: %@ · Carpeta: %@ · Etiquetas: %@ · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器：%@ · 目录：%@ · 标签：%@ · %@"
+          }
+        }
+      }
+    },
+    "Explicit server override (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit server override (%@)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anulación explícita de servidor (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显式指定服务器（%@）"
+          }
+        }
+      }
+    },
+    "Matched tracker profile \"%@\" (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matched tracker profile \"%@\" (%@)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coincidió con el perfil de tracker \"%@\" (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配到 Tracker 配置“%@”（%@）"
+          }
+        }
+      }
+    },
+    "RSS rule defaults on selected server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RSS rule defaults on selected server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Valores predeterminados de regla RSS en el servidor seleccionado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选服务器上的 RSS 规则默认项"
+          }
+        }
+      }
+    },
+    "Watch folder defaults on selected server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watch folder defaults on selected server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Valores predeterminados de carpeta vigilada en el servidor seleccionado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选服务器上的监控文件夹默认项"
+          }
+        }
+      }
+    },
+    "Selected server (no matching rule)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected server (no matching rule)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servidor seleccionado (sin regla coincidente)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选服务器（无匹配规则）"
+          }
+        }
+      }
+    },
+    "Import held: trackers match multiple profiles (%@). Review and choose a target.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: trackers match multiple profiles (%@). Review and choose a target."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: los trackers coinciden con varios perfiles (%@). Revisa y elige un destino."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：Tracker 匹配到多个配置（%@）。请审核并选择目标。"
+          }
+        }
+      }
+    },
+    "Import held: tracker profile \"%@\" requires review. %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: tracker profile \"%@\" requires review. %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: el perfil de tracker \"%@\" requiere revisión. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：Tracker 配置“%@”需要审核。%@"
+          }
+        }
+      }
+    },
+    "Import held: tracker profile \"%@\" does not have unattended routing enabled.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: tracker profile \"%@\" does not have unattended routing enabled."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: el perfil de tracker \"%@\" no tiene habilitado el enrutamiento automático."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：Tracker 配置“%@”未启用自动路由。"
+          }
+        }
+      }
+    },
+    "Import held: target server is unavailable (%@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: target server is unavailable (%@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: el servidor de destino no está disponible (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：目标服务器不可用（%@）。"
+          }
+        }
+      }
+    },
+    "Import held: destination preset \"%@\" is no longer configured on the target server.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: destination preset \"%@\" is no longer configured on the target server."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: la ruta predefinida \"%@\" ya no está configurada en el servidor de destino."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：目标服务器上已不再配置预设目录“%@”。"
+          }
+        }
+      }
+    },
+    "Import held: destination path \"%@\" is invalid or unsafe.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: destination path \"%@\" is invalid or unsafe."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: la ruta de destino \"%@\" no es válida o no es segura."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：目标路径“%@”无效或不安全。"
+          }
+        }
+      }
+    },
+    "Import held: category \"%@\" cannot be applied because this server does not support categories yet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: category \"%@\" cannot be applied because this server does not support categories yet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: no se puede aplicar la categoría \"%@\" porque este servidor aún no admite categorías."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：无法应用分类“%@”，因为此服务器暂不支持分类。"
+          }
+        }
+      }
+    },
+    "Import held: target server configuration changed during preflight. Re-verify and retry.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import held: target server configuration changed during preflight. Re-verify and retry."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación retenida: la configuración del servidor de destino cambió durante la verificación previa. Vuelve a comprobar y reintenta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入已暂停：预检期间目标服务器配置已更改。请重新确认后重试。"
+          }
+        }
+      }
+    },
+    "%@ is held for restore review": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is held for restore review"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ está retenido para revisión de restauración"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已暂停等待恢复审核"
+          }
+        }
+      }
+    },
+    "Multiple servers match \"%@\"": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple servers match \"%@\""
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varios servidores coinciden con \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有多个服务器匹配“%@”"
+          }
+        }
+      }
+    },
+    "No server matches \"%@\"": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No server matches \"%@\""
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún servidor coincide con \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有服务器匹配“%@”"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

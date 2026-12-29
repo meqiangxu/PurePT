@@ -375,29 +375,53 @@ extension AppState {
     guard isCurrent(), connectionState.isConnected, isDaemonVerifiedPTSafeForAutoAdd
     else { return }
 
+    let routingDecision = resolveImportRouting(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ImportRoutingResolver.extractTrackerHosts(from: metadata),
+      defaultPaused: watchFolderSettings.autoAddPaused,
+      watchFolderDefaultDir: watchFolderSettings.trimmedAutoAddDownloadDir(for: selectedProfile)
+    )
+    let routingPlan: ImportRoutingPlan
+    switch routingDecision {
+    case .held(let hold):
+      pendingWatchImports.removeAll { $0.id == pending.id }
+      showNotice(
+        L10n.format(
+          "Watch folder held %@: %@",
+          standardized.lastPathComponent,
+          hold.reason.localizedDescription
+        ),
+        style: .warning
+      )
+      return
+    case .ready(let plan):
+      routingPlan = plan
+    }
+
     var blockedBySafeMode = false
     let canSubmit: TorrentAddCheck = { @MainActor in
-      guard isCurrent(), self.connectionState.isConnected else {
+      guard isCurrent() else {
         blockedBySafeMode = false
         return false
       }
-      guard self.isDaemonVerifiedPTSafeForAutoAdd else {
-        blockedBySafeMode = true
-        return false
+      if !routingPlan.routesAwayFromFallbackServer {
+        guard self.connectionState.isConnected else {
+          blockedBySafeMode = false
+          return false
+        }
+        guard self.isDaemonVerifiedPTSafeForAutoAdd else {
+          blockedBySafeMode = true
+          return false
+        }
       }
       blockedBySafeMode = false
       return true
     }
 
     do {
-      let targetDir =
-        watchFolderSettings.trimmedAutoAddDownloadDir(for: selectedProfile)
-        ?? sessionConfig?.downloadDir
-      _ = try await addTorrent(
+      _ = try await addTorrentRouted(
+        plan: routingPlan,
         metainfoBase64: metadata.metainfoBase64,
-        downloadDir: targetDir,
-        paused: watchFolderSettings.autoAddPaused,
-        labels: [],
         showSafetyWarning: false,
         canSubmit: canSubmit,
         isCurrent: isCurrent
