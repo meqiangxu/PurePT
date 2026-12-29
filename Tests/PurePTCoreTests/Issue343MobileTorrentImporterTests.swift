@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -37,6 +38,7 @@ struct Issue343MobileTorrentImporterTests {
     name: String = "Linux-ISO-Bundle",
     announce: String = "https://tracker.example.org/announce?passkey=SECRET_PASSKEY_12345",
     isPrivate: Bool = true,
+    includeEmpty: Bool = false,
     includePadding: Bool = true
   ) -> Data {
     var fileDicts: [Data] = [
@@ -53,6 +55,12 @@ struct Issue343MobileTorrentImporterTests {
         ("path", bencodeList([bencodeString("checksums.sha256")])),
       ]),
     ]
+    if includeEmpty {
+      fileDicts.insert(
+        bencodeDict([
+          ("length", bencodeInt(0)), ("path", bencodeList([bencodeString("empty")])),
+        ]), at: 0)
+    }
     if includePadding {
       fileDicts.append(
         bencodeDict([
@@ -226,7 +234,12 @@ struct Issue343MobileTorrentImporterTests {
     ) async throws -> TorrentDeltaResponse {
       TorrentDeltaResponse(torrents: existingTorrents, removedIDs: [])
     }
-    func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] { [:] }
+    var daemonFiles: [TorrentFile] = []
+    func setDaemonFiles(_ files: [TorrentFile]) { daemonFiles = files }
+    func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] {
+      guard let id = ids.first else { return [:] }
+      return [id: daemonFiles]
+    }
 
     func addTorrent(
       metainfoBase64: String,
@@ -297,7 +310,9 @@ struct Issue343MobileTorrentImporterTests {
     func verifyTorrents(ids: [TorrentID]) async throws {}
     func reannounceTorrents(ids: [TorrentID]) async throws {}
     func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {}
-    func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
+    func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {
+      if !wanted { lastAddedUnwanted = fileIndices }
+    }
     func setFilesPriority(
       torrentID: TorrentID,
       fileIndices: [Int],
@@ -324,6 +339,59 @@ struct Issue343MobileTorrentImporterTests {
   }
 
   // MARK: - Tests
+
+  @Test("Immediate imports verify daemon settings after inventory")
+  func unsafeDuringInventory() async throws {
+    let backend = RecordingImportBackend(profile: Self.makeProfile())
+    let policy = MobileSafetyGuard(ptSafeModeEnabled: true)
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .torrentData(Self.makeMultiFileTorrentData()), using: backend, safetyGuard: policy)
+    await backend.setInventoryHook { await backend.setPTSafe(false) }
+    await backend.setEnforceError(TransmissionRPCError.rpcError(result: "denied"))
+    await #expect(throws: MobileImportValidationError.self) {
+      try await MobileTorrentImporter.submit(preview: preview, using: backend, safetyGuard: policy)
+    }
+    #expect(await backend.addCallCount == 0)
+  }
+
+  @Test(
+    "Transmission may omit zero-length entries from its file indices", arguments: [true, false])
+  func emptyFileMapping(omit: Bool) async throws {
+    let backend = RecordingImportBackend(profile: Self.makeProfile())
+    let policy = MobileSafetyGuard()
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .torrentData(Self.makeMultiFileTorrentData(includeEmpty: true, includePadding: false)),
+      using: backend, safetyGuard: policy)
+    let metadata = try #require(preview.prepared.metadata)
+    await backend.setDaemonFiles(
+      metadata.files.filter { !omit || $0.length > 0 }.map {
+        TorrentFile(
+          name: metadata.name + "/" + $0.relativePath, length: $0.length, bytesCompleted: 0)
+      })
+    var selection = preview.fileSelection
+    selection.setWanted(false, for: 1)
+    selection.setPriority(.high, for: 2)
+    _ = try await MobileTorrentImporter.submit(
+      preview: preview.withFileSelection(selection), using: backend, safetyGuard: policy)
+    #expect(await backend.lastAddedPaused == true)
+    #expect(await backend.lastAddedUnwanted == [omit ? 0 : 1])
+    #expect(await backend.appliedPriorities[.high] == [omit ? 1 : 2])
+    #expect(await backend.startedIDs.count == 1)
+  }
+
+  @Test("An invalid v2 node is distinct from a limited inspection preview")
+  func invalidTreeNode() throws {
+    let tree = Self.bencodeDict([("x", Self.bencodeInt(123))])
+    let info = Self.bencodeDict([
+      ("file tree", tree), ("meta version", Self.bencodeInt(2)),
+      ("name", Self.bencodeString("x")), ("piece length", Self.bencodeInt(16384)),
+    ])
+    let data = Self.bencodeDict([("info", info)])
+    #expect(try !TorrentFileParser.parse(data: data).hasKnownFileLayout)
+    #expect(throws: MobileImportValidationError.self) {
+      try MobileTorrentImporter.parseInput(.torrentData(data))
+    }
+  }
 
   @Test("Selective download excludes unselected and BEP 47 padding files")
   func selectiveDownloadExcludesUnwantedAndPadding() async throws {
@@ -1251,7 +1319,7 @@ struct Issue343MobileTorrentImporterTests {
     "qBittorrent uses exact v2 identity and keeps successful adds after start errors",
     arguments: [
       "duplicate", "inventoryFailure", "priority", "startFailure", "rotatedAfterAdd",
-      "policyOnRetry", "concurrentUpload", "unknownVersion", "failedVerification",
+      "hybrid", "policyOnRetry", "concurrentUpload", "unknownVersion", "failedVerification",
     ])
   func qBittorrentImportGuards(scenario: String) async throws {
     let file = Self.bencodeDict([
@@ -1259,10 +1327,18 @@ struct Issue343MobileTorrentImporterTests {
       ("pieces root", Self.bencodeString(String(repeating: "a", count: 32))),
     ])
     let tree = Self.bencodeDict([("one.bin", Self.bencodeDict([("", file)]))])
-    let info = Self.bencodeDict([
-      ("file tree", tree), ("meta version", Self.bencodeInt(2)),
-      ("name", Self.bencodeString("one.bin")), ("piece length", Self.bencodeInt(16384)),
-    ])
+    let hybrid = scenario == "hybrid"
+    let extra =
+      hybrid
+      ? [
+        ("length", Self.bencodeInt(1024)),
+        ("pieces", Self.bencodeString(String(repeating: "a", count: 20))),
+      ] : []
+    let info = Self.bencodeDict(
+      extra + [
+        ("file tree", tree), ("meta version", Self.bencodeInt(2)),
+        ("name", Self.bencodeString("one.bin")), ("piece length", Self.bencodeInt(16384)),
+      ])
     let concurrent = ["concurrentUpload", "unknownVersion", "failedVerification"].contains(scenario)
     let policyOnRetry = scenario == "policyOnRetry"
     let selective =
@@ -1273,7 +1349,10 @@ struct Issue343MobileTorrentImporterTests {
       : Self.bencodeDict([("info", info)])
     let metadata = try TorrentFileParser.parse(data: data)
     let hash = try #require(metadata.infoHash)
-    let wire = String(hash.prefix(40))
+    let wire =
+      hybrid
+      ? SHA256.hash(data: info).prefix(20).map { String(format: "%02x", $0) }.joined()
+      : String(hash.prefix(40))
     let calls = CounterBox()
     let transport = StubRPCTransport { request in
       let url = try #require(request.url)
@@ -1304,7 +1383,12 @@ struct Issue343MobileTorrentImporterTests {
           : #"{"dht":false,"pex":false,"lsd":false,"save_path":"/srv/qb"}"#
       case "speedLimitsMode": reply = "0"
       case "info":
-        if scenario == "inventoryFailure" {
+        if hybrid && calls.snapshot().contains("add") {
+          reply =
+            url.query?.contains(wire) == true
+            ? #"[{"hash":"\#(wire)","infohash_v1":"\#(hash)","name":"a","state":"stoppedDL"}]"#
+            : "[]"
+        } else if scenario == "inventoryFailure" {
           throw URLError(.timedOut)
         } else if concurrent && calls.snapshot().contains("add") {
           if scenario == "failedVerification" { throw URLError(.timedOut) }

@@ -390,19 +390,22 @@ extension QBittorrentBackend {
       ?? (cachedWebAPIVersion.map { $0 < QBittorrentWebAPIVersion(major: 2, minor: 15, patch: 0) }
         ?? false)
     guard let hash = metadata.infoHash else { return nil }
-    if legacy {
+    if legacy && metadata.hybridInfoHashV2 == nil {
       return try await addTorrent(
         metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
         labels: [], filesUnwanted: unwanted, canSubmit: canSubmit)
     }
 
-    let marker = "PurePT-" + UUID().uuidString
+    let marker = legacy ? nil : "PurePT-" + UUID().uuidString
     let result = try await addTorrent(
       metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
-      labels: [marker], filesUnwanted: [], canSubmit: canSubmit)
+      labels: marker.map { [$0] } ?? [], filesUnwanted: [], canSubmit: canSubmit)
     guard !result.isDuplicate else { return result }
 
-    let hashes = hash.count == 64 ? [hash, String(hash.prefix(40))] : [hash]
+    var hashes = hash.count == 64 ? [hash, String(hash.prefix(40))] : [hash]
+    if let v2 = metadata.hybridInfoHashV2 {
+      hashes.append(contentsOf: [v2, String(v2.prefix(40))])
+    }
     var match: QBittorrentTorrentPatch?
     do {
       for attempt in 0..<6 {
@@ -417,20 +420,27 @@ extension QBittorrentBackend {
     }
 
     // Remove only this upload's temporary tag. Never replace the server's other labels.
-    _ = try? await postForm(
-      endpoint: "torrents/deleteTags", fields: [("tags", marker)], expectedEpoch: epoch)
-    guard let match, let tags = match.tags else { return nil }
-    guard TorrentLabelUtility.parseInput(tags).contains(marker) else {
-      return AddTorrentResult(
-        id: result.id, transmissionID: 0, name: match.name ?? result.name,
-        hashString: hash, isDuplicate: true)
+    if let marker {
+      _ = try? await postForm(
+        endpoint: "torrents/deleteTags", fields: [("tags", marker)], expectedEpoch: epoch)
+    }
+    guard let match, let id = TorrentID(validating: match.hash ?? "") else { return nil }
+    if let marker {
+      guard let tags = match.tags else { return nil }
+      guard TorrentLabelUtility.parseInput(tags).contains(marker) else {
+        return AddTorrentResult(
+          id: id, transmissionID: 0, name: match.name ?? result.name,
+          hashString: id.rawValue, isDuplicate: true)
+      }
     }
     let ignored = Set(metadata.files.filter(\.isPadding).map(\.index))
     let excluded = unwanted.filter { !ignored.contains($0) }
-    guard !excluded.isEmpty else { return result }
-    let target = try await applyUnwantedFilesForAddedTorrent(
-      canonicalID: result.id, hash: hash, displayName: result.name, metadata: metadata,
-      unwantedIndices: excluded, expectedEpoch: epoch)
+    var target = id
+    if !excluded.isEmpty {
+      target = try await applyUnwantedFilesForAddedTorrent(
+        canonicalID: id, hash: id.rawValue, displayName: result.name, metadata: metadata,
+        unwantedIndices: excluded, expectedEpoch: epoch)
+    }
     return AddTorrentResult(
       id: target, transmissionID: 0, name: result.name, hashString: target.rawValue,
       isDuplicate: false)

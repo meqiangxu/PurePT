@@ -696,34 +696,6 @@ public enum MobileTorrentImporter: Sendable {
 
     guard binding == preview.binding else { throw .serverChanged }
     let confirmedSession = await backend.sessionSyncState
-    let freshSafety = await BackendProfileBinding.$current.withValue(binding) {
-      await safetyGuard.prepareImport(
-        source: preview.prepared.source,
-        entryPoint: entryPoint,
-        startPaused: !preview.startImmediately,
-        destinationDir: normalizedDir,
-        using: backend,
-        timeout: timeout,
-        now: now
-      )
-    }
-    guard await backend.profileSnapshot == snapshot,
-      await backend.sessionSyncState == confirmedSession
-    else { throw .serverChanged }
-    if safetyGuard.ptSafeModeEnabled && preview.startImmediately && !freshSafety.canProceed {
-      throw .ptSafeModeBlocked(
-        freshSafety.blockReason
-          ?? L10n.string(
-            "PT Safe Mode could not be verified on the server. Start paused instead or "
-              + "enforce PT Safe Mode first."
-          )
-      )
-    }
-
-    if Task.isCancelled {
-      return .cancelled
-    }
-
     let canSubmit: TorrentAddCheck = {
       if Task.isCancelled { return false }
       let current = await backend.profileSnapshot
@@ -775,6 +747,36 @@ public enum MobileTorrentImporter: Sendable {
       )
     }
 
+    // Check discovery flags after inventory, which can take long enough for another client
+    // to change them without rotating the session.
+    let freshSafety = await BackendProfileBinding.$current.withValue(binding) {
+      await safetyGuard.prepareImport(
+        source: preview.prepared.source,
+        entryPoint: entryPoint,
+        startPaused: !preview.startImmediately,
+        destinationDir: normalizedDir,
+        using: backend,
+        timeout: timeout,
+        now: now
+      )
+    }
+    guard await backend.profileSnapshot == snapshot,
+      await backend.sessionSyncState == confirmedSession
+    else { throw .serverChanged }
+    if safetyGuard.ptSafeModeEnabled && preview.startImmediately && !freshSafety.canProceed {
+      throw .ptSafeModeBlocked(
+        freshSafety.blockReason
+          ?? L10n.string(
+            "PT Safe Mode could not be verified on the server. Start paused instead or "
+              + "enforce PT Safe Mode first."
+          )
+      )
+    }
+
+    if Task.isCancelled {
+      return .cancelled
+    }
+
     let safetyMessage = L10n.string(
       "PT Safe Mode could not be verified on the server. Start paused instead or "
         + "enforce PT Safe Mode first."
@@ -791,13 +793,16 @@ public enum MobileTorrentImporter: Sendable {
               preview.prepared.supportsFileSelection
               ? preview.fileSelection.unwantedIndices(allFiles: metadata.files)
               : []
-            let nonDefaultPriorities =
+            var nonDefaultPriorities =
               preview.prepared.supportsFilePriorities
               ? preview.fileSelection.nonDefaultPriorities(allFiles: metadata.files)
               : [:]
-            // Keep control of start errors after qBittorrent has created a selective transfer.
+            // Transmission versions differ on whether empty entries occupy file indices.
+            let mapAfterAdd =
+              backend.engineKind == .transmission && metadata.files.contains { $0.length == 0 }
+              && (!unwanted.isEmpty || !nonDefaultPriorities.isEmpty)
             let needsSetup =
-              !nonDefaultPriorities.isEmpty
+              mapAfterAdd || !nonDefaultPriorities.isEmpty
               || (backend.engineKind == .qbittorrent
                 && preview.fileSelection.isPartialSelection(allFiles: metadata.files))
             let addPaused = needsSetup || !preview.startImmediately
@@ -816,7 +821,7 @@ public enum MobileTorrentImporter: Sendable {
                 downloadDir: normalizedDir,
                 paused: addPaused,
                 labels: [],
-                filesUnwanted: unwanted,
+                filesUnwanted: mapAfterAdd ? [] : unwanted,
                 canSubmit: canSubmit
               )
             }
@@ -837,6 +842,26 @@ public enum MobileTorrentImporter: Sendable {
               )
             }
 
+            if mapAfterAdd {
+              do {
+                let mapping = try await transmissionFileIndices(
+                  metadata: metadata, id: result.id, backend: backend)
+                let excluded = unwanted.compactMap { mapping[$0] }
+                if !excluded.isEmpty {
+                  try await backend.setFilesWanted(
+                    torrentID: result.id, fileIndices: excluded, wanted: false)
+                }
+                nonDefaultPriorities = nonDefaultPriorities.mapValues { indices in
+                  indices.compactMap { mapping[$0] }
+                }
+              } catch {
+                return .added(
+                  result: result,
+                  warningMessage: L10n.format(
+                    "%@ was added paused because selective file setup failed: %@",
+                    result.name, SafetyRedactor.redactError(error, secrets: secrets)))
+              }
+            }
             if needsSetup {
               do {
                 for priority in [TorrentFilePriority.high, .low] {
@@ -1043,6 +1068,27 @@ public enum MobileTorrentImporter: Sendable {
   }
 
   // MARK: - Private Helpers
+
+  private static func transmissionFileIndices(
+    metadata: TorrentFileMetadata, id: TorrentID, backend: any TorrentBackend
+  ) async throws -> [Int: Int] {
+    let files = try await backend.getTorrentFileLists(ids: [id])[id] ?? []
+    let parsed =
+      files.count == metadata.files.count
+      ? metadata.files : metadata.files.filter { $0.length > 0 }
+    guard !files.isEmpty, files.count == parsed.count,
+      zip(files, parsed).allSatisfy({ file, entry in
+        file.length == entry.length
+          && (file.name == entry.relativePath
+            || file.name == metadata.name + "/" + entry.relativePath)
+      })
+    else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Could not parse torrent metadata to map file selections."))
+    }
+    return Dictionary(
+      uniqueKeysWithValues: parsed.enumerated().map { ($0.element.index, $0.offset) })
+  }
 
   private static func withConfirmedSession<T: Sendable>(
     _ session: BackendSessionSyncState, binding: BackendProfileBinding,
