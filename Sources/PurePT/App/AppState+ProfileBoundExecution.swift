@@ -246,12 +246,24 @@ extension AppState {
       expectedEpoch: snapshot.epoch
     )
 
+    let boundCheck: TorrentAddCheck = { @MainActor [weak self] in
+      guard let self, !Task.isCancelled, isCurrent() else { return false }
+      guard let currentLive = self.profilesByID[plan.binding.serverID],
+        plan.binding.matches(liveProfile: currentLive),
+        !self.restoreSafetyHold.isProfileHeld(currentLive.id),
+        self.serverCredentialFailures[currentLive.id] == nil
+      else { return false }
+      return await canSubmit?() ?? true
+    }
+
     let ptSafeRequired = !plan.paused && ptSafeModeEnabled
     let targetSession: SessionConfig?
     if ptSafeRequired {
       let verified = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
         backend in
-        try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
+        try await BackendProfileBinding.withSubmissionCheck(boundCheck) {
+          try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
+        }
       }
       guard verified.isPTSafe else {
         if showSafetyWarning {
@@ -283,16 +295,6 @@ extension AppState {
       serverCredentialFailures[latestLive.id] == nil
     else {
       throw TransmissionRPCError.profileChanged
-    }
-
-    let boundCheck: TorrentAddCheck = { @MainActor [weak self] in
-      guard let self, isCurrent() else { return false }
-      guard let currentLive = self.profilesByID[plan.binding.serverID],
-        plan.binding.matches(liveProfile: currentLive),
-        !self.restoreSafetyHold.isProfileHeld(currentLive.id),
-        self.serverCredentialFailures[currentLive.id] == nil
-      else { return false }
-      return await canSubmit?() ?? true
     }
 
     let targetSupportsLabels = targetSession?.supportsLabels ?? true
