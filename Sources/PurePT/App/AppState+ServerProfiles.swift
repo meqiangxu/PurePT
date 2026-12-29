@@ -64,6 +64,7 @@ extension AppState {
       labelEditorTargetIDs = []
       serverCategories = []
       categoryGroups = []
+      cachedCategoryGroupsState = nil
       isCategoryManagerPresented = false
       categoryManagerEditingName = nil
       categoryErrorMessage = nil
