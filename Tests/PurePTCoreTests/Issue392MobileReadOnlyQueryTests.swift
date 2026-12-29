@@ -600,6 +600,48 @@ struct Issue392MobileReadOnlyQueryTests {
     #expect(status.activeTaskCount == nil)
   }
 
+  @Test("Removing the server during session-get prevents the subsequent torrent request")
+  func revokeDuringQuery() async throws {
+    let profile = ServerProfile(name: "First", host: "198.51.100.11")
+    let store = try makeStore(profiles: [profile])
+    let transport = CoreMockRPCTransport { _, _, method, _ in
+      if method == "session-get" {
+        try store.saveProfiles([])
+      }
+      let json = #"{"result":"success","arguments":{"torrents":[]}}"#
+      return (Data(json.utf8), makeHTTPResponse())
+    }
+    let result = await MobileReadOnlyQueryService(
+      store: store, backendFactory: { TransmissionRPCClient(profile: $0, transport: transport) }
+    ).getTransferStatus()
+    #expect(transport.calls.map(\.method) == ["session-get"])
+    #expect(result.availability == .unconfigured)
+    #expect(result.activeTaskCount == nil)
+  }
+
+  @Test("A rule edited during a query cannot yield live H&R clearance")
+  func replacedRules() async throws {
+    let profile = ServerProfile(name: "First", host: "198.51.100.11")
+    let store = try makeStore(profiles: [profile])
+    let stricter = HitAndRunPolicy(
+      defaultRule: HitAndRunRule(minimumSeedHours: 168, targetRatio: nil))
+    let result = await MobileReadOnlyQueryService(
+      store: store,
+      backendFactory: { _ in
+        do {
+          try store.saveHitAndRunPolicy(stricter)
+        } catch {
+          Issue.record("Could not replace H&R policy")
+        }
+        return RecordingReadOnlyTorrentBackend(
+          profile: profile, torrents: [makeTorrent(secondsSeeding: 80 * 3_600)])
+      }
+    ).checkHitAndRunProtection()
+    #expect(result.availability == .unknown)
+    #expect(result.ruleStatus == .unknown)
+    #expect(result.protectedTaskCount == nil)
+  }
+
   @Test("Queries leave pending server replacement and credentials untouched")
   func readOnlySelection() async throws {
     let profile = ServerProfile(name: "Primary", host: "198.51.100.30")

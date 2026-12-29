@@ -476,6 +476,31 @@ extension QBittorrentBackend {
     return trackers.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
   }
 
+  // Use the wire count and explicit privacy from the same fresh inventory. Only
+  // rows that cannot establish both need the full tracker and properties lookup.
+  func ruleReportTorrents() async throws -> [Torrent] {
+    let source = try await safetyInventory()
+    var rows = source.snapshots.map { $0.toTorrent() }
+    let ids = Set(source.snapshots.compactMap { TorrentID(validating: $0.hash) })
+    guard ids.count == rows.count else {
+      throw TransmissionRPCError.decodingError("Incomplete torrent inventory")
+    }
+    let pending = rows.indices.filter {
+      rows[$0].isPrivateUnknown
+        || !Self.isTrackerListComplete(rows[$0].trackerStats, for: source.snapshots[$0])
+    }
+    let verified = try await DaemonSafetyOperations.loadTargetsWithTrackers(
+      pending.map { rows[$0] }, using: self, includePaused: true)
+    try Task.checkCancellation()
+    guard profileEpoch == source.epoch && cache.cacheResetGeneration == source.reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    for (index, row) in zip(pending, verified) {
+      rows[index] = row
+    }
+    return rows
+  }
+
   // A sole working tracker is already fully represented in torrents/info.
   // Bound simultaneous requests for the remaining rows, keeping the original order.
   func mobileErrorTorrents() async throws -> [Torrent] {

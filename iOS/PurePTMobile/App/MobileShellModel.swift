@@ -66,6 +66,7 @@ final class MobileShellModel {
 
   private let environment: MobileAppEnvironment
   private let serverController: SingleServerProfileController
+  private var needsInitialServerLoad = true
   private var serverTestGeneration: UInt64 = 0
   private var ptSafeGeneration: UInt64 = 0
   private var lastErrorCategory: DiagnosticErrorCategory = .none
@@ -94,7 +95,7 @@ final class MobileShellModel {
   }
 
   /// Initializes the shell model against the supplied environment.
-  init(environment: MobileAppEnvironment = .live()) {
+  init(environment: MobileAppEnvironment = .live(), deferServerLoadUntilActive: Bool = false) {
     self.environment = environment
     self.serverController = environment.makeServerController()
     let loadedPTSafe = environment.store.isPTSafeModeEnabled()
@@ -134,11 +135,13 @@ final class MobileShellModel {
       self?.syncPTSafeAssessmentForCurrentServer(
         resetToUnchecked: true, preserveSessionRequest: true)
     }
-    reloadSavedServer()
+    // A background App Intent launch must not recover journals or migrate credentials.
+    if !deferServerLoadUntilActive { reloadSavedServer() }
   }
 
   /// Forwards app foreground/background transitions to the remote transfer browser.
   func handleSceneActivity(_ activity: TransferSceneActivity) {
+    if activity == .active && needsInitialServerLoad { reloadSavedServer() }
     if activity == .background {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
     }
@@ -546,6 +549,7 @@ final class MobileShellModel {
 
   /// Reloads the single persisted server profile and its local Keychain credential status.
   func reloadSavedServer() {
+    needsInitialServerLoad = false
     serverTestGeneration &+= 1
     serverTestState = .idle
     switch serverController.loadSavedServer() {
@@ -732,7 +736,7 @@ final class MobileShellModel {
     lastActionError = nil
   }
 
-  /// Handles read-only `purept://` deep links opened explicitly by the user from Shortcuts or Siri.
+  /// Handles read-only links opened by the user from Shortcuts or Siri.
   @discardableResult
   func handleIncomingURL(_ url: URL) -> MobileShellSection? {
     guard case .success(let action) = PurePTURLRouter.parse(url) else {

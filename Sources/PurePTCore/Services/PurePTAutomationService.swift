@@ -1715,26 +1715,41 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
+  // Keep tracker coverage and evaluation bound to the same rules in list and reclaim reports.
+  private func currentReport(
+    using backend: any TorrentBackend
+  ) async throws -> ([Torrent], HitAndRunPolicy, [TrackerProfile]) {
+    guard backend.engineKind == .qbittorrent else {
+      let torrents = try await backend.getTorrents()
+      return (torrents, store.loadHitAndRunPolicy(), store.loadTrackerProfiles())
+    }
+    let policy = store.loadHitAndRunPolicy()
+    func readProfiles() throws -> [TrackerProfile] {
+      if policy.isEnabled { return try store.loadTrackerProfilesStrict() ?? [] }
+      return store.loadTrackerProfiles()
+    }
+    let profiles = try readProfiles()
+    let torrents = try await reportTorrents(
+      using: backend, policy: policy, trackerProfiles: profiles)
+    guard policy == store.loadHitAndRunPolicy(),
+      profiles == (try readProfiles())
+    else { throw TransmissionRPCError.profileChanged }
+    return (torrents, policy, profiles)
+  }
+
   private func reportTorrents(
     using backend: any TorrentBackend,
-    policy: HitAndRunPolicy? = nil,
-    trackerProfiles: [TrackerProfile]? = nil
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile]
   ) async throws -> [Torrent] {
-    let torrents = try await backend.getTorrents()
-    guard backend.engineKind == .qbittorrent else { return torrents }
-    let effectivePolicy = policy ?? store.loadHitAndRunPolicy()
-    guard effectivePolicy.isEnabled else { return torrents }
-    let hasDirectOverrides = !effectivePolicy.trackerOverrides.isEmpty
-    let hasLinkedProfile: Bool
-    if let trackerProfiles {
-      hasLinkedProfile = trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
-    } else {
-      hasLinkedProfile =
-        try store.loadTrackerProfilesStrict()?.contains(where: {
-          $0.linkedHitAndRunOverrideID != nil
-        }) == true
+    guard backend.engineKind == .qbittorrent, policy.isEnabled,
+      !policy.trackerOverrides.isEmpty
+        || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
+    else { return try await backend.getTorrents() }
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.ruleReportTorrents()
     }
-    guard hasDirectOverrides || hasLinkedProfile else { return torrents }
+    let torrents = try await backend.getTorrents()
     return try await DaemonSafetyOperations.loadTargetsWithTrackers(
       torrents, using: backend, includePaused: true
     )
@@ -2200,11 +2215,9 @@ public struct PurePTAutomationService: Sendable {
 
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
-    let torrents = try await performRPC(profile: profile) {
-      try await reportTorrents(using: backend)
+    let (torrents, policy, trackerProfiles) = try await performRPC(profile: profile) {
+      try await currentReport(using: backend)
     }
-    let policy = store.loadHitAndRunPolicy()
-    let trackerProfiles = store.loadTrackerProfiles()
 
     let hasStatusFilter = normalizedStatus != nil && normalizedStatus != .all
     let hasSearchFilter = !(searchFilter?.isEmpty ?? true)
@@ -2329,11 +2342,9 @@ public struct PurePTAutomationService: Sendable {
   ) async throws -> RedactedReclaimReport {
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
-    let torrents = try await performRPC(profile: profile) {
-      try await reportTorrents(using: backend)
+    let (torrents, policy, trackerProfiles) = try await performRPC(profile: profile) {
+      try await currentReport(using: backend)
     }
-    let policy = store.loadHitAndRunPolicy()
-    let trackerProfiles = store.loadTrackerProfiles()
     let report = SeedingReclaimer.evaluate(
       torrents: torrents,
       hitAndRunPolicy: policy,

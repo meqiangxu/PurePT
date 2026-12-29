@@ -763,6 +763,129 @@ struct QBittorrentBackendTests {
     #expect(transport.requests().count == 1)
   }
 
+  @Test("A revoked server cannot receive a second qB login after a forbidden response")
+  func mobileRevokedLogin() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "mobile-login")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = makeQBitProfile(username: "reader", password: "")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.saveProfiles([profile])
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/auth/login") {
+        return makeQBitJSONResponse(url: url, json: "Ok.")
+      }
+      try store.saveProfiles([])
+      return makeQBitJSONResponse(url: url, statusCode: 403, json: "")
+    }
+    let service = MobileReadOnlyQueryService(
+      store: store, backendFactory: { QBittorrentBackend(profile: $0, transport: transport) })
+    let result = await service.checkErrors()
+    #expect(result.availability == .unconfigured)
+    #expect(transport.requests().filter { $0.path.hasSuffix("/auth/login") }.count == 1)
+  }
+
+  @Test("Direct H&R overrides use complete qB summaries without per-task inspection")
+  func mobileCompleteRuleInventory() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "mobile-rules")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = makeQBitProfile(username: "", password: "")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.saveProfiles([profile])
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "a.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: nil))
+    try store.saveHitAndRunPolicy(HitAndRunPolicy(trackerOverrides: [strict]))
+    let rows = (1...12).map { index in
+      let hash = String(format: "%040d", index)
+      return """
+        {"hash":"\(hash)","state":"uploading","tracker":"https://a.test/announce",
+         "trackers_count":1,"is_private":true,"size":1024,"progress":1.0,
+         "amount_left":0,"seeding_time":288000,"ratio":0.2}
+        """
+    }.joined(separator: ",")
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/torrents/info") {
+        return makeQBitJSONResponse(url: url, json: "[\(rows)]")
+      }
+      if url.path.hasSuffix("/torrents/trackers") {
+        return makeQBitJSONResponse(
+          url: url, json: #"[{"url":"https://a.test/announce","status":2,"tier":0}]"#)
+      }
+      return makeQBitJSONResponse(url: url, json: #"{"is_private":true}"#)
+    }
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let service = PurePTAutomationService(store: store, backendFactory: { _ in backend })
+    let report = try await service.listTorrents(
+      filter: TorrentListFilter(hitAndRunStatus: "protected"))
+    #expect(report.totalMatchingCount == 12)
+    #expect(transport.requests().filter { !$0.path.hasSuffix("/torrents/info") }.count == 0)
+  }
+
+  @Test("List and reclaim reject qB summaries when a new rule requires secondary trackers")
+  func mobileReportRuleChange() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "report-rule-change")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let profile = makeQBitProfile(username: "", password: "")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    try store.saveProfiles([profile])
+    let strict = TrackerHitAndRunOverride(
+      trackerHost: "b.test", rule: HitAndRunRule(minimumSeedHours: 168, targetRatio: nil))
+    let transport = MockQBitTransport { request, _ in
+      let url = try #require(request.url)
+      #expect(url.path.hasSuffix("/torrents/info"))
+      try store.saveHitAndRunPolicy(HitAndRunPolicy(trackerOverrides: [strict]))
+      let json = """
+        [{"hash":"\(String(repeating: "a", count: 40))","state":"uploading",
+         "tracker":"https://a.test/announce","trackers_count":2,"is_private":true,
+         "size":1024,"progress":1.0,"amount_left":0,"seeding_time":288000,"ratio":0.2}]
+        """
+      return makeQBitJSONResponse(url: url, json: json)
+    }
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let service = PurePTAutomationService(store: store, backendFactory: { _ in backend })
+    try store.saveHitAndRunPolicy(HitAndRunPolicy())
+    await #expect(throws: PurePTAutomationError.self) {
+      try await service.listTorrents(filter: TorrentListFilter(hitAndRunStatus: "protected"))
+    }
+    try store.saveHitAndRunPolicy(HitAndRunPolicy())
+    await #expect(throws: PurePTAutomationError.self) {
+      try await service.findReclaimableSeeds()
+    }
+    #expect(transport.requests().count == 2)
+  }
+
+  @Test("Opening Errors again refreshes a warm healthy secondary tracker")
+  @MainActor
+  func mobileWarmErrors() async throws {
+    let hash = String(repeating: "e", count: 40)
+    let transport = MockQBitTransport { request, calls in
+      let url = try #require(request.url)
+      if url.path.hasSuffix("/sync/maindata") {
+        let json = """
+          {"rid":1,"full_update":true,"torrents":{"\(hash)":{"state":"uploading",
+           "tracker":"https://a.test/announce","trackers_count":2}}}
+          """
+        return makeQBitJSONResponse(url: url, json: json)
+      }
+      let count = calls.filter { $0.path.hasSuffix("/torrents/trackers") }.count
+      let json = """
+        [{"url":"https://a.test/announce","status":2,"tier":0},
+         {"url":"https://b.test/announce","status":\(count == 1 ? 2 : 4),"tier":1}]
+        """
+      return makeQBitJSONResponse(url: url, json: json)
+    }
+    let browser = RemoteTransferBrowser(
+      backendFactory: { QBittorrentBackend(profile: $0, transport: transport) },
+      initialSceneActivity: .inactive)
+    browser.configureServer(makeQBitProfile(username: "", password: ""))
+    browser.setFilter(.errors)
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.visibleRows.isEmpty)
+    await browser.refreshNow(forceFullSync: true)
+    #expect(browser.visibleRows.count == 1)
+  }
+
   @Test("Mobile errors verify secondary trackers beyond the summary probe limit")
   @MainActor
   func mobileErrorInventory() async throws {

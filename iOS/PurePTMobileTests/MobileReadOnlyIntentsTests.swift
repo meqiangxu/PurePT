@@ -118,6 +118,28 @@ struct MobileReadOnlyIntentsTests {
     }
   }
 
+  @Test("Background shell initialization leaves profile recovery for the foreground")
+  @MainActor
+  func backgroundLaunchDefersRecovery() throws {
+    let profile = ServerProfile(name: "Primary", host: "198.51.100.1")
+    let old = UUID()
+    let (store, defaults, suiteName) = try makeIsolatedStore(profiles: [profile], selectedID: old)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let key = "PurePT.pendingReplacementCredential"
+    let journal = [old.uuidString, profile.id.uuidString]
+    defaults.set(journal, forKey: key)
+    let model = MobileShellModel(
+      environment: .stub(store: store), deferServerLoadUntilActive: true)
+    model.handleSceneActivity(.background)
+    #expect(store.selectedProfileID() == old)
+    #expect(defaults.stringArray(forKey: key) == journal)
+    model.handleSceneActivity(.active)
+    #expect(model.savedServer?.profile.id == profile.id)
+    #expect(store.selectedProfileID() == profile.id)
+    #expect(defaults.object(forKey: key) == nil)
+    model.handleSceneActivity(.background)
+  }
+
   @Test("Handling purept://errors selects transfers with errors filter and ignores add URLs")
   @MainActor
   func deepLinkHandling() throws {

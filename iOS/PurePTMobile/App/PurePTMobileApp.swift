@@ -5,7 +5,8 @@ import SwiftUI
 @main
 struct PurePTMobileApp: App {
   @Environment(\.scenePhase) private var scenePhase
-  @State private var model = MobileShellModel(environment: .live())
+  @State private var model = MobileShellModel(
+    environment: .live(), deferServerLoadUntilActive: true)
 
   var body: some Scene {
     WindowGroup {

@@ -193,12 +193,13 @@ extension QBittorrentBackend {
         seen.insert(snapshot.hash).inserted
       else { continue }
 
-      if let entry = cache.trackersByHash[snapshot.hash], !entry.healthInvalidated,
+      if !inspectAllErrors, let entry = cache.trackersByHash[snapshot.hash],
+        !entry.healthInvalidated,
         now.timeIntervalSince(entry.fetchedAt) < Self.trackerCacheTTL
       {
         continue
       }
-      if let lastProbe = cache.trackerErrorProbeLastAttempt[snapshot.hash] {
+      if !inspectAllErrors, let lastProbe = cache.trackerErrorProbeLastAttempt[snapshot.hash] {
         guard now.timeIntervalSince(lastProbe) >= Self.trackerErrorProbeCooldown else { continue }
         if resolveTrackers {
           retries.append((snapshot.hash, lastProbe))
@@ -245,7 +246,7 @@ extension QBittorrentBackend {
           guard cache.pendingFileIndexScans[probeOperationID]?.contains(hash) == true else {
             continue
           }
-          if let lastProbe = cache.trackerErrorProbeLastAttempt[hash],
+          if !inspectAllErrors, let lastProbe = cache.trackerErrorProbeLastAttempt[hash],
             now.timeIntervalSince(lastProbe) < Self.trackerErrorProbeCooldown
           {
             continue

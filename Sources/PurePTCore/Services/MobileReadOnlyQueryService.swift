@@ -364,7 +364,7 @@ public struct MobileReadOnlyQueryService: Sendable {
     case .ready(let profile):
       let observation = NetworkErrorObservation.Box()
       do {
-        let report = try await NetworkErrorObservation.$current.withValue(observation) {
+        let report = try await performQuery(for: profile, observation: observation) {
           try await automationService.mobileTransferSnapshot(
             for: profile,
             timeout: requestTimeout
@@ -402,10 +402,12 @@ public struct MobileReadOnlyQueryService: Sendable {
           accessibleSummary: dialog
         )
       } catch {
-        let failure = Self.classifyFailure(
-          error,
-          observedURLErrorCode: observation.lastURLErrorCode
-        )
+        let failure =
+          await accessFailure(afterQueryFor: profile)
+          ?? Self.classifyFailure(
+            error,
+            observedURLErrorCode: observation.lastURLErrorCode
+          )
         if failure == .offline || failure == .timedOut,
           let cached = await cachedSnapshotIfUsable(for: profile.id)
         {
@@ -455,7 +457,7 @@ public struct MobileReadOnlyQueryService: Sendable {
     case .ready(let profile):
       let observation = NetworkErrorObservation.Box()
       do {
-        let breakdown = try await NetworkErrorObservation.$current.withValue(observation) {
+        let breakdown = try await performQuery(for: profile, observation: observation) {
           try await automationService.diagnoseErrorsWithBreakdown(
             for: profile,
             locale: resolvedLocale,
@@ -490,10 +492,12 @@ public struct MobileReadOnlyQueryService: Sendable {
           accessibleSummary: dialog
         )
       } catch {
-        let failure = Self.classifyFailure(
-          error,
-          observedURLErrorCode: observation.lastURLErrorCode
-        )
+        let failure =
+          await accessFailure(afterQueryFor: profile)
+          ?? Self.classifyFailure(
+            error,
+            observedURLErrorCode: observation.lastURLErrorCode
+          )
         if failure == .offline || failure == .timedOut,
           let cached = await cachedSnapshotIfUsable(for: profile.id),
           let affected = cached.affectedErrorCount,
@@ -542,17 +546,19 @@ public struct MobileReadOnlyQueryService: Sendable {
       let observation = NetworkErrorObservation.Box()
       let assessmentOutcome: (assessment: PTSafeModeAssessment, observedAt: Date)
       do {
-        assessmentOutcome = try await NetworkErrorObservation.$current.withValue(observation) {
+        assessmentOutcome = try await performQuery(for: profile, observation: observation) {
           try await automationService.assessPTSafetyReadOnly(
             for: profile,
             timeout: requestTimeout
           )
         }
       } catch {
-        let failure = Self.classifyFailure(
-          error,
-          observedURLErrorCode: observation.lastURLErrorCode
-        )
+        let failure =
+          await accessFailure(afterQueryFor: profile)
+          ?? Self.classifyFailure(
+            error,
+            observedURLErrorCode: observation.lastURLErrorCode
+          )
         if failure == .offline || failure == .timedOut,
           let cached = await cachedSnapshotIfUsable(for: profile.id),
           let cachedAssessment = cached.ptSafeAssessment
@@ -620,6 +626,16 @@ public struct MobileReadOnlyQueryService: Sendable {
         )
       }
 
+      func rulesAreCurrent() -> Bool {
+        do {
+          let current = try store.inspectHitAndRunPolicyReadOnly() ?? HitAndRunPolicy()
+          let profiles = try store.loadTrackerProfilesStrict() ?? []
+          return current == policy && profiles == trackerProfiles
+        } catch {
+          return false
+        }
+      }
+
       let hasActiveRules =
         policy.isEnabled
         && (policy.defaultRule.hasActiveTargets
@@ -635,7 +651,7 @@ public struct MobileReadOnlyQueryService: Sendable {
 
       let observation = NetworkErrorObservation.Box()
       do {
-        let snapshot = try await NetworkErrorObservation.$current.withValue(observation) {
+        let snapshot = try await performQuery(for: profile, observation: observation) {
           try await automationService.evaluateHitAndRunSnapshot(
             for: profile,
             policy: policy,
@@ -648,7 +664,7 @@ public struct MobileReadOnlyQueryService: Sendable {
           return makeUnavailableHitAndRun(
             availability: failure, ruleStatus: .unknown, locale: resolvedLocale)
         }
-        if snapshot.hasIncompleteTrackerMetadata {
+        if !rulesAreCurrent() || snapshot.hasIncompleteTrackerMetadata {
           Self.logOutcome(query: "hr_protection", availability: .unknown)
           return MobileHitAndRunResult(
             availability: .unknown,
@@ -684,10 +700,12 @@ public struct MobileReadOnlyQueryService: Sendable {
           accessibleSummary: dialog
         )
       } catch {
-        let failure = Self.classifyFailure(
-          error,
-          observedURLErrorCode: observation.lastURLErrorCode
-        )
+        let failure =
+          await accessFailure(afterQueryFor: profile)
+          ?? Self.classifyFailure(
+            error,
+            observedURLErrorCode: observation.lastURLErrorCode
+          )
         if failure == .offline || failure == .timedOut,
           let cached = await cachedSnapshotIfUsable(for: profile.id),
           cached.hitAndRunRuleStatus == .configured,
@@ -696,6 +714,10 @@ public struct MobileReadOnlyQueryService: Sendable {
           if let failure = await accessFailure(afterQueryFor: profile) {
             return makeUnavailableHitAndRun(
               availability: failure, ruleStatus: .unknown, locale: resolvedLocale)
+          }
+          guard rulesAreCurrent() else {
+            return makeUnavailableHitAndRun(
+              availability: .unknown, ruleStatus: .unknown, locale: resolvedLocale)
           }
           let dialog = Self.hitAndRunDialog(
             availability: .stale,
@@ -717,9 +739,9 @@ public struct MobileReadOnlyQueryService: Sendable {
             accessibleSummary: dialog
           )
         }
-        if let blocked = await accessFailure(afterQueryFor: profile) {
+        guard rulesAreCurrent() else {
           return makeUnavailableHitAndRun(
-            availability: blocked, ruleStatus: .unknown, locale: resolvedLocale)
+            availability: .unknown, ruleStatus: .unknown, locale: resolvedLocale)
         }
         Self.logOutcome(query: "hr_protection", availability: failure)
         return makeUnavailableHitAndRun(
@@ -754,6 +776,22 @@ public struct MobileReadOnlyQueryService: Sendable {
       switch KeychainAccessFailure.classify(error)?.kind {
       case .locked, .denied, .cancelled: return .blocked(.authenticationRequired)
       default: return .blocked(.configurationUnavailable)
+      }
+    }
+  }
+
+  // Bind every dispatch and retry, including tracker fan-out and reauthentication.
+  private func performQuery<T: Sendable>(
+    for profile: ServerProfile,
+    observation: NetworkErrorObservation.Box,
+    operation: @Sendable () async throws -> T
+  ) async throws -> T {
+    let canSubmit: @Sendable () async -> Bool = {
+      await accessFailure(afterQueryFor: profile) == nil
+    }
+    return try await BackendProfileBinding.withSubmissionCheck(canSubmit) {
+      try await NetworkErrorObservation.$current.withValue(observation) {
+        try await operation()
       }
     }
   }

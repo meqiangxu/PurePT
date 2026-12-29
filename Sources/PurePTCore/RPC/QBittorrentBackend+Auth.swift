@@ -150,6 +150,12 @@ extension QBittorrentBackend {
       throw TransmissionRPCError.profileChanged
     }
     let expectedResetGeneration = cache.cacheResetGeneration
+    if let allowed = BackendProfileBinding.submissionAllowed {
+      guard await allowed(), snapshot.epoch == profileEpoch,
+        cache.cacheResetGeneration == expectedResetGeneration
+      else { throw TransmissionRPCError.profileChanged }
+      try Task.checkCancellation()
+    }
     let url = try endpointURL(baseURL: snapshot.baseURL, endpoint: "auth/login")
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
