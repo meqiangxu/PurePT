@@ -181,7 +181,7 @@ public enum SensitiveTextRedactor: Sendable {
 
   private static let spaceKeyValueRegex: NSRegularExpression? = {
     let pattern =
-      #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+)"#
+      #"(?:^|(?<=[\s(\[{"',;]))([a-zA-Z0-9_-]+)([ \t]+(?:[\(\[\{][ \t]*)?)"#
       + #"(?:(['"])((?:\\.|(?!\3)"# + nonBackslashSingleLineChar + #")+)\3"#
       + #"|([^\s"',);\]{}#:=]+))"#
     return try? NSRegularExpression(pattern: pattern)
@@ -1278,6 +1278,13 @@ public enum SensitiveTextRedactor: Sendable {
         let keyRange = Range(match.range(at: 1), in: text),
         isSensitiveParamName(String(text[keyRange]))
       {
+        // A rejected value can itself be a key, as in "passkey ( token ... )".
+        if let valueRange = Range(match.range(at: 5), in: text),
+          !isLikelySpaceDelimitedSecretToken(String(text[valueRange]))
+        {
+          searchLocation = match.range(at: 1).upperBound
+          continue
+        }
         matches.append(match)
         searchLocation = max(match.range.upperBound, searchLocation + 1)
       } else {
@@ -1308,9 +1315,7 @@ public enum SensitiveTextRedactor: Sendable {
         }
         let quote = String(output[quoteRange])
         output.replaceSubrange(fullRange, with: "\(key)\(sep)\(quote)REDACTED\(quote)")
-      } else if let valRange = Range(match.range(at: 5), in: output) {
-        let value = String(output[valRange])
-        guard isLikelySpaceDelimitedSecretToken(value) else { continue }
+      } else {
         output.replaceSubrange(fullRange, with: "\(key)\(sep)REDACTED")
       }
     }

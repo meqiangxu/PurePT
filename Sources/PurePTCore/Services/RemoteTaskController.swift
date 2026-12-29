@@ -642,8 +642,8 @@ public final class RemoteTaskController {
     else {
       return nil
     }
-    // Transmission may reuse numeric IDs after a restart. Only hashes bind mutations.
-    guard !torrentID.isFallbackTransmissionID else {
+    // Reject reusable numeric IDs and daemon selectors that could target several tasks.
+    guard torrentID.isCanonicalInfoHash else {
       feedback = .failed(
         message: L10n.string("The selected task changed. Action was cancelled safely.")
       )
@@ -672,13 +672,14 @@ public final class RemoteTaskController {
     return true
   }
 
-  private func boundSafetyGuard() -> MobileSafetyGuard {
+  private func boundSafetyGuard(removalGeneration: UInt64? = nil) -> MobileSafetyGuard {
     var engine = safetyGuardProvider()
     let generation = sessionGeneration
     let policy = engine.hitAndRunPolicy
     let safeMode = engine.ptSafeModeEnabled
     engine.selectionIsCurrent = { [weak self] snapshot in
       guard let self, self.matchesSelection(snapshot, generation: generation) else { return false }
+      if let removalGeneration, self.removalProbeGeneration != removalGeneration { return false }
       let current = self.safetyGuardProvider()
       return current.hitAndRunPolicy == policy && current.ptSafeModeEnabled == safeMode
     }
@@ -1220,7 +1221,8 @@ public final class RemoteTaskController {
       }
     }
 
-    let guardEngine = boundSafetyGuard()
+    let confirmationGeneration = removalProbeGeneration
+    let guardEngine = boundSafetyGuard(removalGeneration: confirmationGeneration)
     do {
       let outcome = try await guardEngine.executeConfirmedTransferAction(
         targetIDs: [context.torrentID],
@@ -1253,6 +1255,7 @@ public final class RemoteTaskController {
         await onAfterMutation?()
 
       case .blocked(let freshReport):
+        guard confirmationGeneration == removalProbeGeneration else { return }
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
         confirmation.feedbackMessage = freshReport.summaryExplanation
@@ -1271,6 +1274,7 @@ public final class RemoteTaskController {
         await onAfterMutation?()
 
       case .needsReconfirmation(let freshReport):
+        guard confirmationGeneration == removalProbeGeneration else { return }
         confirmation.isConfirming = false
         confirmation.safetyReport = freshReport
         confirmation.requiresReconfirmation = true
@@ -1280,7 +1284,8 @@ public final class RemoteTaskController {
         removalConfirmation = confirmation
       }
     } catch {
-      guard expectedGen == sessionGeneration else { return }
+      guard expectedGen == sessionGeneration, confirmationGeneration == removalProbeGeneration
+      else { return }
       let redacted = SafetyRedactor.redactError(error, secrets: [context.server.password])
       confirmation.isConfirming = false
       confirmation.feedbackMessage = redacted

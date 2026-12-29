@@ -899,6 +899,53 @@ struct Issue341RemoteTaskControllerTests {
     #expect(controller.removalConfirmation == nil)
   }
 
+  @Test
+  func parenthesizedPasskeyIsHiddenInTrackerAndDiagnosis() {
+    let key = "0123456789abcdef0123456789abcdef"
+    let nested = SensitiveTextRedactor.redactSensitiveText("Invalid passkey ( token \(key) )")
+    #expect(!nested.contains(key))
+    let message = "Invalid passkey (\(key))"
+    let torrent = makeFixtureTorrent(
+      error: 2, errorString: message, trackerResult: message, trackerSucceeded: false
+    )
+    let row = TaskTrackerPresentation(stat: torrent.trackerStats[0])
+    #expect(!row.redactedLastAnnounceResult.contains(key))
+    let diagnosis = TaskErrorDiagnosisPresentation.make(for: torrent)
+    #expect(diagnosis?.redactedSourceMessage.contains(key) == false)
+  }
+
+  @Test(arguments: ["all", "hashA|hashB"])
+  @MainActor
+  func rejectsBatchSelectors(hash: String) async {
+    let target = makeFixtureTorrent(hash: hash, isPrivate: false)
+    let backend = TaskControllerTestBackend(engine: .qbittorrent, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.pause()
+    await controller.prepareRemoval()
+    await controller.confirmRemoval()
+    #expect((await backend.stopCalls).isEmpty)
+    #expect((await backend.removeCalls).isEmpty)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func cancelDuringFinalRemovalCheck(engine: EngineKind) async {
+    let target = makeFixtureTorrent(isPrivate: false)
+    let backend = TaskControllerTestBackend(engine: engine, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await controller.prepareRemoval()
+    #expect(controller.removalConfirmation?.isConfirmDisabled == false)
+    await backend.onNextInventory { await controller.cancelRemoval() }
+    await controller.confirmRemoval()
+    #expect((await backend.removeCalls).isEmpty)
+    #expect(controller.removalConfirmation == nil)
+    #expect(controller.pendingAction == nil)
+  }
+
   @Test("rawErrorCandidate ignores unannounced tracker message when error code is zero")
   func rawErrorCandidateIgnoresUnannouncedWhenErrorZero() {
     let torrent = Torrent(

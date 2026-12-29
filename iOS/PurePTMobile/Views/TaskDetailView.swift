@@ -135,7 +135,7 @@ struct TaskDetailView: View {
 
       Section(L10n.string("Controls")) {
         controlButtons(detail)
-          .disabled(detail.id.isFallbackTransmissionID)
+          .disabled(!detail.id.isCanonicalInfoHash)
         if let reason = detail.reannounceUnavailableReason {
           Text(reason)
             .font(.caption)
@@ -339,7 +339,7 @@ struct TaskDetailView: View {
         }
         .disabled(controller.isCommandPending)
       }
-      .disabled(detail.id.isFallbackTransmissionID)
+      .disabled(!detail.id.isCanonicalInfoHash)
     }
     .refreshable {
       await controller.refreshDetail()
