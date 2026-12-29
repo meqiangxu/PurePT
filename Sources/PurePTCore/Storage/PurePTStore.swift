@@ -19,6 +19,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let reannounceCooldowns = "PurePT.reannounceCooldowns"
   /// Persisted post-restore safety hold state surviving app relaunches.
   public static let restoreSafetyHold = "PurePT.restoreSafetyHold"
+  /// Persisted JSON-encoded map of incoming backup RSS feed UUIDs to local remapped UUIDs.
+  public static let restoredRSSFeedIDMap = "PurePT.restoredRSSFeedIDMap"
   /// Persisted polling interval in seconds.
   public static let pollingInterval = "PurePT.pollingInterval"
   /// Persisted fleet polling interval in seconds.

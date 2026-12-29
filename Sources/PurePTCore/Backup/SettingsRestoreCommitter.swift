@@ -133,6 +133,7 @@ public struct SettingsRestoreCommitter: Sendable {
     AppPersistenceKeys.autoCheckForUpdates,
     AppPersistenceKeys.updateCheckFrequency,
     AppPersistenceKeys.restoreSafetyHold,
+    AppPersistenceKeys.restoredRSSFeedIDMap,
     AppPersistenceKeys.hasCompletedOnboarding,
   ]
 
@@ -275,6 +276,21 @@ public struct SettingsRestoreCommitter: Sendable {
       userDefaults.set(prefs.autoCheckForUpdates, forKey: AppPersistenceKeys.autoCheckForUpdates)
       userDefaults.set(prefs.updateCheckFrequency, forKey: AppPersistenceKeys.updateCheckFrequency)
 
+      if plan.finalRestoredRSSFeedIDMap.isEmpty {
+        userDefaults.removeObject(forKey: AppPersistenceKeys.restoredRSSFeedIDMap)
+      } else {
+        let encodedMap = Dictionary(
+          uniqueKeysWithValues: plan.finalRestoredRSSFeedIDMap.map {
+            ($0.key.uuidString, $0.value.uuidString)
+          }
+        )
+        let mapEncoder = JSONEncoder()
+        mapEncoder.outputFormatting = [.sortedKeys]
+        userDefaults.set(
+          try mapEncoder.encode(encodedMap),
+          forKey: AppPersistenceKeys.restoredRSSFeedIDMap
+        )
+      }
       hold.save(to: userDefaults)
       guard userDefaults.synchronize() else {
         throw SettingsBackupError.storageFailed("Could not save restored settings.")

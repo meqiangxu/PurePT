@@ -336,21 +336,33 @@ struct SettingsBackupRestoreTests {
       again.rssFeeds = imported.finalRSSFeeds
       again.selectedProfileID = imported.finalSelectedProfileID
       again.watchFolder = imported.finalWatchFolder
+      again.restoredRSSFeedIDMap = imported.finalRestoredRSSFeedIDMap
       let restored = try resolve(again)
       #expect(restored.rssFeedIDRemap == imported.rssFeedIDRemap)
       #expect(restored.profileIDRemap == imported.profileIDRemap)
       #expect(restored.finalSelectedProfileID == imported.finalSelectedProfileID)
       #expect(restored.finalWatchFolder == imported.finalWatchFolder)
     }
-    // Only one of two incoming feeds can claim the same local subscription.
+    // Only one of two incoming feeds can claim the same local subscription via prior mapping.
     var twin = firstFeed
     twin.id = UUID()
     both.rssFeeds = [firstFeed, twin]
     both.credentialsRequiringReentry = both.rssFeeds.map {
       CredentialReentryItem(kind: .rssFeedURL, targetID: $0.id, displayName: $0.name)
     }
-    replay.rssFeeds = [firstFeed.toRSSFeed(withID: UUID())]
+    let existingLocalID = UUID()
+    replay.rssFeeds = [firstFeed.toRSSFeed(withID: existingLocalID)]
+    replay.restoredRSSFeedIDMap = [:]
     let twinsURL = try writeBackupArchive(to: dir, payload: both)
+    let unmappedTwins = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: twinsURL, password: "RestorePass#99", liveSnapshot: replay)
+    let ambiguousTwins = unmappedTwins.diffItems.filter {
+      $0.category == "rssFeed" && $0.status == .conflicting
+    }
+    #expect(ambiguousTwins.count == 2)
+    #expect(ambiguousTwins.allSatisfy { $0.availableChoices == [.keepLocal, .keepBothRemapped] })
+
+    replay.restoredRSSFeedIDMap = [firstFeed.id: existingLocalID]
     let twins = try SettingsBackupRestoreEngine.buildRestorePreview(
       archiveURL: twinsURL, password: "RestorePass#99", liveSnapshot: replay)
     let additions = twins.diffItems.filter { $0.category == "rssFeed" && $0.status == .new }
@@ -817,6 +829,417 @@ struct SettingsBackupRestoreTests {
       Issue.record("Expected incompleteOrCorruptSource error for corrupt RSS store")
     } catch SettingsBackupError.incompleteOrCorruptSource {
       // Expected.
+    }
+  }
+
+  @Test(
+    "Distinct RSS accounts with identical redacted previews require choice and remap idempotently"
+  )
+  func distinctRSSAccountsWithIdenticalRedactedPreviews() throws {
+    let dir = try makeTempDir("rss-distinct")
+    let (defaults, suite) = try makeIsolatedDefaults("rss-distinct")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+      defaults.removePersistentDomain(forName: suite)
+    }
+
+    let localPasskey = "LOCAL_SECRET_PASSKEY_111"
+    let remotePasskey = "REMOTE_SECRET_PASSKEY_222"
+    let localRawURL = "https://tracker.example.org/rss.php?passkey=\(localPasskey)"
+    let remoteRawURL = "https://tracker.example.org/rss.php?passkey=\(remotePasskey)"
+    let localFeedID = UUID()
+    let incomingFeedID = UUID()
+
+    let creds = InMemoryCredentialStore()
+    let profileStore = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let rssFileURL = dir.appendingPathComponent("rss-feeds-v1.json")
+    let rssStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: creds,
+      fileURL: rssFileURL
+    )
+    let localFeed = RSSFeed(
+      id: localFeedID,
+      name: "Shared Tracker",
+      redactedURLPreview: localRawURL,
+      pollIntervalMinutes: 30,
+      isEnabled: true,
+      rules: [],
+      hasCompletedInitialBaseline: true
+    )
+    try rssStore.saveFeeds([localFeed])
+    _ = try rssStore.saveFeedURL(localRawURL, for: localFeedID)
+    try rssStore.flush()
+
+    let incomingFeed = BackupRSSFeed(
+      id: incomingFeedID,
+      name: "Shared Tracker",
+      redactedURLPreview: SensitiveTextRedactor.redactTrackerURL(remoteRawURL),
+      pollIntervalMinutes: 30,
+      isEnabled: true,
+      rules: [],
+      hadStoredFeedURL: true
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [incomingFeed],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .rssFeedURL, targetID: incomingFeedID, displayName: incomingFeed.name)
+      ]
+    )
+    let archiveURL = try writeBackupArchive(to: dir, payload: payload)
+
+    let (live, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: profileStore,
+      rssFeedStore: rssStore,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      appVersion: "2.5.0"
+    )
+    let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: live
+    )
+    let diffID = "rss:\(incomingFeedID.uuidString)"
+    let diffItem = try #require(preview.diffItems.first { $0.id == diffID })
+    #expect(diffItem.status == .conflicting)
+    #expect(diffItem.availableChoices == [.keepLocal, .keepBothRemapped])
+    #expect(!diffItem.title.contains(localPasskey))
+    #expect(!diffItem.title.contains(remotePasskey))
+    #expect(!diffItem.detail.contains(localPasskey))
+    #expect(!diffItem.detail.contains(remotePasskey))
+
+    // Missing choice and in-place overwrite must both fail closed.
+    #expect(throws: SettingsBackupError.self) {
+      _ = try SettingsBackupRestoreEngine.resolveRestorePlan(
+        preview: preview, conflictChoices: [:], acknowledgedWeakeningIDs: []
+      )
+    }
+    #expect(throws: SettingsBackupError.self) {
+      _ = try SettingsBackupRestoreEngine.resolveRestorePlan(
+        preview: preview, conflictChoices: [diffID: .useBackup], acknowledgedWeakeningIDs: []
+      )
+    }
+
+    // Keep Local leaves only the original account and does not record a permanent identity map.
+    let keepLocalPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: preview, conflictChoices: [diffID: .keepLocal], acknowledgedWeakeningIDs: []
+    )
+    #expect(keepLocalPlan.finalRSSFeeds.map(\.id) == [localFeedID])
+    #expect(keepLocalPlan.safetyHoldState.heldRSSFeedIDs.isEmpty)
+    #expect(keepLocalPlan.safetyHoldState.credentialsRequiringReentry.isEmpty)
+    #expect(keepLocalPlan.finalRestoredRSSFeedIDMap.isEmpty)
+
+    // Keep Both creates a fresh held feed requiring URL re-entry and persists the remap.
+    let keepBothPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: preview, conflictChoices: [diffID: .keepBothRemapped], acknowledgedWeakeningIDs: []
+    )
+    #expect(keepBothPlan.finalRSSFeeds.count == 2)
+    let remappedID = try #require(keepBothPlan.rssFeedIDRemap[incomingFeedID])
+    #expect(remappedID != localFeedID)
+    #expect(remappedID != incomingFeedID)
+    #expect(keepBothPlan.finalRestoredRSSFeedIDMap[incomingFeedID] == remappedID)
+    #expect(keepBothPlan.safetyHoldState.heldRSSFeedIDs == [remappedID])
+    #expect(
+      keepBothPlan.safetyHoldState.credentialsRequiringReentry.contains(
+        CredentialReentryItem(
+          kind: .rssFeedURL, targetID: remappedID, displayName: incomingFeed.name)
+      )
+    )
+    let addedFeed = try #require(keepBothPlan.finalRSSFeeds.first { $0.id == remappedID })
+    #expect(addedFeed.hasCompletedInitialBaseline == false)
+
+    // Commit and dismiss the safety hold banner; remap history must survive.
+    let committer = SettingsRestoreCommitter()
+    let rollbackDir = dir.appendingPathComponent("rollback")
+    let committed = try committer.commit(
+      plan: keepBothPlan,
+      profileStore: profileStore,
+      rssFeedStore: rssStore,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      rollbackDirectoryURL: rollbackDir
+    )
+    #expect(committed.rssFeedCount == 2)
+    RestoreSafetyHoldState.inactive.save(to: defaults)
+
+    // Reimporting the same archive after remap stays idempotent.
+    let (afterCommit, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: profileStore,
+      rssFeedStore: rssStore,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      appVersion: "2.5.0"
+    )
+    #expect(afterCommit.restoredRSSFeedIDMap[incomingFeedID] == remappedID)
+    let reimportPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: afterCommit
+    )
+    let reimportItem = try #require(reimportPreview.diffItems.first { $0.id == diffID })
+    #expect(reimportItem.status == .matched)
+    let reimportPlan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: reimportPreview, conflictChoices: [:], acknowledgedWeakeningIDs: []
+    )
+    #expect(reimportPlan.finalRSSFeeds.count == 2)
+    #expect(reimportPlan.rssFeedIDRemap[incomingFeedID] == remappedID)
+    #expect(reimportPlan.finalRestoredRSSFeedIDMap[incomingFeedID] == remappedID)
+    #expect(reimportPlan.safetyHoldState.heldRSSFeedIDs.isEmpty)
+    #expect(reimportPlan.safetyHoldState.credentialsRequiringReentry.isEmpty)
+
+    // Modifying the remapped local feed surfaces as a conflict against that mapped feed.
+    var renamedFeeds = rssStore.loadFeeds()
+    if let index = renamedFeeds.firstIndex(where: { $0.id == remappedID }) {
+      renamedFeeds[index].name = "Account 2"
+    }
+    try rssStore.saveFeeds(renamedFeeds)
+    try rssStore.flush()
+    let (afterRename, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: profileStore,
+      rssFeedStore: rssStore,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      appVersion: "2.5.0"
+    )
+    let renamedPreview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: afterRename
+    )
+    let renamedItem = try #require(renamedPreview.diffItems.first { $0.id == diffID })
+    #expect(renamedItem.status == .conflicting)
+    #expect(renamedItem.availableChoices == [.keepLocal, .useBackup, .keepBothRemapped])
+    #expect(renamedItem.detail.contains("Account 2"))
+  }
+
+  @Test("Corrupt restoredRSSFeedIDMap fails closed and failed commit rolls it back")
+  func restoredRSSFeedIDMapRollbackAndCorruption() throws {
+    let dir = try makeTempDir("rss-map-rollback")
+    let (defaults, suite) = try makeIsolatedDefaults("rss-map-rollback")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+      defaults.removePersistentDomain(forName: suite)
+    }
+
+    let creds = InMemoryCredentialStore()
+    let profileStore = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    let rssStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: "PurePT.rssFeeds",
+      credentialStore: creds,
+      fileURL: dir.appendingPathComponent("rss-feeds-v1.json")
+    )
+    let localID = UUID()
+    let incomingID = UUID()
+    let localFeed = RSSFeed(
+      id: localID,
+      name: "News",
+      redactedURLPreview: "https://tracker.example.org/rss?passkey=<redacted>",
+      pollIntervalMinutes: 60,
+      isEnabled: true,
+      rules: []
+    )
+    try rssStore.saveFeeds([localFeed])
+    try rssStore.flush()
+
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [
+        BackupRSSFeed(
+          id: incomingID,
+          name: "News",
+          redactedURLPreview: "https://tracker.example.org/rss?passkey=<redacted>",
+          pollIntervalMinutes: 60,
+          isEnabled: true,
+          rules: [],
+          hadStoredFeedURL: true
+        )
+      ],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: []
+    )
+    let archiveURL = try writeBackupArchive(to: dir, payload: payload)
+    let (snapshot, _) = try SettingsBackupCaptureService.captureLiveSnapshot(
+      profileStore: profileStore,
+      rssFeedStore: rssStore,
+      userDefaults: defaults,
+      pushSecretStore: creds,
+      appVersion: "2.5.0"
+    )
+    let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+      archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: snapshot
+    )
+    let plan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+      preview: preview,
+      conflictChoices: ["rss:\(incomingID.uuidString)": .keepBothRemapped],
+      acknowledgedWeakeningIDs: []
+    )
+
+    struct InjectFailure: Error {}
+    let committer = SettingsRestoreCommitter()
+    do {
+      _ = try committer.commit(
+        plan: plan,
+        profileStore: profileStore,
+        rssFeedStore: rssStore,
+        userDefaults: defaults,
+        pushSecretStore: creds,
+        rollbackDirectoryURL: dir.appendingPathComponent("rollback"),
+        beforeUserDefaultsWriteHook: { throw InjectFailure() }
+      )
+      Issue.record("Expected injected commit failure")
+    } catch is InjectFailure {
+      // Expected.
+    }
+    #expect(defaults.object(forKey: AppPersistenceKeys.restoredRSSFeedIDMap) == nil)
+    #expect(rssStore.loadFeeds().map(\.id) == [localID])
+
+    // Corrupt mapping JSON and invalid UUID values must fail closed.
+    defaults.set(
+      Data("{\"not-a-uuid\":\"also-bad\"}".utf8), forKey: AppPersistenceKeys.restoredRSSFeedIDMap)
+    #expect(throws: SettingsBackupError.self) {
+      _ = try SettingsBackupCaptureService.captureLiveSnapshot(
+        profileStore: profileStore,
+        rssFeedStore: rssStore,
+        userDefaults: defaults,
+        pushSecretStore: creds,
+        appVersion: "2.5.0"
+      )
+    }
+    defaults.set(Data("{bad".utf8), forKey: AppPersistenceKeys.restoredRSSFeedIDMap)
+    #expect(throws: SettingsBackupError.self) {
+      _ = try SettingsBackupCaptureService.captureLiveSnapshot(
+        profileStore: profileStore,
+        rssFeedStore: rssStore,
+        userDefaults: defaults,
+        pushSecretStore: creds,
+        appVersion: "2.5.0"
+      )
+    }
+  }
+
+  @Test("Ambiguous keepLocal cannot block prior-target reuse regardless of archive order")
+  func ambiguousKeepLocalPreservesPriorReuseRegardlessOfOrder() throws {
+    let dir = try makeTempDir("rss-order-reuse")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let firstID = UUID()
+    let priorRemappedID = UUID()
+    let ambiguousID = UUID()
+    let redactedURL = "https://tracker.example.org/rss?passkey=<redacted>"
+
+    let localOriginal = RSSFeed(
+      id: firstID,
+      name: "Local Only",
+      redactedURLPreview: redactedURL,
+      pollIntervalMinutes: 30,
+      isEnabled: true,
+      rules: []
+    )
+    let priorRemapped = RSSFeed(
+      id: priorRemappedID,
+      name: "Shared Feed",
+      redactedURLPreview: redactedURL,
+      pollIntervalMinutes: 30,
+      isEnabled: true,
+      rules: []
+    )
+    let incomingFirst = BackupRSSFeed(
+      id: firstID,
+      name: "Shared Feed",
+      redactedURLPreview: redactedURL,
+      pollIntervalMinutes: 30,
+      isEnabled: true,
+      rules: [],
+      hadStoredFeedURL: true
+    )
+    let incomingAmbiguous = BackupRSSFeed(
+      id: ambiguousID,
+      name: "Shared Feed",
+      redactedURLPreview: redactedURL,
+      pollIntervalMinutes: 30,
+      isEnabled: true,
+      rules: [],
+      hadStoredFeedURL: true
+    )
+
+    let live = LiveSettingsSnapshot(
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [localOriginal, priorRemapped],
+      restoredRSSFeedIDMap: [firstID: priorRemappedID],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: PushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences()
+    )
+
+    let choices: [String: RestoreConflictChoice] = [
+      "rss:\(firstID.uuidString)": .keepBothRemapped,
+      "rss:\(ambiguousID.uuidString)": .keepLocal,
+    ]
+    for ordering in [[incomingAmbiguous, incomingFirst], [incomingFirst, incomingAmbiguous]] {
+      let payload = SettingsBackupPayload(
+        capturedAt: Date(),
+        appVersion: "2.5.0",
+        serverProfiles: [],
+        selectedProfileID: nil,
+        ptSafeModeEnabled: true,
+        hitAndRunPolicy: HitAndRunPolicy(),
+        trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+        reclaimCriteria: ReclaimCriteria(),
+        confirmBeforeDelete: true,
+        rssFeeds: ordering,
+        watchFolder: BackupWatchFolderSettings(),
+        notifications: NotificationSettings(),
+        pushNotifications: BackupPushNotificationSettings(),
+        generalPreferences: BackupGeneralPreferences(),
+        credentialsRequiringReentry: ordering.map {
+          CredentialReentryItem(kind: .rssFeedURL, targetID: $0.id, displayName: $0.name)
+        }
+      )
+      let archiveURL = try writeBackupArchive(to: dir, payload: payload)
+      let preview = try SettingsBackupRestoreEngine.buildRestorePreview(
+        archiveURL: archiveURL, password: "RestorePass#99", liveSnapshot: live
+      )
+      let plan = try SettingsBackupRestoreEngine.resolveRestorePlan(
+        preview: preview, conflictChoices: choices, acknowledgedWeakeningIDs: []
+      )
+      #expect(plan.finalRSSFeeds.count == 2)
+      #expect(plan.rssFeedIDRemap[firstID] == priorRemappedID)
+      #expect(plan.rssFeedIDRemap[ambiguousID] == priorRemappedID)
+      #expect(plan.finalRestoredRSSFeedIDMap[firstID] == priorRemappedID)
+      #expect(plan.finalRestoredRSSFeedIDMap[ambiguousID] == nil)
+      #expect(plan.safetyHoldState.heldRSSFeedIDs.isEmpty)
+      #expect(plan.safetyHoldState.credentialsRequiringReentry.isEmpty)
     }
   }
 }
