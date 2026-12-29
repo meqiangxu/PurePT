@@ -500,9 +500,13 @@ public final class RemoteTaskController {
   public private(set) var pendingAction: TaskControlAction?
   /// Most recent redacted feedback banner for the inspected task.
   public private(set) var feedback: TaskControlFeedback? {
-    didSet { feedbackKey = nil }
+    didSet { feedbackSource = nil }
   }
-  @ObservationIgnored private var feedbackKey: String?
+  private enum FeedbackSource {
+    case key(String)
+    case ptSafe(PTSafeModeState)
+  }
+  @ObservationIgnored private var feedbackSource: FeedbackSource?
   /// Active removal confirmation state, when the user is reviewing a removal.
   public private(set) var removalConfirmation: TaskRemovalConfirmationState?
   /// Active pause confirmation state when pausing an H&R-protected task.
@@ -643,15 +647,35 @@ public final class RemoteTaskController {
   /// Re-localizes the currently inspected task presentation for the active `L10n.currentLocale`.
   public func refreshLocalization() {
     refreshPolicyPresentation()
-    if let feedbackKey, let feedback {
-      setLocalizedFeedback(feedbackKey, isError: feedback.isError)
+    switch feedbackSource {
+    case .key(let key):
+      setLocalizedFeedback(key, isError: feedback?.isError == true)
+    case .ptSafe(let state):
+      setPTSafeFeedback(state)
+    case nil:
+      break
     }
   }
 
   private func setLocalizedFeedback(_ key: String, isError: Bool = false) {
     let message = L10n.string(key)
     feedback = isError ? .failed(message: message) : .succeeded(message: message)
-    feedbackKey = key
+    feedbackSource = .key(key)
+  }
+
+  private func setPTSafeFeedback(_ state: PTSafeModeState) {
+    let explanation = PTSafeModeAssessment.explanation(for: state)
+    feedback = .failed(message: SensitiveTextRedactor.redactTrackerMessage(explanation))
+    feedbackSource = .ptSafe(state)
+  }
+
+  /// Preserve the original safety decision without retaining the report or repeating the RPC.
+  private func setResumeFailure(_ report: TransferActionSafetyReport, fallback: String) {
+    if case .ptSafeModeNotVerified(let assessment) = report.blockedItems.first?.restrictions.first {
+      setPTSafeFeedback(assessment.state)
+    } else {
+      feedback = .failed(message: fallback)
+    }
   }
 
   /// Clears the transient feedback banner.
@@ -911,7 +935,7 @@ public final class RemoteTaskController {
     guard expectedGen == sessionGeneration else { return }
 
     if let blocked = report.blockedItems.first {
-      feedback = .failed(message: blocked.explanation)
+      setResumeFailure(report, fallback: blocked.explanation)
       await refreshAfterMutation(expectedGeneration: expectedGen)
       return
     }
@@ -932,10 +956,8 @@ public final class RemoteTaskController {
         setLocalizedFeedback("Task resumed.")
       case .noOp:
         setLocalizedFeedback("Task is already active.")
-      case .blocked(let freshReport):
-        feedback = .failed(message: freshReport.summaryExplanation)
-      case .needsReconfirmation(let freshReport):
-        feedback = .failed(message: freshReport.summaryExplanation)
+      case .blocked(let freshReport), .needsReconfirmation(let freshReport):
+        setResumeFailure(freshReport, fallback: freshReport.summaryExplanation)
       }
       await refreshAfterMutation(expectedGeneration: expectedGen)
     } catch {

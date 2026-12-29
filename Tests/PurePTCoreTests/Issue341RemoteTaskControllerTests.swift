@@ -43,6 +43,7 @@ private actor TaskControllerTestBackend: TorrentBackend {
   init(
     engine: EngineKind,
     supportsReannounce: Bool = true,
+    supportsDHTControl: Bool = true,
     torrents: [Torrent],
     session: SessionConfig = SessionConfig(
       version: "4.0.6",
@@ -64,6 +65,7 @@ private actor TaskControllerTestBackend: TorrentBackend {
         ? [.low, .normal, .high] : [.normal, .high],
       supportsSeparateSeedQueueToggle: engine == .transmission,
       supportsArbitraryTurtleScheduleDays: engine == .transmission,
+      supportsDHTControl: supportsDHTControl,
       supportsReannounce: supportsReannounce
     )
     self.currentProfile = ServerProfile(
@@ -466,6 +468,34 @@ struct Issue341RemoteTaskControllerTests {
     await controller.resume(expectedTorrentID: active.id, expectedServerID: profile.id)
     #expect((await backend.startCalls) == [[active.id]])
     #expect(refreshCount == 3)
+  }
+
+  @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
+  @MainActor
+  func blockedResumeChangesLanguageWithoutRetry(engine: EngineKind) async {
+    let target = makeFixtureTorrent(status: .stopped)
+    let backend = TaskControllerTestBackend(
+      engine: engine, supportsDHTControl: false, torrents: [target])
+    let profile = await backend.currentProfile
+    let controller = RemoteTaskController()
+    controller.open(torrentID: target.id, initialTorrent: target, server: profile, backend: backend)
+    await L10n.withLanguageMode(.english) { await controller.resume() }
+    let original = controller.feedback
+    #expect(original?.isError == true)
+    L10n.withLanguageMode(.simplifiedChinese) {
+      controller.refreshLocalization()
+      let expected = L10n.format(
+        "This backend does not support verifying %@. PT Safe Mode is unavailable.", "DHT")
+      #expect(expected != original?.message)
+      #expect(controller.feedback == .failed(message: expected))
+    }
+    L10n.withLanguageMode(.english) { controller.refreshLocalization() }
+    #expect(controller.feedback == original)
+    controller.clearFeedback()
+    controller.refreshLocalization()
+    #expect(controller.feedback == nil)
+    #expect((await backend.startCalls).isEmpty)
+    #expect(await backend.enforcementCount == 0)
   }
 
   @Test(arguments: [EngineKind.transmission, EngineKind.qbittorrent])
