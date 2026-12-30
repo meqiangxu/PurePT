@@ -82,15 +82,8 @@ Upgrade later with `brew upgrade --cask purept`.
 
 Download `PurePT-<version>.dmg` (or `.zip`) from **[GitHub Releases](https://github.com/meqiangxu/PurePT/releases)**, optionally verify with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`, and drag **PurePT.app** into `/Applications`.
 
-> [!IMPORTANT]
-> **First-launch Gatekeeper warning (unsigned build):** PurePT is currently ad-hoc signed without a paid Apple Developer ID certificate, so macOS may display *"PurePT.app is damaged and can't be opened"* or *"Apple could not verify PurePT.app"*.
->
-> - **Terminal *(recommended, fixes both warnings)*:**
->   ```bash
->   xattr -cr /Applications/PurePT.app
->   ```
->   *(Homebrew users can also skip quarantine on install: `brew install --cask --no-quarantine meqiangxu/tap/purept`.)*
-> - **System Settings:** Open **System Settings → Privacy & Security → Security** and click **Open Anyway** next to PurePT.
+> [!NOTE]
+> **Signed & Notarized (`v2.5.0+`):** Official GitHub Releases and Homebrew Cask builds are **Developer ID signed and Apple notarized** (no `xattr -cr` workaround required) with **Sparkle 2 EdDSA-signed auto-updates**. Users upgrading from an earlier ad-hoc release keep their settings and Keychain items recoverable — see *First Developer ID Upgrade* under [Developer Guide](#developer-guide).
 
 > [!NOTE]
 > The Homebrew Cask installs `transmission-cli` for optional local usage (`brew services start transmission-cli` or PurePT's First-Run Setup). If you only connect to remote Transmission or qBittorrent servers, no local daemon is needed.
@@ -162,7 +155,7 @@ Download `PurePT-<version>.dmg` (or `.zip`) from **[GitHub Releases](https://git
         <li><b>PT Torrent Creator (<kbd>⌘</kbd> <kbd>N</kbd>)</b> — Native <code>.torrent</code> builder with BEP 27 <code>private=1</code> default, chunked SHA-1 hashing, and instant-seed handoff.</li>
         <li><b>Push &amp; Webhooks</b> — Bark, Telegram, ntfy, Pushover &amp; Generic Webhook (WeCom, Feishu, DingTalk, Discord, Home Assistant) with redacted payloads.</li>
         <li><b>Browser Extension &amp; macOS</b> — <a href="https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf">Chrome Web Store</a> / Edge / Arc &amp; Safari <a href="Extensions/Browser/README.md">companion extension</a>, Watch Folder, Shortcuts/App Intents, <code>purept://</code> URLs, EN/ES/中文 UI, and Sparkle 2 updates.</li>
-        <li><b>MCP Server, CLI, Raycast &amp; WidgetKit</b> — Local stdio <code>purept-mcp</code> server (Claude Desktop, Cursor, Codex), scriptable <code>purept</code> CLI, 5-command <a href="https://www.raycast.com/qiangxu2/purept">Raycast Store</a> (<a href="Extensions/Raycast/README.md">docs</a>), and provisioned <a href="Extensions/Widget/README.md">macOS WidgetKit</a> status widget. See <a href="#developer-guide">Developer Guide</a>.</li>
+        <li><b>MCP Server, CLI, Raycast &amp; WidgetKit</b> — Local stdio <code>purept-mcp</code> server (Claude Desktop, Cursor, Codex), scriptable <code>purept</code> CLI, 5-command <a href="https://www.raycast.com/qiangxu2/purept">Raycast Store</a> (<a href="Extensions/Raycast/README.md">docs</a>), and bundled <a href="Extensions/Widget/README.md">macOS WidgetKit</a> status widget. See <a href="#developer-guide">Developer Guide</a>.</li>
       </ul>
     </td>
   </tr>
@@ -283,7 +276,7 @@ open ./PurePT.app
 <summary><b>v2.1 Ecosystem: MCP Server (<code>purept-mcp</code>), CLI (<code>purept</code>), WidgetKit &amp; Raycast</b></summary>
 <br />
 
-`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`, backed by `PurePTAutomationService` with strict passkey/cookie redaction, fail-closed PT Safe Mode, and H&amp;R pause protection (`bundle_app.sh` embeds `--version` into both helpers via `__TEXT,__info_plist` in both SwiftPM and direct builds; standalone `swift build` binaries without embedded bundle metadata fall back to `PurePTBuildInfo.defaultVersion`, currently `2.1.0`):
+`PurePT.app` bundles two privacy-safe automation helpers inside `Contents/Helpers/`, backed by `PurePTAutomationService` with strict passkey/cookie redaction, fail-closed PT Safe Mode, and H&amp;R pause protection (`bundle_app.sh` embeds `--version` into both helpers via `__TEXT,__info_plist` in both SwiftPM and direct builds; standalone `swift build` binaries without embedded bundle metadata fall back to `PurePTBuildInfo.defaultVersion`):
 
 - **`purept-mcp` (Local stdio MCP Server for Claude Desktop, Cursor &amp; Codex):**
   Installed at `/Applications/PurePT.app/Contents/Helpers/purept-mcp` (Homebrew also links `/opt/homebrew/bin/purept-mcp`). Exposes 7 privacy-safe tools (`purept_list_servers`, `purept_list_torrents`, `purept_diagnose_errors`, `purept_find_reclaimable_seeds`, `purept_reannounce`, `purept_toggle_turtle_mode`, `purept_pause_torrents`). `purept_list_servers` takes no arguments; the other 6 accept an optional `"server"` matching a profile UUID, case-insensitive exact name, or unambiguous substring of name or address (omitting `"server"` targets the active profile, falling back to the first saved profile or `Local Mac` at `127.0.0.1:9091/transmission/rpc`).
@@ -343,7 +336,7 @@ open ./PurePT.app
   ```
 
 - **macOS WidgetKit (`PurePTWidget`):**
-  Small &amp; medium desktop/Notification Center status widget sources displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`). **Distribution support:** live widget installation requires a Developer ID-signed build provisioned with matching `<TEAM_ID>.group.com.purept.shared` App Group profiles for both `com.purept.app` and `com.purept.app.widget` (`Contents/PlugIns/PurePTWidgetExtension.appex`). Ad-hoc and unprovisioned releases omit `PurePTWidgetExtension.appex`. Homebrew installs the same release DMG. For local snapshots, PurePT uses the App Group container when macOS returns a URL and falls back to Application Support only if no URL is returned. The WidgetKit entitlement templates (`Extensions/Widget/PurePT.entitlements`, `Extensions/Widget/PurePTWidget.entitlements`) configure `com.apple.security.application-groups` only — they do **not** configure a shared Keychain Access Group on the app or helpers. Ad-hoc packaging fixtures only validate compilation, metadata, and entitlements rendering — not live WidgetKit installation or clean-Mac App Group sharing. See [`Extensions/Widget/README.md`](Extensions/Widget/README.md).
+  Small, medium, &amp; large desktop/Notification Center status widget (`Contents/PlugIns/PurePTWidgetExtension.appex`) displaying live speed, PT Safe badge, Turtle Mode state, error summary, and top H&amp;R timers from redacted `0o600` snapshots (`WidgetSnapshotStore`). **Distribution support:** official Developer ID-signed GitHub Releases and Homebrew Cask builds (`v2.5.0+`) bundle `PurePTWidgetExtension.appex` provisioned with matching `<TEAM_ID>.group.com.purept.shared` App Group profiles for both `com.purept.app` and `com.purept.app.widget`. Local ad-hoc and unprovisioned builds omit `PurePTWidgetExtension.appex`. For local snapshots, PurePT uses the App Group container when macOS returns a URL and falls back to Application Support only if no URL is returned. The WidgetKit entitlement templates (`Extensions/Widget/PurePT.entitlements`, `Extensions/Widget/PurePTWidget.entitlements`) configure `com.apple.security.application-groups` only — they do **not** configure a shared Keychain Access Group on the app or helpers. See [`Extensions/Widget/README.md`](Extensions/Widget/README.md).
 - **Raycast Extension (`Extensions/Raycast`):**
   **Install:** [PurePT on the Raycast Store](https://raycast.com/qiangxu2/purept). Requires PurePT for macOS with its bundled `purept` CLI available locally.
 

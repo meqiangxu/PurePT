@@ -426,8 +426,8 @@ EOF
     /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
       "${built_app}/Contents/Info.plist"
   )"
-  if [[ "${short_ver}" != "2.4.0" ]]; then
-    err "FAIL: Expected default CFBundleShortVersionString 2.4.0, got" \
+  if [[ "${short_ver}" != "2.5.0" ]]; then
+    err "FAIL: Expected default CFBundleShortVersionString 2.5.0, got" \
       "'${short_ver}'"
     return 1
   fi
@@ -1696,8 +1696,8 @@ test_workflow_yaml_and_hygiene() {
 
   local help_out="${TEST_TMP_DIR}/bundle-help.txt"
   "${BUNDLE_SCRIPT}" --help >"${help_out}"
-  assert_contains "${help_out}" "(default: 2.4.0)" \
-    "bundle_app.sh default version 2.4.0"
+  assert_contains "${help_out}" "(default: 2.5.0)" \
+    "bundle_app.sh default version 2.5.0"
 }
 
 test_sparkle_signing_and_plist_validation() {
