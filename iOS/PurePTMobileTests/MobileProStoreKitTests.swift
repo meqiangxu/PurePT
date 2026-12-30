@@ -308,10 +308,15 @@ struct MobileProStoreKitTests {
     try #require(declinedTx.pendingAskToBuyConfirmation)
     try #require(declinedTx.state == .deferred)
     try session.declineAskToBuyTransaction(identifier: declinedTx.identifier)
+    // The test session resolves the Ask to Buy request. Its queue entry can disappear
+    // or remain as a failed transaction independently of the pending flag.
     try await Self.waitForStoreKit("StoreKitTest did not finish declining the request") {
-      let request = try #require(
-        session.allTransactions().first { $0.identifier == declinedTx.identifier })
-      return !request.pendingAskToBuyConfirmation && request.state == .failed
+      let transactions = session.allTransactions()
+      guard let request = transactions.first else { return true }
+      try #require(transactions.count == 1)
+      try #require(request.identifier == declinedTx.identifier)
+      try #require(request.state == .failed || request.state == .deferred)
+      return request.state == .failed || !request.pendingAskToBuyConfirmation
     }
     #expect(!controller.isProUnlocked)
     #expect(mirror.loadSnapshot()?.isProUnlocked != true)
@@ -321,7 +326,9 @@ struct MobileProStoreKitTests {
     // Isolate the simulator-only transaction deletion from the live observer.
     // Resume on the same controller before refreshing or retrying the purchase.
     controller.stopObservingTransactions()
-    try session.deleteTransaction(identifier: declinedTx.identifier)
+    if session.allTransactions().contains(where: { $0.identifier == declinedTx.identifier }) {
+      try session.deleteTransaction(identifier: declinedTx.identifier)
+    }
     try #require(session.allTransactions().isEmpty)
     try await waitForEmptyStore()
     controller.startObservingTransactions()
@@ -335,6 +342,10 @@ struct MobileProStoreKitTests {
     #expect(controller.isProUnlocked)
     #expect(controller.feedback == .purchased)
     #expect(mirror.loadSnapshot()?.isProUnlocked == true)
+    let retried = session.allTransactions()
+    try #require(retried.count == 1)
+    #expect(retried.first?.productIdentifier == MobileProProductCatalog.productID)
+    #expect(retried.first?.state == .purchased)
   }
 
   @Test("Interrupted purchase recovers via Transaction.updates after issue resolution")
