@@ -9,20 +9,24 @@ private final class Issue423RPCTransport: RPCTransport, @unchecked Sendable {
     let host: String
     let port: Int?
     let method: String
+    let downloadDir: String?
   }
 
   private let lock = NSLock()
   private var calls: [RecordedCall] = []
   private var ptSafeByHost: [String: Bool]
+  private var downloadDirByHost: [String: String]
   private var refuseEnforcementHosts: Set<String>
   private var gates: [String: AsyncStream<Void>] = [:]
   private var arrivals: [String: AsyncStream<Void>.Continuation] = [:]
 
   init(
     ptSafeByHost: [String: Bool],
+    downloadDirByHost: [String: String] = [:],
     refuseEnforcementHosts: Set<String> = []
   ) {
     self.ptSafeByHost = ptSafeByHost
+    self.downloadDirByHost = downloadDirByHost
     self.refuseEnforcementHosts = refuseEnforcementHosts
   }
 
@@ -62,16 +66,22 @@ private final class Issue423RPCTransport: RPCTransport, @unchecked Sendable {
     let host = url.host ?? ""
     let port = url.port
     var method = ""
+    var downloadDir: String?
     if let body = request.httpBody,
       let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
     {
       method = json["method"] as? String ?? ""
+      if let args = json["arguments"] as? [String: Any] {
+        downloadDir = args["download-dir"] as? String
+      }
     }
 
     let key = "\(host):\(method)"
     let (arrival, gateStream) = lock.withLock {
       () -> (AsyncStream<Void>.Continuation?, AsyncStream<Void>?) in
-      calls.append(RecordedCall(host: host, port: port, method: method))
+      calls.append(
+        RecordedCall(host: host, port: port, method: method, downloadDir: downloadDir)
+      )
       return (arrivals.removeValue(forKey: key), gates.removeValue(forKey: key))
     }
     if let gateStream {
@@ -81,6 +91,7 @@ private final class Issue423RPCTransport: RPCTransport, @unchecked Sendable {
     }
 
     let isSafe = lock.withLock { ptSafeByHost[host] ?? true }
+    let sessionDownloadDir = lock.withLock { downloadDirByHost[host] ?? "/data/default" }
     let refuses = lock.withLock { refuseEnforcementHosts.contains(host) }
 
     let responseJSON: String
@@ -91,7 +102,7 @@ private final class Issue423RPCTransport: RPCTransport, @unchecked Sendable {
         {
           "result": "success",
           "arguments": {
-            "download-dir": "/data/default",
+            "download-dir": "\(sessionDownloadDir)",
             "dht-enabled": \(unsafeFlag),
             "pex-enabled": false,
             "lpd-enabled": false,
@@ -1832,5 +1843,137 @@ struct Issue423AutomaticImportSafetyTargetTests {
     #expect(canSubmitCalls == 2)
     #expect(blockedError == .blockedAdd(unsafeProtocols: []))
     #expect(rpc.calls(forHost: serverB.host).isEmpty)
+  }
+
+  @Test(
+    "Watch Folder rejects stale cached session default when preflight returns new default",
+    arguments: [false, true]
+  )
+  func watchFolderRejectsStaleCachedSessionDefault(cachedSessionSafe: Bool) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "issue492-wf-stale-session-default"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PurePT-Issue492-\(UUID().uuidString)", isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let file = try Self.makeTempTorrentFile(
+      in: dir, name: "DefaultDirRelease", announce: "https://tracker.unmatched.example/announce"
+    )
+    let (serverA, serverB) = Self.makeServers()
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: true, serverB.host: true],
+      downloadDirByHost: [serverA.host: "/new"]
+    )
+    let trash = Issue423TrashBox()
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      trash: trash
+    )
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(
+      downloadDir: "/old",
+      dhtEnabled: !cachedSessionSafe,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    state.watchFolderSettings = WatchFolderSettings(
+      isEnabled: true,
+      folderPath: dir.path,
+      importMode: .autoAdd,
+      autoAddDownloadDir: "",
+      autoAddPaused: false,
+      moveToTrashAfterImport: true
+    )
+
+    await state.handleWatchFolderDiscovered([file])
+
+    let firstCalls = rpc.calls(forHost: serverA.host)
+    #expect(firstCalls.allSatisfy { $0.downloadDir != "/old" })
+    #expect(firstCalls.filter { $0.method == "torrent-add" }.isEmpty)
+    #expect(state.sessionConfig?.downloadDir == "/new")
+    #expect(state.pendingWatchImports.count == 1)
+    #expect(trash.urls.isEmpty)
+
+    await state.flushPendingAutoAddTorrentsIfNeeded()
+
+    let allCalls = rpc.calls(forHost: serverA.host)
+    #expect(allCalls.allSatisfy { $0.downloadDir != "/old" })
+    let addCalls = allCalls.filter { $0.method == "torrent-add" }
+    #expect(addCalls.count == 1)
+    #expect(addCalls.first?.downloadDir == "/new")
+    #expect(state.pendingWatchImports.isEmpty)
+  }
+
+  @Test("RSS rejects stale cached session default when preflight returns new default")
+  func rssRejectsStaleCachedSessionDefault() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "issue492-rss-stale-session-default"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let (serverA, serverB) = Self.makeServers()
+    let link =
+      "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+      + "&tr=https%3A%2F%2Ftracker.unmatched.example%2Fannounce"
+    let feedXML = Self.makeFeedXML(link: link)
+    let http = Issue423HTTPTransport { request in
+      let url = try #require(request.url)
+      return (feedXML, try Self.makeHTTPResponse(url: url))
+    }
+    let rpc = Issue423RPCTransport(
+      ptSafeByHost: [serverA.host: true, serverB.host: true],
+      downloadDirByHost: [serverA.host: "/new"]
+    )
+    let state = Self.makeAppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      defaults: defaults,
+      rpc: rpc,
+      http: http
+    )
+    await state.waitForInitialRSSLoad()
+    state.ptSafeModeEnabled = true
+    state.connectionState = .connected
+    state.sessionConfig = SessionConfig(
+      downloadDir: "/old",
+      dhtEnabled: true,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+
+    let rule = RSSFilterRule(name: "All", includePattern: "SiteB", addPaused: false)
+    let feed = RSSFeed(
+      name: "Default Dir Feed",
+      redactedURLPreview: "https://example.org/feed",
+      isEnabled: true,
+      rules: [rule],
+      hasCompletedInitialBaseline: true
+    )
+    #expect(state.saveRSSFeed(feed, rawURL: "https://example.org/feed"))
+
+    let firstResult = await state.pollRSSFeed(id: feed.id)
+    #expect(firstResult?.addedCount == 0)
+    let firstCalls = rpc.calls(forHost: serverA.host)
+    #expect(firstCalls.allSatisfy { $0.downloadDir != "/old" })
+    #expect(firstCalls.filter { $0.method == "torrent-add" }.isEmpty)
+    #expect(state.sessionConfig?.downloadDir == "/new")
+    #expect(state.rssFeeds[0].seenItemKeys.isEmpty)
+
+    let secondResult = await state.pollRSSFeed(id: feed.id)
+    #expect(secondResult?.addedCount == 1)
+    let allCalls = rpc.calls(forHost: serverA.host)
+    #expect(allCalls.allSatisfy { $0.downloadDir != "/old" })
+    let addCalls = allCalls.filter { $0.method == "torrent-add" }
+    #expect(addCalls.count == 1)
+    #expect(addCalls.first?.downloadDir == "/new")
   }
 }
