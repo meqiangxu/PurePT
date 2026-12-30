@@ -126,8 +126,9 @@ public struct MultiServerImportDependencies: Sendable {
 public enum MultiServerImportCoordinator: Sendable {
   /// Computes a canonical endpoint deduplication key using `ServerEndpointNormalizer`.
   ///
-  /// Normalizes loopback aliases (`localhost`, `127.0.0.1`, `[::1]`) sharing the same scheme,
-  /// port, engine, and RPC path so two profiles addressing one local daemon are deduplicated.
+  /// Uses `canonicalComparisonKey` to compress non-loopback IPv6 literals, trim trailing
+  /// qBittorrent slashes, and preserve meaningful percent-encoding distinctions while collapsing
+  /// loopback aliases (`localhost`, `127.0.0.1`, `[::1]`) sharing scheme, port, engine, and path.
   public static func canonicalEndpointDeduplicationKey(
     for endpoint: ServerEndpoint,
     engine: EngineKind
@@ -135,7 +136,7 @@ public enum MultiServerImportCoordinator: Sendable {
     let rawHost = endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedHost =
       isLoopbackAliasHost(rawHost) ? "127.0.0.1" : rawHost
-    let key = ServerEndpointNormalizer.normalizedEndpointKey(
+    let key = ServerEndpointNormalizer.canonicalComparisonKey(
       useHTTPS: endpoint.useHTTPS,
       host: normalizedHost,
       port: endpoint.port,
