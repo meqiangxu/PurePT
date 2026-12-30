@@ -233,7 +233,6 @@ final class MobileShellModel {
           resetInspector()
         }
         syncTransferBrowserServer(resetPTSafeToUnchecked: true)
-        transferBrowser.setSceneActivity(sceneActivity)
       } else if let inspected = inspectedTask, inspected.serverID != activeServerID {
         resetInspector()
       }
@@ -253,13 +252,15 @@ final class MobileShellModel {
 
     scopeGeneration &+= 1
     importServerGeneration &+= 1
-    serverTestGenerations[id] = (serverTestGenerations[id] ?? 0) &+ 1
+    if serverTestStatesByID[id] == .testing {
+      serverTestGenerations[id] = (serverTestGenerations[id] ?? 0) &+ 1
+      serverTestStatesByID[id] = .idle
+    }
     resetInspector()
     fleetCoordinator.deactivate()
     activeServerID = id
     transferScope = .singleServer(id)
     syncTransferBrowserServer(resetPTSafeToUnchecked: true)
-    transferBrowser.setSceneActivity(sceneActivity)
     return true
   }
 
@@ -713,6 +714,9 @@ final class MobileShellModel {
       transferBrowser.configureServer(nil)
     }
     syncPTSafeAssessmentForCurrentServer(resetToUnchecked: resetPTSafeToUnchecked)
+    if transferBrowser.sceneActivity != sceneActivity {
+      transferBrowser.setSceneActivity(sceneActivity)
+    }
   }
 
   /// Reloads all persisted server profiles and their isolated Keychain credential statuses.
@@ -926,7 +930,8 @@ final class MobileShellModel {
       savedServers = updatedList
       serverTestGenerations[newState.id] = (serverTestGenerations[newState.id] ?? 0) &+ 1
 
-      if let summary = savedResult.summary, safetyGeneration == ptSafeGeneration {
+      let currentSummary = safetyGeneration == ptSafeGeneration ? savedResult.summary : nil
+      if let summary = currentSummary {
         serverTestStatesByID[newState.id] = .succeeded(summary)
         if affectedActive {
           _ = advancePTSafeGeneration()
@@ -939,6 +944,9 @@ final class MobileShellModel {
       }
 
       if isCombinedViewActive {
+        if affectedActive && currentSummary == nil {
+          syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+        }
         switch mode {
         case .edit(let id), .replace(let id):
           if inspectedTask?.serverID == id {
@@ -952,9 +960,7 @@ final class MobileShellModel {
           await self?.fleetCoordinator.refreshServer(id: newState.id, forceSessionFetch: true)
         }
       } else if affectedActive {
-        let shouldResetSafety =
-          !(savedResult.summary != nil && safetyGeneration == ptSafeGeneration)
-        syncTransferBrowserServer(resetPTSafeToUnchecked: shouldResetSafety)
+        syncTransferBrowserServer(resetPTSafeToUnchecked: currentSummary == nil)
       }
     }
     return result
@@ -977,7 +983,8 @@ final class MobileShellModel {
       if inspectedTask?.serverID == current.id {
         resetInspector()
       }
-      if activeServerID == current.id {
+      let removedActiveServer = activeServerID == current.id
+      if removedActiveServer {
         activeServerID = savedServers.first?.id
         if let nextID = activeServerID {
           try? serverController.selectActiveServer(id: nextID)
@@ -988,6 +995,9 @@ final class MobileShellModel {
         fleetCoordinator.deactivate()
         syncTransferBrowserServer()
       } else if isCombinedViewActive {
+        if removedActiveServer {
+          syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+        }
         fleetCoordinator.updateServers(savedServers)
       } else {
         transferScope = activeServerID.map(MobileTransferScope.singleServer)

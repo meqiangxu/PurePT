@@ -387,6 +387,28 @@ struct Issue349MultiServerAndCombinedViewTests {
     #expect(confirmation.engine == .qbittorrent)
     #expect(confirmation.redactedEndpoint == profileB.redactedRPCEndpoint)
 
+    // Filters, errors and other servers cannot prove the selected transfer disappeared.
+    coordinator.selectTask(rowA.scopedID)
+    coordinator.setServerFilter(profileB.id)
+    await backendA.setError(URLError(.timedOut))
+    await coordinator.refreshAll()
+    #expect(coordinator.selectedScopedID == rowA.scopedID)
+    await backendA.setError(nil)
+    await backendA.setTorrents([])
+    await coordinator.refreshServer(id: profileA.id)
+    #expect(coordinator.selectedScopedID == nil)
+    #expect(coordinator.visibleRows.first?.scopedID == rowB.scopedID)
+
+    coordinator.setServerFilter(profileA.id)
+    coordinator.deactivate()
+    coordinator.activate(
+      servers: [SavedServerState(profile: profileB, hasStoredPassword: false)],
+      sceneActivity: .inactive
+    )
+    await coordinator.refreshAll()
+    #expect(coordinator.serverFilterID == nil)
+    #expect(coordinator.visibleRows.first?.scopedID == rowB.scopedID)
+
     coordinator.deactivate()
   }
 
@@ -467,6 +489,14 @@ struct Issue349MultiServerAndCombinedViewTests {
     #expect(flakyRow.isServerStale)
     #expect(coordinator.aggregateSummary.connectedServerCount == 1)
     #expect(coordinator.aggregateSummary.offlineServerCount == 1)
+
+    // A reconnecting monitor has no new data to supersede the failed poll.
+    coordinator.deactivate()
+    coordinator.activate(servers: servers, sceneActivity: .inactive)
+    await coordinator.refreshServer(id: healthyProfile.id)
+    #expect(coordinator.staleServers.map(\.id) == [flakyProfile.id])
+    #expect(coordinator.offlineServers.map(\.id) == [flakyProfile.id])
+    #expect(coordinator.visibleRows.first { $0.serverID == flakyProfile.id }?.isServerStale == true)
 
     // Changing endpoint/auth clears stale cached data so old data cannot masquerade under new host.
     var editedFlaky = flakyProfile

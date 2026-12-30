@@ -240,6 +240,7 @@ struct PurePTMobileTests {
     }
     let originalID = added.state.profile.id
     #expect(model.savedServer?.profile.id == originalID)
+    #expect(model.ptSafeAssessment.isVerified)
     #expect(credentials.snapshot()[originalID] == "initial-password")
 
     // Failed edit preserves working server and password.
@@ -980,6 +981,92 @@ struct PurePTMobileTests {
     await backend.statsGate.releaseAll()
     await oldTest.value
     #expect(model.ptSafeAssessment.isUnsafe)
+
+    // A second scene may revoke Pro while the add sheet is testing a new server.
+    let second = ServerProfile(name: "Other NAS", host: "192.168.1.78")
+    let probe = GatedSessionBackend(
+      profile: second, gate: gate, config: try await backend.getSession())
+    let multi = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in probe }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
+        initialPurchaseState: .pro))
+    let add = Task {
+      await multi.saveServer(
+        draft: ServerEndpointDraft(name: second.name, host: second.host), mode: .add)
+    }
+    try await probe.statsGate.waitForEntries(1)
+    multi.setPurchaseState(.revokedPro)
+    await probe.statsGate.releaseAll()
+    let result = await add.value
+    #expect(result == .failure(.proRequired))
+    #expect(try store.loadStoredProfilesStrict().map(\.id) == [profile.id])
+    #expect(multi.activeServerID == profile.id)
+
+    // Selecting the target of an outstanding test must leave the test button usable.
+    try store.upsertProfile(second, credentialUpdate: .set)
+    store.setSelectedProfileID(profile.id)
+    let switching = GatedSessionBackend(
+      profile: second, gate: gate, config: try await backend.getSession())
+    let shell = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in switching }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let test = Task { await shell.testServerConnection(id: second.id) }
+    try await switching.statsGate.waitForEntries(1)
+    #expect(shell.switchToServer(id: second.id))
+    await switching.statsGate.releaseAll()
+    await test.value
+    #expect(shell.serverTestState != .testing)
+    #expect(shell.ptSafeAssessment.isUnavailable)
+
+    // An enforcement awaiting its initial read must not write to a removed server.
+    let pendingRead = Gate()
+    let removed = GatedSessionBackend(
+      profile: second, gate: pendingRead, config: try await backend.getSession())
+    let combined = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in removed }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
+        initialPurchaseState: .pro))
+    #expect(combined.switchToCombinedView())
+    let enforce = Task { await combined.enforcePTSafeModeNow() }
+    try await pendingRead.waitForEntries(1)
+    #expect(combined.removeSavedServer(confirmedID: second.id))
+    await pendingRead.releaseAll()
+    await enforce.value
+    let config = try await removed.getSession()
+    #expect(config.dhtEnabled)
+    #expect(combined.ptSafeAssessment.isUnavailable)
+  }
+
+  @Test("Removing combined servers invalidates safety and restores foreground polling")
+  @MainActor
+  func testCombinedRemovalResetsActiveServer() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let a = ServerProfile(name: "First", host: "192.168.1.10")
+    let b = ServerProfile(name: "Second", host: "192.168.1.11")
+    try store.upsertProfile(a, credentialUpdate: .set)
+    try store.upsertProfile(b, credentialUpdate: .set)
+    store.setSelectedProfileID(a.id)
+    let model = MobileShellModel(environment: .stub(store: store, initialPurchaseState: .pro))
+    defer { model.handleSceneActivity(.background) }
+    #expect(model.switchToCombinedView())
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.removeSavedServer(confirmedID: a.id))
+    #expect(model.activeServerID == b.id)
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.lastSessionConfig == nil)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+
+    model.handleSceneActivity(.active)
+    #expect(model.removeSavedServer(confirmedID: b.id))
+    _ = try await model.saveServer(
+      draft: ServerEndpointDraft(name: a.name, host: a.host), mode: .add, verifyConnection: false
+    ).get()
+    #expect(model.transferBrowser.sceneActivity == .active)
   }
 
   @Test(

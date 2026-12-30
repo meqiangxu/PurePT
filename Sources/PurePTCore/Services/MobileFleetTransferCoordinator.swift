@@ -406,9 +406,6 @@ public final class MobileFleetTransferCoordinator {
     scopeGeneration &+= 1
     let expectedGen = scopeGeneration
     let invalidatedIDs = syncRecords(with: servers)
-    if let serverFilterID, !orderedServerIDs.contains(serverFilterID) {
-      self.serverFilterID = nil
-    }
     if let selectedScopedID,
       !orderedServerIDs.contains(selectedScopedID.serverID)
         || invalidatedIDs.contains(selectedScopedID.serverID)
@@ -709,6 +706,9 @@ public final class MobileFleetTransferCoordinator {
     let incomingIDs = servers.map(\.id)
     let incomingSet = Set(incomingIDs)
     orderedServerIDs = incomingIDs
+    if let serverFilterID, !incomingSet.contains(serverFilterID) {
+      self.serverFilterID = nil
+    }
     var invalidatedIDs = Set<UUID>()
 
     for existingID in Array(recordsByID.keys) where !incomingSet.contains(existingID) {
@@ -764,9 +764,18 @@ public final class MobileFleetTransferCoordinator {
     }
     lastAcceptedSequenceByProfile[id] = update.sequence
 
+    // Reconciliation emits a placeholder before the first poll. It cannot clear a failure.
+    if update.snapshot.health == .connecting, record.lastSnapshot?.health == .error {
+      return
+    }
     record.lastSnapshot = update.snapshot
     if update.snapshot.isConnected {
       record.lastKnownSummaries = update.snapshot.torrentSummaries
+      if let selectedScopedID, selectedScopedID.serverID == id,
+        !record.lastKnownSummaries.contains(where: { $0.id == selectedScopedID.torrentID })
+      {
+        self.selectedScopedID = nil
+      }
       record.lastSuccessfulUpdatedAt = update.snapshot.lastUpdatedAt ?? now()
       record.lastErrorMessage = nil
       record.isStaleByAge = false

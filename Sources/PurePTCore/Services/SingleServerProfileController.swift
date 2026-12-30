@@ -334,9 +334,10 @@ public struct SingleServerProfileController: Sendable {
     existingProfile: ServerProfile? = nil,
     verifyConnection: Bool = true,
     usedStubBackend: Bool = false,
-    allowMultipleProfiles: Bool = false
+    allowMultipleProfiles: @autoclosure () -> Bool = false,
+    isolation: isolated (any Actor)? = #isolation
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
-    if mode == .add && !allowMultipleProfiles {
+    if mode == .add && !allowMultipleProfiles() {
       do {
         if !(try store.loadStoredProfilesStrict()).isEmpty {
           return .failure(.proRequired)
@@ -390,7 +391,8 @@ public struct SingleServerProfileController: Sendable {
         mode: mode,
         existingProfile: snapshot,
         credentialUpdate: credentialUpdate,
-        allowMultipleProfiles: allowMultipleProfiles
+        // Recheck on the caller's actor after the probe, immediately before persistence.
+        allowMultipleProfiles: allowMultipleProfiles()
       )
     } catch let error as SingleServerSaveError {
       return .failure(error)
