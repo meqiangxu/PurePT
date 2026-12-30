@@ -371,6 +371,41 @@ extension AppState {
     let addCategory =
       targetSupportsCategories ? TorrentCategoryUtility.normalizeName(plan.category) : nil
     let addAutoManaged = targetSupportsCategories ? autoManaged : nil
+    let intentTorrentID: TorrentID
+    let sourceKind: String
+    if metainfoBase64 != nil {
+      intentTorrentID = BatchOperationSanitizer.makePendingImportTorrentID()
+      sourceKind = "routed_metainfo"
+    } else if let filenameOrMagnet,
+      let magnetID = BatchOperationSanitizer.extractInfoHash(fromMagnet: filenameOrMagnet)
+    {
+      intentTorrentID = magnetID
+      sourceKind = "routed_uri_or_magnet"
+    } else {
+      intentTorrentID = BatchOperationSanitizer.makePendingImportTorrentID()
+      sourceKind = "routed_uri_or_magnet"
+    }
+    let importDigest = BatchOperationDigest.forImport(
+      sourceKind: sourceKind,
+      destinationPath: plan.downloadDir
+    )
+    let intentItem = BatchOperationItem(
+      torrentID: intentTorrentID,
+      status: .requested,
+      evidenceDigest: importDigest,
+      updatedAt: nowProvider()
+    )
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: latestLive,
+        kind: .importTorrent,
+        items: [intentItem]
+      )
+    else {
+      throw BatchOperationLogError.writeFailed(
+        batchHistoryLastError ?? L10n.string("Could not record operation intent.")
+      )
+    }
     let result: AddTorrentResult
     do {
       result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
@@ -400,8 +435,36 @@ extension AppState {
         )
       }
     } catch is CancellationError where blockedByPTSafe.isRejected {
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: .failed,
+          failureCategory: .ptSafeBlocked
+        )
+      )
       try throwBlockedRoutedAdd(unsafeProtocols: targetSession?.unsafeProtocols ?? [])
+    } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
+      throw error
     }
+    updateBatchItems(
+      recordID: batchRecord.id,
+      updates: Self.uniformBatchItemUpdates(
+        for: batchRecord,
+        status: result.isDuplicate ? .skipped : .confirmed,
+        failureCategory: result.isDuplicate ? .duplicate : nil,
+        resolvedTorrentID: result.id
+      )
+    )
 
     guard isCurrent() else { throw CancellationError() }
     let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
