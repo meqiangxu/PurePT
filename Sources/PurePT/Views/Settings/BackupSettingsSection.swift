@@ -252,8 +252,7 @@ struct BackupSettingsSection: View {
       if !appState.restoreSafetyHold.heldPushChannelIDs.isEmpty {
         Text(
           L10n.format(
-            "%lld push channel(s) remain paused until you enter fresh secrets or confirm their "
-              + "existing destination in Push & Webhooks.",
+            "%lld push channel(s) remain paused until you enter fresh secrets in Push & Webhooks.",
             Int64(appState.restoreSafetyHold.heldPushChannelIDs.count)
           )
         )

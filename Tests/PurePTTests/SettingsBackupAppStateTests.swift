@@ -1644,26 +1644,375 @@ struct SettingsBackupAppStateTests {
     await orphanRelaunched.waitForPendingPushDeliveriesForTesting()
     #expect(await pushTransport.allURLs().isEmpty)
 
-    // Summary redacts path/token/headers; explicit confirmation allows dispatch.
-    let summary = try orphanRelaunched.loadPushChannelDestinationSummary(for: channelID)
-    #expect(summary.contains("https://recipient-b.example.invalid"))
-    #expect(!summary.contains("token-b"))
-    #expect(!summary.contains("beta"))
-    orphanRelaunched.confirmRestoredPushChannelDestination(id: channelID)
-    #expect(!orphanRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    // Summary redacts path/token/headers and requires fresh entry (never confirms by origin only).
+    let inspection = try orphanRelaunched.loadPushChannelDestinationInspection(for: channelID)
+    #expect(inspection.summary.contains("https://recipient-b.example.invalid"))
+    #expect(!inspection.summary.contains("token-b"))
+    #expect(!inspection.summary.contains("beta"))
+    #expect(!inspection.canConfirmStoredDestination)
+    #expect(inspection.approvalFingerprint == nil)
+    let rawOrphanB = try #require(try pushSecrets.loadSecret(forKey: channelID.uuidString))
+    let computedOrphanFP = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: channelID,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: rawOrphanB
+    )
+    #expect(
+      !orphanRelaunched.confirmRestoredPushChannelDestination(
+        id: channelID, expectedFingerprint: "stale-fingerprint"
+      )
+    )
+    #expect(
+      !orphanRelaunched.confirmRestoredPushChannelDestination(
+        id: channelID, expectedFingerprint: computedOrphanFP
+      )
+    )
+    #expect(orphanRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
     orphanRelaunched.enqueuePushEvents([event])
     await orphanRelaunched.waitForPendingPushDeliveriesForTesting()
-    #expect(await pushTransport.allURLs() == [recipientBURL])
+    #expect(await pushTransport.allURLs().isEmpty)
 
-    // Corrupt safety hold recovery keeps push channels held after releasing connections hold.
+    // Corrupt safety hold recovery keeps push channels held and blocks confirmation.
     defaults.set(Data("{corrupt".utf8), forKey: AppPersistenceKeys.restoreSafetyHold)
     let corruptRelaunched = makeState()
     await corruptRelaunched.waitForInitialRSSLoad()
     #expect(corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
     #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
-    corruptRelaunched.releaseRestoredConnectionsHold()
-    #expect(!corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
+    #expect(
+      !corruptRelaunched.confirmRestoredPushChannelDestination(
+        id: channelID, expectedFingerprint: computedOrphanFP
+      )
+    )
     #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    corruptRelaunched.releaseRestoredConnectionsHold()
+    corruptRelaunched.releaseRestoredNotificationsHold()
+    #expect(!corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
+    #expect(!corruptRelaunched.restoreSafetyHold.holdOutgoingNotifications)
+    #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+
+    // Entering fresh secrets releases the hold and dispatches strictly to the entered URL.
+    try corruptRelaunched.savePushChannel(originalChannel, secrets: recipientASecrets)
+    #expect(!corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    corruptRelaunched.enqueuePushEvents([event])
+    await corruptRelaunched.waitForPendingPushDeliveriesForTesting()
+    #expect(await pushTransport.allURLs() == [recipientAURL])
+  }
+
+  private actor RecordingPushRequestTransport: PushHTTPTransport {
+    struct RecordedRequest: Sendable {
+      let url: String
+      let body: String
+    }
+
+    private var requests: [RecordedRequest] = []
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let urlString = request.url?.absoluteString ?? ""
+      let bodyString = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+      requests.append(RecordedRequest(url: urlString, body: bodyString))
+      let response =
+        HTTPURLResponse(
+          url: request.url ?? URL(fileURLWithPath: "/"),
+          statusCode: 200,
+          httpVersion: nil,
+          headerFields: nil
+        ) ?? URLResponse()
+      return (Data("{\"ok\":true}".utf8), response)
+    }
+
+    func allRequests() -> [RecordedRequest] { requests }
+    func reset() { requests.removeAll() }
+  }
+
+  @Test(
+    "Restored Telegram, mismatched provider, and swapped Keychain channels stay held (#491)"
+  )
+  func restoredUnverifiableOrChangedPushChannelsStayHeld() async throws {
+    let tempDir = try makeTempDir("push-issue-491")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "backup-push-issue-491")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let pushSecrets = InMemoryCredentialStore()
+    let transport = RecordingPushRequestTransport()
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups", isDirectory: true)
+    )
+    let rssFileURL = tempDir.appendingPathComponent("rss-feeds.json")
+
+    func makeState() -> AppState {
+      AppState(
+        transport: CountingRPCTransport(),
+        userDefaults: defaults,
+        autoStartPolling: false,
+        notificationDeliverer: CountingNotificationDeliverer(),
+        credentialStore: creds,
+        rssCredentialStore: creds,
+        rssFileURL: rssFileURL,
+        pushSecretStore: pushSecrets,
+        pushTransport: transport,
+        backupStorage: backupStorage
+      )
+    }
+
+    let event = PushNotificationEvent(
+      eventType: .downloadCompleted,
+      severity: .info,
+      serverID: UUID(),
+      serverName: "TestServer",
+      torrentName: "Example.Torrent",
+      title: "Done",
+      subtitle: "TestServer",
+      body: "Completed"
+    )
+
+    // 1. Two Telegram chat IDs: restore chat A over local chat B.
+    let tgID = UUID()
+    let tgChannel = PushChannelConfig(id: tgID, name: "TG Alerts", kind: .telegram, isEnabled: true)
+    let chatASecrets = PushChannelSecrets(
+      telegramBotToken: "111111:TOKEN_CHAT_A", telegramChatID: "100001"
+    )
+    let chatBSecrets = PushChannelSecrets(
+      telegramBotToken: "111111:TOKEN_CHAT_A", telegramChatID: "200002"
+    )
+
+    let state = makeState()
+    state.pushNotificationSettings.isEnabled = true
+    try state.savePushChannel(tgChannel, secrets: chatASecrets)
+    _ = try await state.createSettingsBackup(
+      password: "PushPassword#1", iterations: Self.testIterations
+    ).get()
+    let tgBackupURL = tempDir.appendingPathComponent("tg-a.pureptbackup")
+    try FileManager.default.copyItem(
+      at: try #require(backupStorage.activeArchiveURL()), to: tgBackupURL)
+
+    // Replace local channel with chat B (distinct metadata) and restore backup A.
+    let tgChannelB = PushChannelConfig(
+      id: tgID, name: "TG Chat B", kind: .telegram, isEnabled: true
+    )
+    try state.savePushChannel(tgChannelB, secrets: chatBSecrets)
+    let tgPreview = try await state.previewSettingsRestore(
+      at: tgBackupURL, password: "PushPassword#1"
+    ).get()
+    #expect(tgPreview.diffItems.first { $0.id == "pushNotifications" }?.status == .conflicting)
+    _ = try await state.commitSettingsRestore(
+      preview: tgPreview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    state.releaseRestoredNotificationsHold()
+    #expect(state.restoreSafetyHold.isPushChannelHeld(tgID))
+
+    let tgInspection = try state.loadPushChannelDestinationInspection(for: tgID)
+    #expect(!tgInspection.canConfirmStoredDestination)
+    #expect(tgInspection.approvalFingerprint == nil)
+    #expect(!tgInspection.summary.contains("TOKEN_CHAT_A"))
+    #expect(!tgInspection.summary.contains("200002"))
+
+    let rawChatB = try #require(try pushSecrets.loadSecret(forKey: tgID.uuidString))
+    let forgedFingerprint = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: tgID, kind: .telegram, ntfyAuthMode: .none, rawSecretJSON: rawChatB
+    )
+    #expect(
+      !state.confirmRestoredPushChannelDestination(id: tgID, expectedFingerprint: forgedFingerprint)
+    )
+    #expect(!state.confirmRestoredPushChannelDestination(id: tgID, expectedFingerprint: ""))
+    #expect(state.restoreSafetyHold.isPushChannelHeld(tgID))
+    #expect(
+      state.restoreSafetyHold.credentialsRequiringReentry.contains {
+        $0.kind == .pushChannelSecret && $0.targetID == tgID
+      }
+    )
+
+    state.enqueuePushEvents([event])
+    await state.waitForPendingPushDeliveriesForTesting()
+    #expect(await transport.allRequests().isEmpty)
+
+    // Fresh entry releases hold and delivers strictly to chat A.
+    try state.savePushChannel(tgChannel, secrets: chatASecrets)
+    #expect(!state.restoreSafetyHold.isPushChannelHeld(tgID))
+    state.enqueuePushEvents([event])
+    await state.waitForPendingPushDeliveriesForTesting()
+    let tgRequests = await transport.allRequests()
+    #expect(tgRequests.count == 1)
+    #expect(tgRequests.first?.body.contains("100001") == true)
+    #expect(tgRequests.first?.body.contains("200002") == false)
+
+    // 2. Provider mismatch and ntfy auth mode mismatch fail inspection and confirmation.
+    await transport.reset()
+    let mismatchID = UUID()
+    let webhookChannel = PushChannelConfig(
+      id: mismatchID, name: "Hook", kind: .genericWebhook, isEnabled: true
+    )
+    let ntfyBasicChannel = PushChannelConfig(
+      id: UUID(), name: "Ntfy", kind: .ntfy, isEnabled: true, ntfyAuthMode: .basic
+    )
+    let mismatchState = makeState()
+    mismatchState.pushNotificationSettings.isEnabled = true
+    mismatchState.pushNotificationSettings.channels = [webhookChannel, ntfyBasicChannel]
+    mismatchState.restoreSafetyHold.heldPushChannelIDs = [webhookChannel.id, ntfyBasicChannel.id]
+    try pushSecrets.saveSecret(
+      String(decoding: try JSONEncoder().encode(chatASecrets), as: UTF8.self),
+      forKey: webhookChannel.id.uuidString
+    )
+    let ntfyBearerOnly = PushChannelSecrets(
+      ntfyServerURL: "https://ntfy.example.invalid",
+      ntfyTopic: "alerts",
+      ntfyPasswordOrToken: "bearer-only-token"
+    )
+    try pushSecrets.saveSecret(
+      String(decoding: try JSONEncoder().encode(ntfyBearerOnly), as: UTF8.self),
+      forKey: ntfyBasicChannel.id.uuidString
+    )
+
+    #expect(throws: PushDeliveryError.self) {
+      try mismatchState.loadPushChannelDestinationInspection(for: webhookChannel.id)
+    }
+    #expect(throws: PushDeliveryError.self) {
+      try mismatchState.loadPushChannelDestinationInspection(for: ntfyBasicChannel.id)
+    }
+    let mismatchedRaw = try #require(
+      try pushSecrets.loadSecret(forKey: webhookChannel.id.uuidString))
+    let mismatchFP = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: webhookChannel.id,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: mismatchedRaw
+    )
+    #expect(
+      !mismatchState.confirmRestoredPushChannelDestination(
+        id: webhookChannel.id, expectedFingerprint: mismatchFP
+      )
+    )
+    #expect(mismatchState.restoreSafetyHold.isPushChannelHeld(webhookChannel.id))
+    #expect(mismatchState.restoreSafetyHold.isPushChannelHeld(ntfyBasicChannel.id))
+
+    // 3. Same-origin webhook, default-server Bark, and default-server ntfy all stay held
+    //    when restoring backup A over local B and inspecting only the redacted origin summary.
+    let hookA = PushChannelSecrets(webhookURL: "https://hooks.example.invalid/hook-a")
+    let hookB = PushChannelSecrets(webhookURL: "https://hooks.example.invalid/hook-b")
+    let hookRawA = String(decoding: try JSONEncoder().encode(hookA), as: UTF8.self)
+    let hookRawB = String(decoding: try JSONEncoder().encode(hookB), as: UTF8.self)
+    let hookFPA = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: webhookChannel.id,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: hookRawA
+    )
+    let hookFPB = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: webhookChannel.id,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: hookRawB
+    )
+    #expect(hookFPA != hookFPB)
+
+    // Store hook B after simulating an inspection of hook A.
+    try pushSecrets.saveSecret(hookRawA, forKey: webhookChannel.id.uuidString)
+    let inspectionA = try mismatchState.loadPushChannelDestinationInspection(for: webhookChannel.id)
+    #expect(!inspectionA.canConfirmStoredDestination)
+    #expect(inspectionA.approvalFingerprint == nil)
+
+    try pushSecrets.saveSecret(hookRawB, forKey: webhookChannel.id.uuidString)
+    let inspectionB = try mismatchState.loadPushChannelDestinationInspection(for: webhookChannel.id)
+    #expect(inspectionA.summary == inspectionB.summary)
+    #expect(!inspectionB.canConfirmStoredDestination)
+    #expect(inspectionB.approvalFingerprint == nil)
+    #expect(
+      !mismatchState.confirmRestoredPushChannelDestination(
+        id: webhookChannel.id, expectedFingerprint: hookFPA
+      )
+    )
+    #expect(
+      !mismatchState.confirmRestoredPushChannelDestination(
+        id: webhookChannel.id, expectedFingerprint: hookFPB
+      )
+    )
+    #expect(mismatchState.restoreSafetyHold.isPushChannelHeld(webhookChannel.id))
+
+    // Restore-A-over-B for default-server Bark (api.day.app) and ntfy (ntfy.sh).
+    let barkID = UUID()
+    let barkBackupChannel = PushChannelConfig(
+      id: barkID, name: "Bark A", kind: .bark, isEnabled: true
+    )
+    let barkLocalChannel = PushChannelConfig(
+      id: barkID, name: "Bark B", kind: .bark, isEnabled: true
+    )
+    let barkA = PushChannelSecrets(barkServerURL: "https://api.day.app", barkDeviceKey: "DEV_A")
+    let barkB = PushChannelSecrets(barkServerURL: "https://api.day.app", barkDeviceKey: "DEV_B")
+
+    let ntfyID = UUID()
+    let ntfyBackupChannel = PushChannelConfig(
+      id: ntfyID, name: "ntfy A", kind: .ntfy, isEnabled: true
+    )
+    let ntfyLocalChannel = PushChannelConfig(
+      id: ntfyID, name: "ntfy B", kind: .ntfy, isEnabled: true
+    )
+    let ntfyA = PushChannelSecrets(ntfyServerURL: "https://ntfy.sh", ntfyTopic: "topic-a")
+    let ntfyB = PushChannelSecrets(ntfyServerURL: "https://ntfy.sh", ntfyTopic: "topic-b")
+
+    let originState = makeState()
+    originState.pushNotificationSettings.isEnabled = true
+    originState.pushNotificationSettings.channels = []
+    try originState.savePushChannel(barkBackupChannel, secrets: barkA)
+    try originState.savePushChannel(ntfyBackupChannel, secrets: ntfyA)
+    _ = try await originState.createSettingsBackup(
+      password: "PushPassword#1", iterations: Self.testIterations
+    ).get()
+    let originBackupURL = tempDir.appendingPathComponent("origin-a.pureptbackup")
+    try FileManager.default.copyItem(
+      at: try #require(backupStorage.activeArchiveURL()), to: originBackupURL
+    )
+
+    try originState.savePushChannel(barkLocalChannel, secrets: barkB)
+    try originState.savePushChannel(ntfyLocalChannel, secrets: ntfyB)
+    let originPreview = try await originState.previewSettingsRestore(
+      at: originBackupURL, password: "PushPassword#1"
+    ).get()
+    #expect(originPreview.diffItems.first { $0.id == "pushNotifications" }?.status == .conflicting)
+    _ = try await originState.commitSettingsRestore(
+      preview: originPreview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    originState.releaseRestoredNotificationsHold()
+
+    for (channelID, kind) in [(barkID, PushProviderKind.bark), (ntfyID, .ntfy)] {
+      #expect(originState.restoreSafetyHold.isPushChannelHeld(channelID))
+      let inspected = try originState.loadPushChannelDestinationInspection(for: channelID)
+      #expect(!inspected.canConfirmStoredDestination)
+      #expect(inspected.approvalFingerprint == nil)
+      let raw = try #require(try pushSecrets.loadSecret(forKey: channelID.uuidString))
+      let forged = PushChannelSecrets.destinationApprovalFingerprint(
+        channelID: channelID, kind: kind, ntfyAuthMode: .none, rawSecretJSON: raw
+      )
+      #expect(
+        !originState.confirmRestoredPushChannelDestination(
+          id: channelID, expectedFingerprint: forged
+        )
+      )
+      #expect(originState.restoreSafetyHold.isPushChannelHeld(channelID))
+    }
+
+    await transport.reset()
+    originState.enqueuePushEvents([event])
+    await originState.waitForPendingPushDeliveriesForTesting()
+    #expect(await transport.allRequests().isEmpty)
+
+    // Saving fresh secrets releases the hold and dispatches strictly to A.
+    try originState.savePushChannel(barkBackupChannel, secrets: barkA)
+    try originState.savePushChannel(ntfyBackupChannel, secrets: ntfyA)
+    #expect(!originState.restoreSafetyHold.isPushChannelHeld(barkID))
+    #expect(!originState.restoreSafetyHold.isPushChannelHeld(ntfyID))
+    originState.enqueuePushEvents([event])
+    await originState.waitForPendingPushDeliveriesForTesting()
+    let delivered = await transport.allRequests()
+    #expect(delivered.contains { $0.url == "https://ntfy.sh/topic-a" })
+    #expect(!delivered.contains { $0.url.contains("topic-b") })
+    #expect(delivered.contains { $0.body.contains("DEV_A") })
+    #expect(!delivered.contains { $0.body.contains("DEV_B") })
   }
 
   private final class ACLDeniedSavePushSecretStore: PushSecretStoring, @unchecked Sendable {

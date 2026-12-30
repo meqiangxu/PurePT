@@ -125,14 +125,25 @@ extension AppState {
     }
   }
 
-  /// Explicitly approves the existing local Keychain destination for a restored push channel.
-  func confirmRestoredPushChannelDestination(id: UUID) {
-    guard pushNotificationSettings.channels.contains(where: { $0.id == id }) else { return }
+  /// Explicitly approves the inspected local Keychain destination for a restored push channel.
+  @discardableResult
+  func confirmRestoredPushChannelDestination(id: UUID, expectedFingerprint: String) -> Bool {
+    guard !restoreSafetyHold.holdAllAfterCorruptState,
+      !expectedFingerprint.isEmpty,
+      let inspection = try? loadPushChannelDestinationInspection(for: id),
+      inspection.canConfirmStoredDestination,
+      inspection.approvalFingerprint == expectedFingerprint
+    else {
+      return false
+    }
     clearRestoredPushChannelHold(for: id)
+    return true
   }
 
-  /// Loads a redacted destination summary without prefilling secrets or altering failure state.
-  func loadPushChannelDestinationSummary(for channelID: UUID) throws -> String {
+  /// Loads a validated, redacted destination inspection without prefilling secrets.
+  func loadPushChannelDestinationInspection(
+    for channelID: UUID
+  ) throws -> PushChannelDestinationInspection {
     guard let config = pushNotificationSettings.channels.first(where: { $0.id == channelID })
     else {
       throw PushDeliveryError.missingSecrets
@@ -141,7 +152,17 @@ extension AppState {
       throw PushDeliveryError.missingSecrets
     }
     let secrets = try JSONDecoder().decode(PushChannelSecrets.self, from: Data(rawJSON.utf8))
-    return secrets.redactedDestinationSummary(for: config.kind)
+    return try secrets.inspectDestination(
+      channelID: config.id,
+      kind: config.kind,
+      ntfyAuthMode: config.ntfyAuthMode,
+      rawSecretJSON: rawJSON
+    )
+  }
+
+  /// Loads a redacted destination summary without prefilling secrets or altering failure state.
+  func loadPushChannelDestinationSummary(for channelID: UUID) throws -> String {
+    try loadPushChannelDestinationInspection(for: channelID).summary
   }
 
   func loadPushChannelSecrets(for channelID: UUID) throws -> PushChannelSecrets {
@@ -279,9 +300,11 @@ extension AppState {
         channelName: config.name,
         provider: config.kind,
         succeeded: false,
-        message: L10n.string(
-          "Paused after restore. Enter fresh secrets or confirm its existing destination first."
-        ),
+        message: config.kind.supportsDestinationConfirmation
+          ? L10n.string(
+            "Paused after restore. Enter fresh secrets or confirm its existing destination first."
+          )
+          : L10n.string("Paused after restore. Enter fresh secrets to resume this channel."),
         timestamp: nowProvider()
       )
       pushTestResultsByChannelID[config.id] = result
