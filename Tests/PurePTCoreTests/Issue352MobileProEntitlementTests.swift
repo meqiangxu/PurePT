@@ -1,6 +1,7 @@
 import Foundation
 import PurePTCore
 import Testing
+import os
 
 private actor MockMobileProStoreClient: MobileProStoreClient {
   var product: MobileProStoreProduct
@@ -18,7 +19,8 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
   private var purchaseGateContinuation: CheckedContinuation<Void, Never>?
   private var purchaseEnteredContinuation: CheckedContinuation<Void, Never>?
   private var pauseNextPurchase = false
-  private var continuations: [UUID: AsyncStream<MobileProTransactionUpdate>.Continuation] = [:]
+  private nonisolated let observers = OSAllocatedUnfairLock(
+    initialState: [UUID: AsyncStream<MobileProTransactionUpdate>.Continuation]())
 
   init(
     product: MobileProStoreProduct = MobileProStoreProduct(
@@ -149,34 +151,19 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
   ) -> AsyncStream<MobileProTransactionUpdate> {
     let id = UUID()
     return AsyncStream { continuation in
-      Task {
-        await self.register(id: id, continuation: continuation)
-      }
-      continuation.onTermination = { _ in
-        Task {
-          await self.unregister(id: id)
-        }
+      // Register before returning the stream, so the first update cannot race a Task.
+      observers.withLock { $0[id] = continuation }
+      continuation.onTermination = { [observers] _ in
+        observers.withLock { $0[id] = nil }
       }
     }
   }
-
-  var hasObserver: Bool { !continuations.isEmpty }
 
   func emit(_ update: MobileProTransactionUpdate) {
-    for continuation in continuations.values {
+    let listeners = observers.withLock { Array($0.values) }
+    for continuation in listeners {
       continuation.yield(update)
     }
-  }
-
-  private func register(
-    id: UUID,
-    continuation: AsyncStream<MobileProTransactionUpdate>.Continuation
-  ) {
-    continuations[id] = continuation
-  }
-
-  private func unregister(id: UUID) {
-    continuations[id] = nil
   }
 }
 
@@ -205,6 +192,17 @@ private struct AlwaysOKTransport: RPCTransport {
 
 @Suite("Issue #352 Mobile Pro Entitlement & Multi-Server Preservation")
 struct Issue352MobileProEntitlementTests {
+  // Give each delivery its own bound, independent of time spent in earlier phases.
+  @MainActor
+  private func waitForDelivery(_ received: () -> Bool) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(60)
+    while !received() {
+      try #require(clock.now < deadline)
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
   private static func sampleTransaction(
     id: UInt64 = 101,
     originalID: UInt64 = 101,
@@ -371,12 +369,9 @@ struct Issue352MobileProEntitlementTests {
 
     controller.startObservingTransactions()
     defer { controller.stopObservingTransactions() }
-    try await Task.sleep(for: .milliseconds(25))
 
     await client.emit(.verified(Self.sampleTransaction(id: 202, originalID: 202)))
-    for _ in 0..<40 where !controller.isProUnlocked {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await waitForDelivery { controller.isProUnlocked }
     #expect(controller.isProUnlocked)
     #expect(controller.feedback == .purchased)
     #expect(mirror.loadSnapshot()?.isProUnlocked == true)
@@ -389,9 +384,7 @@ struct Issue352MobileProEntitlementTests {
       reason: .other
     )
     await client.emit(.verified(revokedTx))
-    for _ in 0..<40 where !controller.snapshot.isVerifiedRevocation {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await waitForDelivery { controller.snapshot.isVerifiedRevocation }
     #expect(!controller.isProUnlocked)
     #expect(controller.snapshot.isVerifiedRevocation)
     #expect(controller.storeAvailability == .available)
@@ -485,9 +478,52 @@ struct Issue352MobileProEntitlementTests {
     #expect(credentials.snapshot()[original.id] == "original")
   }
 
-  @Test("A late refund cannot undo a later purchase of the same product")
+  enum EntitlementAction: CaseIterable, Sendable {
+    case purchase, restore, refresh
+  }
+
+  @Test(
+    "An unsuccessful action cannot discard a verified refresh",
+    arguments: [MobileProStoreError.userCancelled, .storeUnavailable("offline")])
   @MainActor
-  func testDelayedRefundAfterRepurchase() async throws {
+  func testCancelledActionPreservesRefresh(error: MobileProStoreError) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-cancel")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let active = Self.sampleTransaction()
+    let client = MockMobileProStoreClient(entitlementResult: .entitled(active))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await client.setPurchaseError(error)
+    await client.armRefreshGate()
+    let unlock = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await controller.purchase()
+    await client.releaseRefreshGate()
+    await unlock.value
+    #expect(controller.isProUnlocked)
+
+    let refund = Self.sampleTransaction(revocationDate: Date()).revocationRecord()
+    await client.setEntitlementResult(.revoked(refund))
+    await client.setRestoreError(error)
+    await client.armRefreshGate()
+    let revoke = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await client.armPurchaseGate()
+    let sync = Task { await controller.restorePurchases() }
+    await client.waitForPurchaseEntry()
+    await client.releaseRefreshGate()
+    await revoke.value
+    await client.releasePurchaseGate()
+    await sync.value
+    #expect(controller.snapshot.status == .revoked(refund))
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test(
+    "A late refund cannot undo a later purchase of the same product",
+    arguments: EntitlementAction.allCases)
+  @MainActor
+  func testDelayedRefundAfterRepurchase(actionKind: EntitlementAction) async throws {
     let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-repurchase")
     defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
     let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
@@ -495,40 +531,46 @@ struct Issue352MobileProEntitlementTests {
     let repurchase = MobileProTransactionRecord(
       productID: refund.productID, transactionID: 202, originalTransactionID: 202,
       purchaseDate: Date(timeIntervalSince1970: 1_760_000_200))
-    let client = MockMobileProStoreClient(purchaseOutcome: .verified(repurchase))
+    let client = MockMobileProStoreClient(
+      purchaseOutcome: .verified(repurchase), entitlementResult: .entitled(repurchase),
+      restoreResult: .entitled(repurchase))
     let controller = MobileProEntitlementController(store: store, storeClient: client)
     controller.startObservingTransactions()
     defer { controller.stopObservingTransactions() }
-    let clock = ContinuousClock()
-    let deadline = clock.now + .seconds(5)
-    while !(await client.hasObserver) {
-      try #require(clock.now < deadline)
-      await Task.yield()
-    }
 
     // Deliver the old refund while the verified result is still in flight.
-    await client.armPurchaseGate()
-    let action = Task { await controller.purchase() }
-    await client.waitForPurchaseEntry()
-    await client.emit(.verified(refund))
-    while !controller.snapshot.isVerifiedRevocation && clock.now < deadline {
-      await Task.yield()
+    if actionKind == .refresh {
+      await client.armRefreshGate()
+    } else {
+      await client.armPurchaseGate()
     }
+    let action = Task {
+      switch actionKind {
+      case .purchase: await controller.purchase()
+      case .refresh: await controller.refreshEntitlements()
+      case .restore: await controller.restorePurchases()
+      }
+    }
+    if actionKind == .refresh {
+      await client.waitForRefreshEntry()
+    } else {
+      await client.waitForPurchaseEntry()
+    }
+    await client.emit(.verified(refund))
+    try await waitForDelivery { controller.snapshot.isVerifiedRevocation }
     #expect(controller.snapshot.isVerifiedRevocation)
     await client.releasePurchaseGate()
+    await client.releaseRefreshGate()
     await action.value
     #expect(controller.snapshot.status == .pro(repurchase.unlockRecord))
+    if actionKind == .restore { #expect(controller.feedback == .restored) }
 
     // A subsequent unverified event is a FIFO marker that the replay was consumed.
     await client.emit(.verified(refund))
     await client.emit(.unverified("marker"))
-    while clock.now < deadline {
-      if case .failed = controller.feedback { break }
-      await Task.yield()
-    }
-    guard case .failed = controller.feedback else {
-      Issue.record("The transaction stream did not process the marker")
-      return
+    try await waitForDelivery {
+      if case .failed = controller.feedback { return true }
+      return false
     }
     #expect(controller.snapshot.status == .pro(repurchase.unlockRecord))
     #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
@@ -538,11 +580,225 @@ struct Issue352MobileProEntitlementTests {
       originalTransactionID: repurchase.originalTransactionID,
       purchaseDate: repurchase.purchaseDate,
       revocationDate: Date(timeIntervalSince1970: 1_760_000_300))
+    await client.armRefreshGate()
+    let stale = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
     await client.emit(.verified(currentRefund))
-    while controller.feedback != .revoked && clock.now < deadline {
-      await Task.yield()
-    }
+    try await waitForDelivery { controller.feedback == .revoked }
     #expect(controller.snapshot.status == .revoked(currentRefund.revocationRecord()))
+    await client.emit(.verified(refund))
+    await client.emit(.unverified("marker"))
+    try await waitForDelivery {
+      if case .failed = controller.feedback { return true }
+      return false
+    }
+    await client.releaseRefreshGate()
+    await stale.value
+    #expect(controller.snapshot.status == .revoked(currentRefund.revocationRecord()))
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test(
+    "Cached Pro returned during sync cannot override the new account", arguments: [true, false])
+  @MainActor
+  func testCachedAccountDuringSync(replay: Bool) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-sync")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(
+      revocationDate: Date(timeIntervalSince1970: 1_760_000_100)
+    ).revocationRecord()
+    let active = MobileProTransactionRecord(
+      productID: refund.productID, transactionID: 202, originalTransactionID: 202,
+      purchaseDate: Date(timeIntervalSince1970: 1_760_000_200))
+    let client = MockMobileProStoreClient(
+      entitlementResult: .entitled(active), restoreResult: .revoked(refund))
+    let (shared, sharedName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-sync-mirror")
+    defer { CoreTestUserDefaults.cleanup(defaults: shared, suiteName: sharedName) }
+    let mirror = MobileProEntitlementMirror(
+      defaultsBox: UserDefaultsBox(shared, suiteName: sharedName))
+    let controller = MobileProEntitlementController(
+      store: store, storeClient: client, sharedMirror: mirror)
+    await controller.refreshEntitlements()
+    #expect(controller.isProUnlocked)
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    await client.armPurchaseGate()
+    let restore = Task { await controller.restorePurchases() }
+    await client.waitForPurchaseEntry()
+    await controller.refreshEntitlements()
+    if replay {
+      await client.emit(.verified(active))
+      await client.emit(.unverified("marker"))
+      try await waitForDelivery {
+        if case .failed = controller.feedback { return true }
+        return false
+      }
+    }
+    await client.releasePurchaseGate()
+    await restore.value
+    #expect(controller.snapshot.status == .revoked(refund))
+    #expect(mirror.loadSnapshot() == controller.snapshot)
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test(
+    "A replayed refund during sync cannot revive another account's stale entitlement",
+    arguments: [true, false])
+  @MainActor
+  func testRefundDuringAccountSync(refreshFinishesFirst: Bool) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-sync-refund")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(revocationDate: Date(timeIntervalSince1970: 1_760_000_100))
+    let cached = MobileProTransactionRecord(
+      productID: refund.productID, transactionID: 202, originalTransactionID: 202,
+      purchaseDate: Date(timeIntervalSince1970: 1_760_000_200))
+    let client = MockMobileProStoreClient(
+      entitlementResult: .entitled(cached), restoreResult: .revoked(refund.revocationRecord()))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    var unlocked = false
+    controller.onEntitlementStatusChange = { if case .pro = $0 { unlocked = true } }
+    await client.armPurchaseGate()
+    let restore = Task { await controller.restorePurchases() }
+    await client.waitForPurchaseEntry()
+    await client.armRefreshGate()
+    let refresh = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    if refreshFinishesFirst {
+      await client.releaseRefreshGate()
+      await refresh.value
+    }
+    await client.emit(.verified(refund))
+    try await waitForDelivery { controller.snapshot.isVerifiedRevocation }
+    await client.releasePurchaseGate()
+    await restore.value
+    if !refreshFinishesFirst {
+      await client.releaseRefreshGate()
+      await refresh.value
+    }
+    #expect(!unlocked)
+    #expect(controller.snapshot.status == .revoked(refund.revocationRecord()))
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test("An explicit sync invalidates older checks, but cannot undo a concurrent repurchase")
+  @MainActor
+  func testConcurrentRestoreRefund() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-sync")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(
+      revocationDate: Date(timeIntervalSince1970: 1_760_000_100)
+    ).revocationRecord()
+    let active = MobileProTransactionRecord(
+      productID: refund.productID, transactionID: 202, originalTransactionID: 202,
+      purchaseDate: Date(timeIntervalSince1970: 1_760_000_200))
+    let client = MockMobileProStoreClient(
+      entitlementResult: .entitled(active), restoreResult: .revoked(refund))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await client.armRefreshGate()
+    let refresh = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await controller.restorePurchases()
+    await client.releaseRefreshGate()
+    await refresh.value
+    #expect(controller.snapshot.status == .revoked(refund))
+
+    // A check started before sync can still finish inside it with the old account's data.
+    await client.armRefreshGate()
+    let cached = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await client.armPurchaseGate()
+    let sync = Task { await controller.restorePurchases() }
+    await client.waitForPurchaseEntry()
+    await client.releaseRefreshGate()
+    await cached.value
+    #expect(controller.snapshot.status == .revoked(refund))
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+    await client.releasePurchaseGate()
+    await sync.value
+    #expect(controller.snapshot.status == .revoked(refund))
+
+    // A silent read alone cannot prove a new purchase across account sync.
+    // A verified transaction update can.
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    await client.armPurchaseGate()
+    let restore = Task { await controller.restorePurchases() }
+    await client.waitForPurchaseEntry()
+    await controller.refreshEntitlements()
+    #expect(controller.snapshot.status == .revoked(refund))
+    await client.emit(.verified(active))
+    try await waitForDelivery { controller.isProUnlocked }
+    await client.releasePurchaseGate()
+    await restore.value
+    #expect(controller.snapshot.status == .pro(active.unlockRecord))
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test("A silent recheck of an existing refund does not suppress repurchase feedback")
+  @MainActor
+  func testRepeatedRefundWhilePending() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-pending")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(revocationDate: Date()).revocationRecord()
+    let client = MockMobileProStoreClient(
+      purchaseOutcome: .pending, entitlementResult: .revoked(refund))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await controller.refreshEntitlements()
+    await client.armPurchaseGate()
+    let purchase = Task { await controller.purchase() }
+    await client.waitForPurchaseEntry()
+    await controller.refreshEntitlements()
+    await client.releasePurchaseGate()
+    await purchase.value
+    #expect(controller.snapshot.status == .pendingApproval)
+    #expect(controller.feedback == .pendingApproval)
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+
+    await client.armRefreshGate()
+    let cached = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await controller.purchase()
+    await client.releaseRefreshGate()
+    await cached.value
+    #expect(controller.snapshot.status == .pendingApproval)
+    #expect(controller.feedback == .pendingApproval)
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test("Re-reading a refund does not replace a changed-price warning")
+  @MainActor
+  func testDeferredRefreshAfterChangedPrice() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-price")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(revocationDate: Date()).revocationRecord()
+    let client = MockMobileProStoreClient(entitlementResult: .revoked(refund))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await controller.refreshEntitlements()
+    let quote = await client.product
+    await client.setPurchaseOutcome(.priceChanged(quote))
+    await client.armRefreshGate()
+    let refresh = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await client.armPurchaseGate()
+    let purchase = Task { await controller.purchase() }
+    await client.waitForPurchaseEntry()
+    await client.releaseRefreshGate()
+    await refresh.value
+    await client.releasePurchaseGate()
+    await purchase.value
+    #expect(controller.snapshot.status == .revoked(refund))
+    #expect(controller.product == quote)
+    guard case .failed = controller.feedback else {
+      Issue.record("The changed price must be reviewed before buying")
+      return
+    }
   }
 
   @Test("Restore handles entitled, nothing found, cancelled, and revoked")
@@ -706,7 +962,6 @@ struct Issue352MobileProEntitlementTests {
     controller.stopObservingTransactions()
     controller.startObservingTransactions()
     defer { controller.stopObservingTransactions() }
-    try await Task.sleep(for: .milliseconds(25))
 
     // Gate purchase so unrelated and unverified updates arrive mid-flight.
     await client.armPurchaseGate()
@@ -731,7 +986,10 @@ struct Issue352MobileProEntitlementTests {
     await client.emit(.verified(unrelatedTx))
     await client.emit(.verified(upgradedTx))
     await client.emit(.unverified("signature mismatch"))
-    try await Task.sleep(for: .milliseconds(25))
+    try await waitForDelivery {
+      if case .failed = controller.feedback { return true }
+      return false
+    }
 
     await client.releasePurchaseGate()
     await purchaseTask.value
