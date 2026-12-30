@@ -13,6 +13,14 @@ public enum BatchOperationKind: String, Codable, CaseIterable, Identifiable, Sen
   case moveData = "move_data"
   /// Removing torrents with or without deleting local files.
   case removal = "removal"
+  /// Pausing one or more torrents across servers.
+  case pause = "pause"
+  /// Resuming one or more torrents across servers.
+  case resume = "resume"
+  /// Verifying local data integrity for one or more torrents across servers.
+  case verify = "verify"
+  /// Reannouncing one or more torrents to trackers across servers.
+  case reannounce = "reannounce"
 
   /// Stable identifier matching the raw string value.
   public var id: String { rawValue }
@@ -35,6 +43,14 @@ public enum BatchOperationKind: String, Codable, CaseIterable, Identifiable, Sen
       return L10n.string("Move Data")
     case .removal:
       return L10n.string("Removal")
+    case .pause:
+      return L10n.string("Pause")
+    case .resume:
+      return L10n.string("Resume")
+    case .verify:
+      return L10n.string("Verify")
+    case .reannounce:
+      return L10n.string("Reannounce")
     }
   }
 
@@ -51,6 +67,14 @@ public enum BatchOperationKind: String, Codable, CaseIterable, Identifiable, Sen
       return "folder"
     case .removal:
       return "trash"
+    case .pause:
+      return "pause.circle"
+    case .resume:
+      return "play.circle"
+    case .verify:
+      return "checkmark.shield"
+    case .reannounce:
+      return "arrow.triangle.2.circlepath"
     }
   }
 }
@@ -149,6 +173,16 @@ public enum BatchFailureCategory: String, Codable, CaseIterable, Sendable {
   case validation
   /// PT Safe Mode guard blocked submission.
   case ptSafeBlocked = "pt_safe_blocked"
+  /// Hit & Run protection blocked pausing the torrent.
+  case hitAndRunProtected = "hr_protected"
+  /// Reannounce cooldown blocked sending another announce too soon.
+  case cooldownActive = "cooldown_active"
+  /// Server connection, generation, or target identity changed before dispatch.
+  case staleTarget = "stale_target"
+  /// Server was disconnected, unmonitored, or unavailable before dispatch.
+  case serverUnavailable = "server_unavailable"
+  /// Required safety metadata could not be verified before dispatch.
+  case unverifiedTarget = "unverified_target"
   /// Persisting operation evidence failed locally.
   case loggingFailed = "logging_failed"
   /// App closed or restarted while the operation was still requested.
@@ -168,7 +202,8 @@ public enum BatchFailureCategory: String, Codable, CaseIterable, Sendable {
     case .timeout, .network, .interrupted, .loggingFailed, .cancelled, .profileChanged, .unknown:
       return true
     case .unauthorized, .forbidden, .rpcRejected, .validation, .ptSafeBlocked,
-      .duplicate, .noChange, .missingItem:
+      .hitAndRunProtected, .cooldownActive, .staleTarget, .serverUnavailable,
+      .unverifiedTarget, .duplicate, .noChange, .missingItem:
       return false
     }
   }
@@ -194,6 +229,16 @@ public enum BatchFailureCategory: String, Codable, CaseIterable, Sendable {
       return L10n.string("Validation check failed")
     case .ptSafeBlocked:
       return L10n.string("Blocked by PT Safe Mode")
+    case .hitAndRunProtected:
+      return L10n.string("Blocked by Hit & Run protection")
+    case .cooldownActive:
+      return L10n.string("Reannounce cooldown active")
+    case .staleTarget:
+      return L10n.string("Server connection or target changed")
+    case .serverUnavailable:
+      return L10n.string("Server is disconnected or unavailable")
+    case .unverifiedTarget:
+      return L10n.string("Safety checks could not be verified")
     case .loggingFailed:
       return L10n.string("Could not record outcome locally")
     case .interrupted:

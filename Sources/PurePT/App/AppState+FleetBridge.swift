@@ -821,11 +821,11 @@ extension AppState {
     }
   }
 
-  private func isFleetProfileEligible(_ profileID: UUID) -> Bool {
+  func isFleetProfileEligible(_ profileID: UUID) -> Bool {
     serverCredentialFailures[profileID] == nil && !restoreSafetyHold.isProfileHeld(profileID)
   }
 
-  private func eligibleFleetProfiles() -> [ServerProfile] {
+  func eligibleFleetProfiles() -> [ServerProfile] {
     profiles.filter { isFleetProfileEligible($0.id) }
   }
 
