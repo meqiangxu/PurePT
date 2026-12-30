@@ -1,5 +1,46 @@
 import Foundation
 
+/// Error thrown when an upload succeeded paused but post-add setup or start was blocked.
+public struct PostAddOperationBlockedError: LocalizedError, Equatable, Sendable {
+  /// Identifier of the torrent already created in a paused state on the daemon.
+  public let torrentID: TorrentID
+  /// Redacted display name of the added torrent.
+  public let name: String
+  /// True when requested unwanted file selections were applied before blocking.
+  public let fileSelectionApplied: Bool
+  /// Redacted detail describing why the post-add step was blocked.
+  public let detail: String
+
+  /// Creates a post-add blocked error preserving the added torrent identifier.
+  public init(
+    torrentID: TorrentID,
+    name: String,
+    fileSelectionApplied: Bool,
+    detail: String
+  ) {
+    self.torrentID = torrentID
+    self.name = SensitiveTextRedactor.redactSensitiveText(name)
+    self.fileSelectionApplied = fileSelectionApplied
+    self.detail = SensitiveTextRedactor.redactSensitiveText(detail)
+  }
+
+  /// Localized, passkey-redacted description of the post-add interruption.
+  public var errorDescription: String? {
+    if fileSelectionApplied {
+      return L10n.format(
+        "Added paused with your selected files and priorities, but starting failed: %@",
+        detail
+      )
+    }
+    return L10n.format(
+      "Added \"%@\" stopped, but could not apply file selection: %@. "
+        + "Review the torrent's files before starting it.",
+      name,
+      detail
+    )
+  }
+}
+
 extension QBittorrentBackend {
   // MARK: - Torrent Mutations
 
@@ -151,11 +192,22 @@ extension QBittorrentBackend {
         throw TransmissionRPCError.profileChanged
       }
       if !paused {
-        try await performStartOrStop(
-          ids: [effectiveTargetID],
-          isStart: true,
-          expectedEpoch: expectedEpoch
-        )
+        do {
+          try await performStartOrStop(
+            ids: [effectiveTargetID],
+            isStart: true,
+            expectedEpoch: expectedEpoch
+          )
+        } catch TransmissionRPCError.profileChanged
+          where profileEpoch == expectedEpoch && BackendProfileBinding.submissionAllowed != nil
+        {
+          throw PostAddOperationBlockedError(
+            torrentID: effectiveTargetID,
+            name: displayName,
+            fileSelectionApplied: true,
+            detail: L10n.string("Server profile changed while the RPC request was in flight.")
+          )
+        }
       }
     }
 
@@ -1361,11 +1413,13 @@ extension QBittorrentBackend {
     }
     let patches: [QBittorrentTorrentPatch]
     do {
-      patches = try await fetchTorrentInfoPatches(
-        hashes: queryHashes,
-        expectedEpoch: expectedEpoch,
-        observeShareLimits: false
-      )
+      patches = try await BackendProfileBinding.$submissionAllowed.withValue(nil) {
+        try await fetchTorrentInfoPatches(
+          hashes: queryHashes,
+          expectedEpoch: expectedEpoch,
+          observeShareLimits: false
+        )
+      }
     } catch is CancellationError {
       throw CancellationError()
     } catch TransmissionRPCError.profileChanged {
@@ -1432,6 +1486,7 @@ extension QBittorrentBackend {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
+    var lastTargetID = canonicalID
     do {
       do {
         try await applyUnwantedFilesWithRetry(
@@ -1447,6 +1502,7 @@ extension QBittorrentBackend {
         }
         let truncated = String(hash.prefix(40))
         if let truncatedID = TorrentID(validating: truncated) {
+          lastTargetID = truncatedID
           try await applyUnwantedFilesWithRetry(
             torrentID: truncatedID,
             metadata: metadata,
@@ -1462,11 +1518,21 @@ extension QBittorrentBackend {
     } catch TransmissionRPCError.profileChanged {
       // A confirmed add already succeeded paused. A refreshed session can block
       // file setup without changing which profile acknowledged the upload.
-      guard profileEpoch == expectedEpoch,
+      if profileEpoch == expectedEpoch,
         let confirmed = BackendProfileBinding.confirmedSession, sessionSyncState != confirmed
-      else { throw TransmissionRPCError.profileChanged }
-      throw TransmissionRPCError.addedTorrentFileSelectionFailed(
-        name: displayName, detail: L10n.string("Server Changed"))
+      {
+        throw TransmissionRPCError.addedTorrentFileSelectionFailed(
+          name: displayName, detail: L10n.string("Server Changed"))
+      }
+      if profileEpoch == expectedEpoch, BackendProfileBinding.submissionAllowed != nil {
+        throw PostAddOperationBlockedError(
+          torrentID: lastTargetID,
+          name: displayName,
+          fileSelectionApplied: false,
+          detail: L10n.string("Server profile changed while the RPC request was in flight.")
+        )
+      }
+      throw TransmissionRPCError.profileChanged
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw TransmissionRPCError.addedTorrentFileSelectionFailed(

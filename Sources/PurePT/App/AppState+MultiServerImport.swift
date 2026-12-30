@@ -139,7 +139,7 @@ extension AppState {
       .filter(\.isIncluded)
       .map(\.serverID)
     let draftsSnapshot = fleetBridge.multiServerImportDrafts
-    let configSnapshot = fleetBridge.multiServerImportConfig
+    let configSnapshot = currentMultiServerImportConfig()
     let profilesSnapshot = profiles
     let heldIDs = Set(profilesSnapshot.filter { isServerHeldForRouting($0.id) }.map(\.id))
     let baselines = serverIdentitiesByProfileID
@@ -349,7 +349,7 @@ extension AppState {
     fleetBridge.multiServerImportProbeGeneration &+= 1
     fleetBridge.isMultiServerImportExecuting = true
 
-    let config = fleetBridge.multiServerImportConfig
+    let config = currentMultiServerImportConfig()
     let dependencies = MultiServerImportDependencies(
       resolveServer: { [weak self] serverID in
         await MainActor.run { () -> MultiServerImportResolvedServer? in
@@ -381,7 +381,12 @@ extension AppState {
         }
       },
       logStore: batchOperationLogStore,
-      nowProvider: nowProvider
+      nowProvider: nowProvider,
+      isPTSafeModeEnabled: { [weak self] in
+        await MainActor.run { () -> Bool in
+          self?.ptSafeModeEnabled ?? true
+        }
+      }
     )
 
     let task = Task { @MainActor [weak self] () -> MultiServerImportExecutionResult in
@@ -441,11 +446,33 @@ extension AppState {
     return result
   }
 
+  private func currentMultiServerImportConfig() -> MultiServerImportConfig {
+    let base = fleetBridge.multiServerImportConfig
+    guard base.ptSafeModeEnabled != ptSafeModeEnabled else {
+      return base
+    }
+    let updated = MultiServerImportConfig(
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      enforcePTSafeModeIfUnsafe: base.enforcePTSafeModeIfUnsafe,
+      trackerProfiles: base.trackerProfiles,
+      trackerProfilesUnreadable: base.trackerProfilesUnreadable,
+      hitAndRunPolicy: base.hitAndRunPolicy,
+      defaultPaused: base.defaultPaused,
+      defaultDownloadDir: base.defaultDownloadDir,
+      defaultCategory: base.defaultCategory,
+      defaultLabels: base.defaultLabels,
+      requestTimeout: base.requestTimeout
+    )
+    fleetBridge.multiServerImportConfig = updated
+    return updated
+  }
+
   private func rebuildMultiServerImportPlan() {
     guard let source = fleetBridge.multiServerImportSource else {
       fleetBridge.multiServerImportPlan = nil
       return
     }
+    let config = currentMultiServerImportConfig()
     var probes = fleetBridge.multiServerImportProbes
     for profile in profiles where probes[profile.id] == nil {
       probes[profile.id] = MultiServerImportServerProbe(
@@ -461,7 +488,7 @@ extension AppState {
       drafts: fleetBridge.multiServerImportDrafts,
       probesByServerID: probes,
       allServers: profiles,
-      config: fleetBridge.multiServerImportConfig,
+      config: config,
       now: nowProvider()
     )
   }
