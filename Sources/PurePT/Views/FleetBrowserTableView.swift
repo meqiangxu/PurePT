@@ -161,7 +161,10 @@ struct FleetBrowserTableView: View {
     }
     .task(id: filter) { [requestedFilter = filter] in
       guard appState.isFleetOverviewActive, appState.fleetOverviewTab == .torrents else { return }
-      guard coordinator.lastDatasetKey != nil else { return }
+      guard coordinator.lastDatasetKey != nil else {
+        coordinator.recordPendingFilter(requestedFilter)
+        return
+      }
       await coordinator.refilter(
         filter: requestedFilter,
         isCurrent: {

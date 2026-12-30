@@ -721,6 +721,362 @@ struct Issue337FleetBrowserAppTests {
     #expect(coordinator.rows.map(\.connectionGeneration) == [2])
     #expect(coordinator.rows.map(\.summary.name) == ["Beta-NewGen"])
   }
+
+  @Test(
+    "Issue #525: first build applies filter changed via currentFilter without refilter call")
+  @MainActor
+  func firstBuildAppliesCurrentFilterChangeWithoutRefilter() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue525.currentfilter")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, server, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Alpha Release",
+      betaName: "Beta Release"
+    )
+    let now = Date()
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha Release" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta Release" }?.id)
+
+    let coordinator = FleetBrowserCoordinator()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let rebuildGate = AsyncGate()
+    let filterCalls = FilterCallRecorder()
+    var liveFilter = FleetBrowserFilter.defaultFilter
+
+    // Pre-select both rows to assert selection actions only see filtered visible rows.
+    coordinator.selection = [alphaID, betaID]
+
+    #expect(coordinator.lastDatasetKey == nil)
+    let rebuildTask = Task {
+      await coordinator.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { liveFilter },
+        runner: { _, filter in
+          await rebuildGate.wait()
+          return (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+        },
+        filterRunner: { dataset, filter in
+          await filterCalls.record(filter)
+          return FleetBrowserEngine.filterAndSort(dataset: dataset, filter: filter)
+        }
+      )
+    }
+
+    await rebuildGate.waitUntilEntered()
+    // Simulate typing into the search bar during the first build without calling refilter().
+    liveFilter = FleetBrowserFilter(query: "Beta")
+    await rebuildGate.open()
+    await rebuildTask.value
+
+    #expect(coordinator.lastDatasetKey == key)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta Release"])
+    #expect(coordinator.visibleSelectedRows.map(\.summary.name) == ["Beta Release"])
+    #expect(coordinator.visibleRow(for: alphaID) == nil)
+    #expect(coordinator.visibleRow(for: betaID)?.summary.name == "Beta Release")
+    #expect(await filterCalls.queries() == ["Beta"])
+    _ = server
+  }
+
+  @Test(
+    "Issue #525: first build applies queued pending filter and skips redundant revert")
+  @MainActor
+  func firstBuildPendingFilterAndRevertSkip() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue525.pending")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Alpha Release",
+      betaName: "Beta Release"
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+
+    // Case 1: recordPendingFilter applies when currentFilter is nil (matching early-exit path).
+    let coordinator1 = FleetBrowserCoordinator()
+    let gate1 = AsyncGate()
+    let calls1 = FilterCallRecorder()
+    let rebuild1 = Task {
+      await coordinator1.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: nil,
+        runner: { _, filter in
+          await gate1.wait()
+          return (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+        },
+        filterRunner: { dataset, filter in
+          await calls1.record(filter)
+          return FleetBrowserEngine.filterAndSort(dataset: dataset, filter: filter)
+        }
+      )
+    }
+    await gate1.waitUntilEntered()
+    coordinator1.recordPendingFilter(FleetBrowserFilter(query: "Alpha"))
+    await gate1.open()
+    await rebuild1.value
+
+    #expect(coordinator1.rows.map(\.summary.name) == ["Alpha Release"])
+    #expect(await calls1.queries() == ["Alpha"])
+
+    // Case 2: changing filter and reverting back to default skips redundant refiltering.
+    let coordinator2 = FleetBrowserCoordinator()
+    let gate2 = AsyncGate()
+    let calls2 = FilterCallRecorder()
+    var liveFilter2 = FleetBrowserFilter.defaultFilter
+    let rebuild2 = Task {
+      await coordinator2.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { liveFilter2 },
+        runner: { _, filter in
+          await gate2.wait()
+          return (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+        },
+        filterRunner: { dataset, filter in
+          await calls2.record(filter)
+          return FleetBrowserEngine.filterAndSort(dataset: dataset, filter: filter)
+        }
+      )
+    }
+    await gate2.waitUntilEntered()
+    liveFilter2 = FleetBrowserFilter(query: "Beta")
+    coordinator2.recordPendingFilter(liveFilter2)
+    liveFilter2 = .defaultFilter
+    coordinator2.recordPendingFilter(liveFilter2)
+    await gate2.open()
+    await rebuild2.value
+
+    #expect(coordinator2.rows.count == 2)
+    #expect(await calls2.queries().isEmpty)
+  }
+
+  @Test("Issue #525: first build applies non-query filter change and handles nil filter result")
+  @MainActor
+  func firstBuildNonQueryFilterAndNilResult() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue525.nonquery")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Healthy",
+      betaName: "Broken",
+      betaHasError: true
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+
+    // Non-query filter (errorsOnly) changed during first build.
+    let coordinator1 = FleetBrowserCoordinator()
+    let gate1 = AsyncGate()
+    var liveFilter = FleetBrowserFilter.defaultFilter
+    let rebuild1 = Task {
+      await coordinator1.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { liveFilter },
+        runner: { _, filter in
+          await gate1.wait()
+          return (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+        }
+      )
+    }
+    await gate1.waitUntilEntered()
+    liveFilter.errorsOnly = true
+    await gate1.open()
+    await rebuild1.value
+
+    #expect(coordinator1.rows.map(\.summary.name) == ["Broken"])
+
+    // Filter runner returning nil stops cleanly without looping.
+    let coordinator2 = FleetBrowserCoordinator()
+    let gate2 = AsyncGate()
+    let nilCalls = FilterCallRecorder()
+    var failingFilter = FleetBrowserFilter.defaultFilter
+    let rebuild2 = Task {
+      await coordinator2.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { failingFilter },
+        runner: { _, filter in
+          await gate2.wait()
+          return (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+        },
+        filterRunner: { _, filter in
+          await nilCalls.record(filter)
+          return nil
+        }
+      )
+    }
+    await gate2.waitUntilEntered()
+    failingFilter = FleetBrowserFilter(query: "Broken")
+    await gate2.open()
+    await rebuild2.value
+
+    #expect(coordinator2.lastDatasetKey == key)
+    #expect(!coordinator2.isLoading)
+    #expect(await nilCalls.queries() == ["Broken"])
+  }
+
+  @Test("Issue #525: rapid edits exceeding rebuild refilter cap still converge via catch-up")
+  @MainActor
+  func firstBuildRapidEditsConvergeAfterCap() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue525.rapid")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Beta-Old",
+      betaName: "Beta-Final"
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let rebuildGate = AsyncGate()
+    let stepGates = (0..<3).map { _ in AsyncGate() }
+    let finalFilterDone = AsyncGate()
+    let recorder = FilterCallRecorder()
+    let sequence = ["B", "Be", "Bet", "Beta-Final"]
+    var liveFilter = FleetBrowserFilter.defaultFilter
+
+    let rebuildTask = Task {
+      await coordinator.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { liveFilter },
+        runner: { _, filter in
+          await rebuildGate.wait()
+          return (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+        },
+        filterRunner: { dataset, filter in
+          let idx = await recorder.record(filter)
+          if idx <= stepGates.count {
+            await stepGates[idx - 1].wait()
+          }
+          let result = FleetBrowserEngine.filterAndSort(dataset: dataset, filter: filter)
+          if idx == sequence.count {
+            await finalFilterDone.open()
+          }
+          return result
+        }
+      )
+    }
+
+    await rebuildGate.waitUntilEntered()
+    liveFilter = FleetBrowserFilter(query: sequence[0])
+    let stepTask = Task { @MainActor in
+      // Advance the live filter while each refilter attempt is paused so the 3-attempt cap is hit.
+      for step in 1..<sequence.count {
+        await stepGates[step - 1].waitUntilEntered()
+        liveFilter = FleetBrowserFilter(query: sequence[step])
+        await stepGates[step - 1].open()
+      }
+    }
+    await rebuildGate.open()
+    await rebuildTask.value
+    await stepTask.value
+    await finalFilterDone.wait()
+    // Let the MainActor catch-up task commit after returning from filterRunner.
+    let deadline = ContinuousClock.now + .seconds(2)
+    while coordinator.rows.map(\.summary.name) != ["Beta-Final"],
+      ContinuousClock.now < deadline
+    {
+      await Task.yield()
+    }
+
+    #expect(await recorder.queries() == sequence)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta-Final"])
+  }
+
+  @MainActor
+  private func makeTwoRowBrowserFixture(
+    defaults: UserDefaults,
+    alphaName: String,
+    betaName: String,
+    betaHasError: Bool = false
+  ) throws -> (AppState, ServerProfile, FleetBrowserDataset) {
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let now = Date()
+    let hashA = TorrentID("4444444444444444444444444444444444444444")
+    let hashB = TorrentID("5555555555555555555555555555555555555555")
+    let ds = try #require(
+      FleetBrowserEngine.buildDataset(from: [
+        FleetBrowserServerInput(
+          snapshot: FleetServerSnapshot(
+            id: server.id,
+            profileName: server.name,
+            displayAddress: server.displayAddress,
+            isSelected: true,
+            isMonitoringEnabled: true,
+            health: .healthy,
+            isConnected: true,
+            downloadSpeed: 0,
+            uploadSpeed: 0,
+            activeTorrentCount: 0,
+            totalTorrentCount: 2,
+            errorTorrentCount: betaHasError ? 1 : 0,
+            isPTSafe: true,
+            lastUpdatedAt: now,
+            connectionGeneration: 1,
+            torrentSummaries: [
+              FleetTorrentSummary(
+                id: hashA,
+                name: alphaName,
+                status: .seed,
+                percentDone: 1.0,
+                totalSize: 100,
+                rateDownload: 0,
+                rateUpload: 0,
+                hasError: false
+              ),
+              FleetTorrentSummary(
+                id: hashB,
+                name: betaName,
+                status: .seed,
+                percentDone: 1.0,
+                totalSize: 200,
+                rateDownload: 0,
+                rateUpload: 0,
+                hasError: betaHasError
+              ),
+            ]
+          ),
+          connectionToken: server.fleetConnectionToken,
+          connectionGeneration: 1,
+          availability: .live
+        )
+      ])
+    )
+    return (state, server, ds)
+  }
+}
+
+private actor FilterCallRecorder {
+  private var recorded: [FleetBrowserFilter] = []
+
+  @discardableResult
+  func record(_ filter: FleetBrowserFilter) -> Int {
+    recorded.append(filter)
+    return recorded.count
+  }
+
+  func queries() -> [String] {
+    recorded.map(\.query)
+  }
 }
 
 private actor AsyncGate {
