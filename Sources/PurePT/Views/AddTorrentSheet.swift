@@ -412,6 +412,37 @@ enum AddTorrentSheetPolicy {
     }
   }
 
+  /// Tracks which browser handoff overrides are bound to a supplied source input.
+  struct PrefillOverrideBinding: Equatable, Sendable {
+    var source: String?
+    var ownsPausedState: Bool = false
+
+    static func normalizedSource(_ rawSource: String?) -> String? {
+      guard let trimmed = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !trimmed.isEmpty
+      else {
+        return nil
+      }
+      return trimmed
+    }
+
+    init(source: String? = nil, ownsPausedState: Bool = false) {
+      self.source = Self.normalizedSource(source)
+      self.ownsPausedState = ownsPausedState
+    }
+
+    func shouldClear(forMagnetInput newValue: String) -> Bool {
+      guard let source else { return false }
+      return Self.normalizedSource(newValue) != source
+    }
+  }
+
+  /// Reports which state groups were cleared while applying a magnet/URL input change.
+  struct MagnetInputChangeResult: Equatable, Sendable {
+    let clearedTarget: Bool
+    let clearedPrefillOverrides: Bool
+  }
+
   /// Updates `magnetInput` and clears `explicitTargetChoice` when its bound source changes.
   ///
   /// Also clears unconditionally when `forceClearTarget` is true (such as on a paste button click).
@@ -439,6 +470,45 @@ enum AddTorrentSheetPolicy {
     }
     explicitTargetChoice = nil
     return true
+  }
+
+  /// Updates `magnetInput`, clears any stale explicit target choice, and drops source-bound
+  /// browser handoff overrides when the supplied source is replaced.
+  @discardableResult
+  static func applyMagnetInputChange(
+    _ newValue: String,
+    forceClearTarget: Bool = false,
+    magnetInput: inout String,
+    explicitTargetChoice: inout ExplicitTargetChoice?,
+    prefillBinding: inout PrefillOverrideBinding,
+    explicitServerOverride: inout String?,
+    explicitCategoryOverride: inout String?,
+    explicitPausedOverride: inout Bool?,
+    startPaused: inout Bool
+  ) -> MagnetInputChangeResult {
+    let clearedTarget = applyMagnetInputChange(
+      newValue,
+      forceClearTarget: forceClearTarget,
+      magnetInput: &magnetInput,
+      explicitTargetChoice: &explicitTargetChoice
+    )
+    guard prefillBinding.shouldClear(forMagnetInput: newValue) else {
+      return MagnetInputChangeResult(
+        clearedTarget: clearedTarget,
+        clearedPrefillOverrides: false
+      )
+    }
+    explicitServerOverride = nil
+    explicitCategoryOverride = nil
+    if prefillBinding.ownsPausedState {
+      explicitPausedOverride = nil
+      startPaused = false
+    }
+    prefillBinding = PrefillOverrideBinding()
+    return MagnetInputChangeResult(
+      clearedTarget: clearedTarget,
+      clearedPrefillOverrides: true
+    )
   }
 
   /// Clears state derived from an explicit per-import target choice when resetting back to a
@@ -1020,6 +1090,7 @@ struct AddTorrentSheet: View {
   @State private var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
   @State private var explicitCategoryOverride: String?
   @State private var explicitPausedOverride: Bool?
+  @State private var prefillOverrideBinding = AddTorrentSheetPolicy.PrefillOverrideBinding()
 
   private var currentTrackerInputs: [String] {
     switch mode {
@@ -1208,13 +1279,18 @@ struct AddTorrentSheet: View {
 
   private func clearPrefillOverrides() {
     let hadExplicitTarget = explicitTargetChoice != nil
+    if prefillOverrideBinding.ownsPausedState {
+      startPaused = false
+    }
+    prefillOverrideBinding = AddTorrentSheetPolicy.PrefillOverrideBinding()
     explicitServerOverride = nil
     explicitCategoryOverride = nil
     explicitPausedOverride = nil
     if hadExplicitTarget {
       clearExplicitTargetServer()
     }
-    downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: initialAutoFillDownloadDir())
+    let fallbackDir = routingTargetPlan != nil ? initialAutoFillDownloadDir() : ""
+    downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: fallbackDir)
   }
 
   private func resetTargetStateAfterClearingExplicitTarget(
@@ -1258,13 +1334,22 @@ struct AddTorrentSheet: View {
 
   private func applyMagnetInputChange(_ newValue: String, forceClearTarget: Bool = false) {
     let previousTarget = directoryTarget
-    let cleared = AddTorrentSheetPolicy.applyMagnetInputChange(
+    let outcome = AddTorrentSheetPolicy.applyMagnetInputChange(
       newValue,
       forceClearTarget: forceClearTarget,
       magnetInput: &magnetInput,
-      explicitTargetChoice: &explicitTargetChoice
+      explicitTargetChoice: &explicitTargetChoice,
+      prefillBinding: &prefillOverrideBinding,
+      explicitServerOverride: &explicitServerOverride,
+      explicitCategoryOverride: &explicitCategoryOverride,
+      explicitPausedOverride: &explicitPausedOverride,
+      startPaused: &startPaused
     )
-    if cleared {
+    if outcome.clearedPrefillOverrides {
+      let fallbackDir = routingTargetPlan != nil ? initialAutoFillDownloadDir() : ""
+      downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: fallbackDir)
+    }
+    if outcome.clearedTarget || outcome.clearedPrefillOverrides {
       resetTargetStateAfterClearingExplicitTarget(previousTarget: previousTarget)
     }
     if forceClearTarget {
@@ -1333,6 +1418,7 @@ struct AddTorrentSheet: View {
       set: { newValue in
         startPaused = newValue
         explicitPausedOverride = newValue
+        prefillOverrideBinding.ownsPausedState = false
       }
     )
   }
@@ -2841,6 +2927,10 @@ struct AddTorrentSheet: View {
     }
     explicitCategoryOverride = prefill.category
     explicitPausedOverride = prefill.startPaused
+    prefillOverrideBinding = AddTorrentSheetPolicy.PrefillOverrideBinding(
+      source: prefill.sourceURL,
+      ownsPausedState: prefill.startPaused != nil
+    )
     let prefillTargetPlan = routingDecision(
       entryPoint: .browserHandoff,
       explicitDownloadDir: nil,
