@@ -872,6 +872,10 @@ extension AppState {
 
       recordThroughputSample(at: now)
       lastSuccessfulRefreshAt = now
+      let observedRotation = await client.sessionSyncState.rotationCount
+      if !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration {
+        noteActiveBackendSessionRotation(observedRotation, for: selectedProfileID)
+      }
 
       if ptSafeModeEnabled, sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)

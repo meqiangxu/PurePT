@@ -116,10 +116,36 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case quickSwitcher
 }
 
+enum FleetOverviewTab: String, CaseIterable, Identifiable, Equatable, Sendable {
+  case overview
+  case torrents
+
+  var id: String { rawValue }
+}
+
 struct PendingFleetJumpTarget: Equatable, Sendable {
   let profileID: UUID
   let torrentID: TorrentID
   let openInspector: Bool
+  let expectedConnectionToken: String?
+  let expectedConnectionGeneration: UInt64?
+  let expectedFallbackName: String?
+
+  init(
+    profileID: UUID,
+    torrentID: TorrentID,
+    openInspector: Bool,
+    expectedConnectionToken: String? = nil,
+    expectedConnectionGeneration: UInt64? = nil,
+    expectedFallbackName: String? = nil
+  ) {
+    self.profileID = profileID
+    self.torrentID = torrentID
+    self.openInspector = openInspector
+    self.expectedConnectionToken = expectedConnectionToken
+    self.expectedConnectionGeneration = expectedConnectionGeneration
+    self.expectedFallbackName = expectedFallbackName
+  }
 }
 
 enum PendingPauseConfirmation: Identifiable, Equatable, Sendable {

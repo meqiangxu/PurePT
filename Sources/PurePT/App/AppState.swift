@@ -142,6 +142,7 @@ final class AppState {
   var trackerProfiles: [TrackerProfile] {
     didSet {
       if trackerProfiles != oldValue {
+        trackerProfilesRevision &+= 1
         reclaimInputsRevision &+= 1
         cachedReclaimReport = nil
         cancelActiveReclaimReportBuild()
@@ -404,6 +405,10 @@ final class AppState {
     get { fleetBridge.isFleetOverviewActive }
     set { fleetBridge.isFleetOverviewActive = newValue }
   }
+  var fleetOverviewTab: FleetOverviewTab {
+    get { fleetBridge.fleetOverviewTab }
+    set { fleetBridge.fleetOverviewTab = newValue }
+  }
   var isQuickSwitcherPresented: Bool {
     get { fleetBridge.isQuickSwitcherPresented }
     set { fleetBridge.isQuickSwitcherPresented = newValue }
@@ -439,6 +444,18 @@ final class AppState {
     get { fleetBridge.fleetActivityRevision }
     set { fleetBridge.fleetActivityRevision = newValue }
   }
+  var fleetBrowserRevision: UInt64 {
+    get { fleetBridge.fleetBrowserRevision }
+    set { fleetBridge.fleetBrowserRevision = newValue }
+  }
+  var fleetBrowserRateRevision: UInt64 {
+    get { fleetBridge.fleetBrowserRateRevision }
+    set { fleetBridge.fleetBrowserRateRevision = newValue }
+  }
+  var trackerProfilesRevision: UInt64 {
+    get { fleetBridge.trackerProfilesRevision }
+    set { fleetBridge.trackerProfilesRevision = newValue }
+  }
   var pendingJumpTarget: PendingFleetJumpTarget? {
     get { fleetBridge.pendingJumpTarget }
     set { fleetBridge.pendingJumpTarget = newValue }
@@ -458,6 +475,30 @@ final class AppState {
   var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] {
     get { fleetBridge.lastAppliedFleetSequenceByProfileID }
     set { fleetBridge.lastAppliedFleetSequenceByProfileID = newValue }
+  }
+  var lastAppliedFleetGenerationByProfileID: [UUID: UInt64] {
+    get { fleetBridge.lastAppliedFleetGenerationByProfileID }
+    set { fleetBridge.lastAppliedFleetGenerationByProfileID = newValue }
+  }
+  var minAcceptedFleetGenerationByProfileID: [UUID: UInt64] {
+    get { fleetBridge.minAcceptedFleetGenerationByProfileID }
+    set { fleetBridge.minAcceptedFleetGenerationByProfileID = newValue }
+  }
+  var pendingFleetResetProfileIDs: Set<UUID> {
+    get { fleetBridge.pendingFleetResetProfileIDs }
+    set { fleetBridge.pendingFleetResetProfileIDs = newValue }
+  }
+  var fleetProfileGenerationByID: [UUID: UInt64] {
+    get { fleetBridge.fleetProfileGenerationByID }
+    set { fleetBridge.fleetProfileGenerationByID = newValue }
+  }
+  var fleetProfileTokenByID: [UUID: String] {
+    get { fleetBridge.fleetProfileTokenByID }
+    set { fleetBridge.fleetProfileTokenByID = newValue }
+  }
+  var fleetSessionRotationByID: [UUID: Int] {
+    get { fleetBridge.fleetSessionRotationByID }
+    set { fleetBridge.fleetSessionRotationByID = newValue }
   }
   var lastSuccessfulRefreshAt: Date? {
     get { fleetBridge.lastSuccessfulRefreshAt }

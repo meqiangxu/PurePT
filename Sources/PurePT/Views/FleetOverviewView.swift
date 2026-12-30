@@ -92,26 +92,42 @@ struct FleetOverviewView: View {
   }
 
   var body: some View {
+    @Bindable var state = appState
     let aggregate = appState.fleetAggregate
     let telemetryList = appState.fleetTelemetryList
 
-    ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
+    VStack(spacing: 0) {
+      if appState.fleetOverviewTab == .torrents {
         headerBar(aggregate: aggregate)
-        aggregateSummaryRow(aggregate: aggregate)
-        serversSection(telemetryList: telemetryList)
-        crossServerSearchSection
+          .padding(.horizontal, 20)
+          .padding(.top, 16)
+          .padding(.bottom, 12)
+        Divider()
+        FleetBrowserTableView()
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            headerBar(aggregate: aggregate)
+            aggregateSummaryRow(aggregate: aggregate)
+            serversSection(telemetryList: telemetryList)
+            crossServerSearchSection
+          }
+          .padding(20)
+        }
       }
-      .padding(20)
     }
     .background(Color(nsColor: .windowBackgroundColor))
     .task(id: searchTaskKey) { [key = searchTaskKey] in
-      guard appState.isFleetOverviewActive else { return }
+      guard appState.isFleetOverviewActive, appState.fleetOverviewTab == .overview else { return }
       await Self.performFleetSearch(
         coordinator: searchCoordinator,
         key: key,
         appState: appState,
-        isCurrent: { appState.isFleetOverviewActive && searchTaskKey == key }
+        isCurrent: {
+          appState.isFleetOverviewActive
+            && appState.fleetOverviewTab == .overview
+            && searchTaskKey == key
+        }
       )
     }
     .onChange(of: appState.profiles) { _, newProfiles in
@@ -122,7 +138,8 @@ struct FleetOverviewView: View {
   }
 
   private func headerBar(aggregate: FleetAggregateSummary) -> some View {
-    HStack(alignment: .center, spacing: 12) {
+    @Bindable var state = appState
+    return HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text("Fleet Overview")
           .font(.title2.weight(.semibold))
@@ -139,6 +156,15 @@ struct FleetOverviewView: View {
       }
 
       Spacer()
+
+      Picker(L10n.string("Fleet View"), selection: $state.fleetOverviewTab) {
+        Text(L10n.string("Overview")).tag(FleetOverviewTab.overview)
+        Text(L10n.string("All Torrents")).tag(FleetOverviewTab.torrents)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .frame(width: 190)
+      .accessibilityLabel(L10n.string("Fleet view mode"))
 
       Button {
         appState.openQuickSwitcher()
@@ -419,6 +445,14 @@ struct FleetOverviewView: View {
 
         Toggle("Errors Only", isOn: $errorsOnly)
           .toggleStyle(.checkbox)
+
+        Button {
+          appState.fleetOverviewTab = .torrents
+        } label: {
+          Label(L10n.string("Browse in Table"), systemImage: "tablecells")
+        }
+        .controlSize(.small)
+        .accessibilityHint(L10n.string("Opens the sortable cross-server torrent table"))
       }
 
       HStack(spacing: 8) {
