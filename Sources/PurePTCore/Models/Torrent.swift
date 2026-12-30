@@ -633,6 +633,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var peersConnected = true
     var completion = true
     var category = true
+    var labels = true
   }
 
   var telemetry = TelemetryAvailability()
@@ -933,8 +934,9 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     trackerStats = wireTrackers ?? []
     files = try c.decodeIfPresent([TorrentFile].self, forKey: .files) ?? []
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
-    let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
-    labels = TorrentLabelUtility.normalizeList(rawLabels)
+    let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels)
+    telemetry.labels = rawLabels != nil
+    labels = TorrentLabelUtility.normalizeList(rawLabels ?? [])
     let wireCategory = try c.decodeIfPresent(String.self, forKey: .category)
     telemetry.category = wireCategory != nil
     category = TorrentCategoryUtility.normalizeName(wireCategory)
@@ -1008,7 +1010,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     if telemetry.trackerStats { try c.encode(trackerStats, forKey: .trackerStats) }
     try c.encode(files, forKey: .files)
     try c.encode(fileStats, forKey: .fileStats)
-    try c.encode(labels, forKey: .labels)
+    if telemetry.labels { try c.encode(labels, forKey: .labels) }
     if telemetry.category { try c.encode(category ?? "", forKey: .category) }
     try c.encodeIfPresent(autoManaged, forKey: .autoManaged)
     try c.encode(hashString, forKey: .hashString)
@@ -1337,6 +1339,11 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     telemetry.peersConnected
   }
 
+  /// True when the torrent carries explicit label list evidence from the daemon.
+  public var hasLabelsEvidence: Bool {
+    telemetry.labels
+  }
+
   /// Returns `true` when non-volatile fleet browser fields and evidence flags match `other`.
   public func fleetBrowserStructuralFieldsMatch(_ other: Torrent) -> Bool {
     category == other.category
@@ -1469,6 +1476,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     if rateDownload != nil { copy.telemetry.download = true }
     if rateUpload != nil { copy.telemetry.upload = true }
     if category != nil { copy.telemetry.category = true }
+    if labels != nil { copy.telemetry.labels = true }
     return copy
   }
 }

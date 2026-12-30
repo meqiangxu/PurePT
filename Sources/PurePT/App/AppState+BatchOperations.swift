@@ -271,6 +271,62 @@ extension AppState {
     }
   }
 
+  private struct FreshUndoTorrentFetch: Sendable {
+    let uniqueByID: [TorrentID: Torrent]
+    let unverifiedIDs: Set<TorrentID>
+  }
+
+  private struct LabelUndoGroupEntry {
+    let undoItem: BatchOperationItem
+    let originalItemID: UUID
+    let torrentID: TorrentID
+    let expectedCurrentLabels: [String]
+  }
+
+  private static func undoSkipFailureCategory(
+    for reason: BatchLabelUndoBlockReason?
+  ) -> BatchFailureCategory {
+    switch reason {
+    case .torrentMissing:
+      return .missingItem
+    case .stateDiverged, .torrentIdentityChanged, .alreadyUndone, .notConfirmed:
+      return .staleTarget
+    case .serverMissing, .serverIdentityChanged, .engineUnsupported:
+      return .profileChanged
+    default:
+      return .unverifiedTarget
+    }
+  }
+
+  private func fetchFreshUndoTorrents(
+    ids: [TorrentID],
+    epoch: Int
+  ) async throws -> FreshUndoTorrentFetch {
+    var seen = Set<TorrentID>()
+    let uniqueIDs = ids.filter { seen.insert($0).inserted }
+    guard !uniqueIDs.isEmpty else {
+      return FreshUndoTorrentFetch(uniqueByID: [:], unverifiedIDs: [])
+    }
+    let fetched = try await withBoundClient(for: epoch) { client in
+      try await DaemonSafetyOperations.fetchFreshTorrentsForLabels(
+        ids: uniqueIDs,
+        using: client
+      )
+    }
+    let grouped = Dictionary(grouping: fetched, by: \.id)
+    var uniqueByID: [TorrentID: Torrent] = [:]
+    uniqueByID.reserveCapacity(grouped.count)
+    var unverifiedIDs = Set<TorrentID>()
+    for (id, matches) in grouped {
+      if matches.count == 1, let only = matches.first, only.hasLabelsEvidence {
+        uniqueByID[id] = only
+      } else {
+        unverifiedIDs.insert(id)
+      }
+    }
+    return FreshUndoTorrentFetch(uniqueByID: uniqueByID, unverifiedIDs: unverifiedIDs)
+  }
+
   private func performSerializedLabelUndo(
     preview: BatchLabelUndoPreview,
     epoch: Int
@@ -291,7 +347,7 @@ extension AppState {
       )
       return false
     }
-    guard let authoritativeTorrents = authoritativeLiveTorrents(for: originalRecord.serverID),
+    guard authoritativeLiveTorrents(for: originalRecord.serverID) != nil,
       supportsLabels
     else {
       showNotice(
@@ -301,12 +357,57 @@ extension AppState {
       return false
     }
 
-    // Re-evaluate eligibility immediately before dispatch to guard against out-of-band edits.
+    let candidateIDs = preview.eligibleItems.map(\.torrentID)
+    guard !candidateIDs.isEmpty else {
+      showNotice(
+        L10n.string("Cannot undo: live labels or torrent identity changed since preview."),
+        style: .warning
+      )
+      return false
+    }
+
+    // Fetch current labels directly from the daemon rather than relying on synced torrentsByID.
+    let initialFetch: FreshUndoTorrentFetch
+    do {
+      initialFetch = try await fetchFreshUndoTorrents(ids: candidateIDs, epoch: epoch)
+    } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        showNotice(
+          L10n.string("Server endpoint or credentials changed since this edit."),
+          style: .warning
+        )
+      } else {
+        let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+        showNotice(
+          L10n.format("Could not verify current labels on the server: %@", detail),
+          style: .warning
+        )
+      }
+      return false
+    }
+
+    guard epoch == connectionEpoch,
+      let currentRecord = batchOperationRecords.first(where: { $0.id == preview.recordID }),
+      currentRecord.serverID == selectedProfile.id,
+      let currentProfile = profilesByID[currentRecord.serverID],
+      currentRecord.matchesServerBinding(currentProfile),
+      supportsLabels
+    else {
+      showNotice(
+        L10n.string("Server endpoint or credentials changed since this edit."),
+        style: .warning
+      )
+      return false
+    }
+
     let freshPreview = BatchOperationReconciler.buildLabelUndoPreview(
-      for: originalRecord,
-      liveProfile: liveProfile,
-      liveTorrentsByID: authoritativeTorrents,
+      for: currentRecord,
+      liveProfile: currentProfile,
+      liveTorrentsByID: initialFetch.uniqueByID,
       labelsSupported: supportsLabels
+    )
+    let freshPreviewByItemID = Dictionary(
+      uniqueKeysWithValues: freshPreview.items.map { ($0.id, $0) }
     )
     let requestedIDs = Set(preview.eligibleItems.map(\.id))
     let readyItems = freshPreview.eligibleItems.filter { requestedIDs.contains($0.id) }
@@ -318,9 +419,24 @@ extension AppState {
       return false
     }
 
+    let readyItemIDs = Set(readyItems.map(\.id))
+    let initialSkipped: [(previewItem: BatchLabelUndoItemPreview, category: BatchFailureCategory)] =
+      preview.eligibleItems.compactMap { item in
+        guard !readyItemIDs.contains(item.id) else { return nil }
+        let category: BatchFailureCategory
+        if initialFetch.unverifiedIDs.contains(item.torrentID) {
+          category = .unverifiedTarget
+        } else if let freshItem = freshPreviewByItemID[item.id] {
+          category = Self.undoSkipFailureCategory(for: freshItem.blockReason)
+        } else {
+          category = .staleTarget
+        }
+        return (item, category)
+      }
+
     var intentItems: [BatchOperationItem] = []
     var originalItemIDByUndoItemID: [UUID: UUID] = [:]
-    intentItems.reserveCapacity(readyItems.count)
+    intentItems.reserveCapacity(readyItems.count + initialSkipped.count)
     for item in readyItems {
       let delta = BatchLabelDelta.makeSafe(prior: item.currentLabels, target: item.revertToLabels)
       let undoItem = BatchOperationItem(
@@ -332,14 +448,36 @@ extension AppState {
       originalItemIDByUndoItemID[undoItem.id] = item.id
       intentItems.append(undoItem)
     }
+    for skipped in initialSkipped {
+      let safeDelta: BatchLabelDelta?
+      if skipped.category == .staleTarget,
+        let freshItem = freshPreviewByItemID[skipped.previewItem.id]
+      {
+        safeDelta = BatchLabelDelta.makeSafe(
+          prior: freshItem.currentLabels,
+          target: skipped.previewItem.revertToLabels
+        )
+      } else {
+        safeDelta = nil
+      }
+      intentItems.append(
+        BatchOperationItem(
+          torrentID: skipped.previewItem.torrentID,
+          status: .skipped,
+          failureCategory: skipped.category,
+          labelDelta: safeDelta,
+          updatedAt: nowProvider()
+        )
+      )
+    }
 
     guard
       let undoRecord = recordBatchIntent(
-        profile: liveProfile,
+        profile: currentProfile,
         kind: .labelChange,
         items: intentItems,
         isUndoRecord: true,
-        undoneFromRecordID: originalRecord.id
+        undoneFromRecordID: currentRecord.id
       )
     else {
       return false
@@ -347,26 +485,32 @@ extension AppState {
 
     // Group undo requests by target revert labels.
     var order: [[String]] = []
-    var grouped: [[String]: [(undoItem: BatchOperationItem, torrentID: TorrentID)]] = [:]
+    var grouped: [[String]: [LabelUndoGroupEntry]] = [:]
     for (index, item) in readyItems.enumerated() {
       let undoItem = undoRecord.items[index]
       let target = item.revertToLabels
+      let entry = LabelUndoGroupEntry(
+        undoItem: undoItem,
+        originalItemID: item.id,
+        torrentID: item.torrentID,
+        expectedCurrentLabels: item.currentLabels
+      )
       if grouped[target] == nil {
         order.append(target)
-        grouped[target] = [(undoItem, item.torrentID)]
+        grouped[target] = [entry]
       } else {
-        grouped[target]?.append((undoItem, item.torrentID))
+        grouped[target]?.append(entry)
       }
     }
 
     var undoUpdates: [UUID: BatchOperationItemUpdate] = [:]
     var originalUpdates: [UUID: BatchOperationItemUpdate] = [:]
     var stagedLabelsByID: [TorrentID: [String]] = [:]
-    var hadFailure = false
+    var hadFailure = !initialSkipped.isEmpty
     var stoppedEarly = false
     let undoneTimestamp = nowProvider()
 
-    for targetLabels in order {
+    for (groupIndex, targetLabels) in order.enumerated() {
       guard let entries = grouped[targetLabels], !entries.isEmpty else { continue }
       if stoppedEarly || epoch != connectionEpoch {
         stoppedEarly = true
@@ -379,15 +523,130 @@ extension AppState {
         }
         continue
       }
-      let ids = entries.map(\.torrentID)
+
+      guard let activeRecord = batchOperationRecords.first(where: { $0.id == preview.recordID }),
+        activeRecord.serverID == selectedProfile.id,
+        let activeProfile = profilesByID[activeRecord.serverID],
+        activeRecord.matchesServerBinding(activeProfile),
+        supportsLabels
+      else {
+        stoppedEarly = true
+        hadFailure = true
+        for entry in entries {
+          undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+            status: .skipped,
+            failureCategory: .profileChanged
+          )
+        }
+        continue
+      }
+
+      var verifiedEntries = entries
+      // Re-fetch live labels before subsequent groups in case edits occurred while in flight.
+      if groupIndex > 0 {
+        let groupFetch: FreshUndoTorrentFetch
+        do {
+          groupFetch = try await fetchFreshUndoTorrents(
+            ids: entries.map(\.torrentID),
+            epoch: epoch
+          )
+        } catch {
+          hadFailure = true
+          if Self.isCancellationOrProfileChange(error) {
+            stoppedEarly = true
+            let category = BatchFailureCategory.classify(error: error)
+            for entry in entries {
+              undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+                status: .skipped,
+                failureCategory: category
+              )
+            }
+          } else {
+            for entry in entries {
+              undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+                status: .skipped,
+                failureCategory: .unverifiedTarget
+              )
+            }
+          }
+          continue
+        }
+
+        guard epoch == connectionEpoch,
+          let latestRecord = batchOperationRecords.first(where: { $0.id == preview.recordID }),
+          latestRecord.serverID == selectedProfile.id,
+          let latestProfile = profilesByID[latestRecord.serverID],
+          latestRecord.matchesServerBinding(latestProfile),
+          supportsLabels
+        else {
+          stoppedEarly = true
+          hadFailure = true
+          for entry in entries {
+            undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: .profileChanged
+            )
+          }
+          continue
+        }
+
+        let groupPreview = BatchOperationReconciler.buildLabelUndoPreview(
+          for: latestRecord,
+          liveProfile: latestProfile,
+          liveTorrentsByID: groupFetch.uniqueByID,
+          labelsSupported: supportsLabels
+        )
+        let previewByItemID = Dictionary(
+          uniqueKeysWithValues: groupPreview.items.map { ($0.id, $0) }
+        )
+        verifiedEntries = []
+        verifiedEntries.reserveCapacity(entries.count)
+        for entry in entries {
+          if groupFetch.unverifiedIDs.contains(entry.torrentID) {
+            hadFailure = true
+            undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: .unverifiedTarget
+            )
+            continue
+          }
+          guard let itemPreview = previewByItemID[entry.originalItemID] else {
+            hadFailure = true
+            undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: .staleTarget
+            )
+            continue
+          }
+          if itemPreview.isEligible && itemPreview.revertToLabels == targetLabels {
+            verifiedEntries.append(entry)
+          } else {
+            hadFailure = true
+            undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: Self.undoSkipFailureCategory(for: itemPreview.blockReason)
+            )
+          }
+        }
+        guard !verifiedEntries.isEmpty else { continue }
+      }
+
+      let expectedLabelsByID: [TorrentID: [String]] = Dictionary(
+        verifiedEntries.map { ($0.torrentID, $0.expectedCurrentLabels) },
+        uniquingKeysWith: { _, latest in latest }
+      )
       do {
-        try await withBoundClient(for: epoch) { client in
-          try await client.setTorrentLabels(ids: ids, labels: targetLabels)
+        let writeResult = try await withBoundClient(for: epoch) { client in
+          try await DaemonSafetyOperations.replaceVerifiedLabels(
+            expectedLabelsByID: expectedLabelsByID,
+            newLabels: targetLabels,
+            using: client
+          )
         }
         guard epoch == connectionEpoch else {
           stoppedEarly = true
           hadFailure = true
-          for entry in entries {
+          for entry in verifiedEntries {
             undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
               status: .unknown,
               failureCategory: .profileChanged
@@ -395,7 +654,24 @@ extension AppState {
           }
           continue
         }
-        for entry in entries {
+        let appliedSet = Set(writeResult.appliedIDs)
+        for entry in verifiedEntries {
+          if let skipCategory = writeResult.skippedByID[entry.torrentID] {
+            hadFailure = true
+            undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: skipCategory
+            )
+            continue
+          }
+          guard appliedSet.contains(entry.torrentID) else {
+            hadFailure = true
+            undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: .unverifiedTarget
+            )
+            continue
+          }
           stagedLabelsByID[entry.torrentID] = targetLabels
           undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
             status: .confirmed,
@@ -413,7 +689,7 @@ extension AppState {
       } catch {
         let classified = Self.classifyBatchOutcome(for: error)
         hadFailure = true
-        for entry in entries {
+        for entry in verifiedEntries {
           undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
             status: classified.status,
             failureCategory: classified.failureCategory

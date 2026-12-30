@@ -22,6 +22,7 @@ final class AppState {
   var endpointRecordsByProfileID: [UUID: [UUID: ServerEndpointConnectionRecord]] = [:]
   var pendingEndpointConfirmations: [UUID: ServerEndpointSwitchConfirmationRequest] = [:]
   var isProbingEndpointsForProfileID: Set<UUID> = []
+  @ObservationIgnored var endpointConfigRevisionByProfileID: [UUID: UInt64] = [:]
   @ObservationIgnored var serverIdentitiesByProfileID: [UUID: ServerIdentitySnapshot] = [:]
   @ObservationIgnored var endpointFailoverPolicy = EndpointFailoverPolicy()
   @ObservationIgnored
@@ -33,6 +34,7 @@ final class AppState {
 
   var profiles: [ServerProfile] {
     didSet {
+      advanceEndpointConfigRevisions(from: oldValue, to: profiles)
       if !isApplyingSettingsRestore && !isCommittingConnectionImport {
         holdChangedTrackerDestinations(previousServers: oldValue)
         persistProfiles()

@@ -68620,6 +68620,28 @@
           }
         }
       }
+    },
+    "Could not verify current labels on the server: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not verify current labels on the server: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron verificar las etiquetas actuales en el servidor: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在服务器上验证当前标签：%@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

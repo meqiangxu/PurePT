@@ -1,5 +1,46 @@
 import Foundation
 
+/// Error thrown when an upload succeeded paused but post-add setup or start was blocked.
+public struct PostAddOperationBlockedError: LocalizedError, Equatable, Sendable {
+  /// Identifier of the torrent already created in a paused state on the daemon.
+  public let torrentID: TorrentID
+  /// Redacted display name of the added torrent.
+  public let name: String
+  /// True when requested unwanted file selections were applied before blocking.
+  public let fileSelectionApplied: Bool
+  /// Redacted detail describing why the post-add step was blocked.
+  public let detail: String
+
+  /// Creates a post-add blocked error preserving the added torrent identifier.
+  public init(
+    torrentID: TorrentID,
+    name: String,
+    fileSelectionApplied: Bool,
+    detail: String
+  ) {
+    self.torrentID = torrentID
+    self.name = SensitiveTextRedactor.redactSensitiveText(name)
+    self.fileSelectionApplied = fileSelectionApplied
+    self.detail = SensitiveTextRedactor.redactSensitiveText(detail)
+  }
+
+  /// Localized, passkey-redacted description of the post-add interruption.
+  public var errorDescription: String? {
+    if fileSelectionApplied {
+      return L10n.format(
+        "Added paused with your selected files and priorities, but starting failed: %@",
+        detail
+      )
+    }
+    return L10n.format(
+      "Added \"%@\" stopped, but could not apply file selection: %@. "
+        + "Review the torrent's files before starting it.",
+      name,
+      detail
+    )
+  }
+}
+
 extension QBittorrentBackend {
   // MARK: - Torrent Mutations
 
@@ -151,11 +192,22 @@ extension QBittorrentBackend {
         throw TransmissionRPCError.profileChanged
       }
       if !paused {
-        try await performStartOrStop(
-          ids: [effectiveTargetID],
-          isStart: true,
-          expectedEpoch: expectedEpoch
-        )
+        do {
+          try await performStartOrStop(
+            ids: [effectiveTargetID],
+            isStart: true,
+            expectedEpoch: expectedEpoch
+          )
+        } catch TransmissionRPCError.profileChanged
+          where profileEpoch == expectedEpoch && BackendProfileBinding.submissionAllowed != nil
+        {
+          throw PostAddOperationBlockedError(
+            torrentID: effectiveTargetID,
+            name: displayName,
+            fileSelectionApplied: true,
+            detail: L10n.string("Server profile changed while the RPC request was in flight.")
+          )
+        }
       }
     }
 
@@ -868,6 +920,115 @@ extension QBittorrentBackend {
     }
   }
 
+  /// Replaces labels using fresh `torrents/info` tags instead of cached state.
+  func replaceVerifiedLabels(
+    expectedLabelsByID: [TorrentID: [String]],
+    newLabels: [String]
+  ) async throws -> DaemonSafetyOperations.VerifiedLabelReplacementResult {
+    let ids = expectedLabelsByID.keys.sorted()
+    guard !ids.isEmpty else {
+      return DaemonSafetyOperations.VerifiedLabelReplacementResult(appliedIDs: [], skippedByID: [:])
+    }
+    let targetLabels = Set(try Self.validateOutgoingLabels(newLabels))
+
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let expectedSyncGen = cache.syncGeneration
+
+    let patches = try await fetchTorrentInfoPatches(
+      hashes: ids.map(\.rawValue),
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen,
+      observeShareLimits: false
+    )
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+
+    var countsByHash: [String: Int] = [:]
+    var rawTagsByHash: [String: String?] = [:]
+    for patch in patches {
+      let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      guard !hash.isEmpty else { continue }
+      countsByHash[hash, default: 0] += 1
+      rawTagsByHash[hash] = patch.tags
+    }
+
+    var appliedIDs: [TorrentID] = []
+    var skippedByID: [TorrentID: BatchFailureCategory] = [:]
+    var allExisting = Set<String>()
+
+    for id in ids {
+      guard let count = countsByHash[id.rawValue], count > 0 else {
+        skippedByID[id] = .missingItem
+        continue
+      }
+      guard count == 1, let rawTagsEntry = rawTagsByHash[id.rawValue], let rawTags = rawTagsEntry
+      else {
+        skippedByID[id] = .unverifiedTarget
+        continue
+      }
+      let rawTagList =
+        rawTags
+        .split(separator: ",")
+        .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+      let normalizedCurrent = TorrentLabelUtility.normalizeList(rawTagList)
+      let normalizedExpected = TorrentLabelUtility.normalizeList(expectedLabelsByID[id] ?? [])
+      guard normalizedCurrent == normalizedExpected else {
+        skippedByID[id] = .staleTarget
+        continue
+      }
+      appliedIDs.append(id)
+      allExisting.formUnion(rawTagList)
+    }
+
+    guard !appliedIDs.isEmpty else {
+      return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+        appliedIDs: [],
+        skippedByID: skippedByID
+      )
+    }
+
+    let toRemove = allExisting.subtracting(targetLabels).sorted()
+    let toAdd = targetLabels.sorted()
+    let hashes = joinHashes(appliedIDs)
+
+    if !toRemove.isEmpty {
+      _ = try await postForm(
+        endpoint: "torrents/removeTags",
+        fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+    }
+    if !toAdd.isEmpty {
+      _ = try await postForm(
+        endpoint: "torrents/addTags",
+        fields: [("hashes", hashes), ("tags", toAdd.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+    }
+
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if cache.syncGeneration == expectedSyncGen {
+      let joinedTags = toAdd.joined(separator: ", ")
+      for id in appliedIDs {
+        cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+      }
+    }
+    return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+      appliedIDs: appliedIDs,
+      skippedByID: skippedByID
+    )
+  }
+
   private static func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
     var seenKeys = Set<String>()
     var normalized: [String] = []
@@ -1361,11 +1522,13 @@ extension QBittorrentBackend {
     }
     let patches: [QBittorrentTorrentPatch]
     do {
-      patches = try await fetchTorrentInfoPatches(
-        hashes: queryHashes,
-        expectedEpoch: expectedEpoch,
-        observeShareLimits: false
-      )
+      patches = try await BackendProfileBinding.$submissionAllowed.withValue(nil) {
+        try await fetchTorrentInfoPatches(
+          hashes: queryHashes,
+          expectedEpoch: expectedEpoch,
+          observeShareLimits: false
+        )
+      }
     } catch is CancellationError {
       throw CancellationError()
     } catch TransmissionRPCError.profileChanged {
@@ -1432,6 +1595,7 @@ extension QBittorrentBackend {
     guard profileEpoch == expectedEpoch else {
       throw TransmissionRPCError.profileChanged
     }
+    var lastTargetID = canonicalID
     do {
       do {
         try await applyUnwantedFilesWithRetry(
@@ -1447,6 +1611,7 @@ extension QBittorrentBackend {
         }
         let truncated = String(hash.prefix(40))
         if let truncatedID = TorrentID(validating: truncated) {
+          lastTargetID = truncatedID
           try await applyUnwantedFilesWithRetry(
             torrentID: truncatedID,
             metadata: metadata,
@@ -1462,11 +1627,21 @@ extension QBittorrentBackend {
     } catch TransmissionRPCError.profileChanged {
       // A confirmed add already succeeded paused. A refreshed session can block
       // file setup without changing which profile acknowledged the upload.
-      guard profileEpoch == expectedEpoch,
+      if profileEpoch == expectedEpoch,
         let confirmed = BackendProfileBinding.confirmedSession, sessionSyncState != confirmed
-      else { throw TransmissionRPCError.profileChanged }
-      throw TransmissionRPCError.addedTorrentFileSelectionFailed(
-        name: displayName, detail: L10n.string("Server Changed"))
+      {
+        throw TransmissionRPCError.addedTorrentFileSelectionFailed(
+          name: displayName, detail: L10n.string("Server Changed"))
+      }
+      if profileEpoch == expectedEpoch, BackendProfileBinding.submissionAllowed != nil {
+        throw PostAddOperationBlockedError(
+          torrentID: lastTargetID,
+          name: displayName,
+          fileSelectionApplied: false,
+          detail: L10n.string("Server profile changed while the RPC request was in flight.")
+        )
+      }
+      throw TransmissionRPCError.profileChanged
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw TransmissionRPCError.addedTorrentFileSelectionFailed(

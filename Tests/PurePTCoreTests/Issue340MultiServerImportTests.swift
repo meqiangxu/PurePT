@@ -1244,6 +1244,509 @@ struct Issue340MultiServerImportTests {
     #expect(labelResult.targetOutcomes[0].submissionAttemptCount == 0)
     #expect(await labelBackend.addCalls.count == 0)
   }
+
+  @Test("Live PT Safe Mode change in beforeAddDispatch and qBittorrent login blocks add")
+  func livePTSafeModeChangeBlocksBeforeAddAndDuringQBittorrentAuth() async throws {
+    let server = ServerProfile(
+      id: UUID(),
+      name: "Remote",
+      host: "remote.example.org",
+      port: 9091
+    )
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "f", count: 40))&dn=LiveSafe"
+      )
+    )
+
+    // 1. Live PT Safe Mode enabled inside beforeAddDispatch blocks unpaused add.
+    let policyFlag = LockedFlag()
+    let preAddBackend = ImportMockBackend(profile: server)
+    let preAddPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: server.id, pausedOverride: false)],
+      probesByServerID: [
+        server.id: MultiServerImportServerProbe(
+          profile: server, isAvailable: true, sessionDownloadDir: "/nas", isPTSafe: false,
+          unsafeProtocols: ["DHT"]
+        )
+      ],
+      allServers: [server],
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+    )
+    let preAddLog = InMemoryBatchOperationLogStore()
+    let preAddResult = await MultiServerImportCoordinator.execute(
+      plan: preAddPlan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server, connectionGeneration: 0, isAvailable: true, backend: preAddBackend
+          )
+        },
+        logStore: preAddLog,
+        beforeAddDispatch: { _ in
+          policyFlag.set(true)
+        },
+        isPTSafeModeEnabled: {
+          policyFlag.value
+        }
+      )
+    )
+    #expect(preAddResult.targetOutcomes[0].status == .failed)
+    #expect(preAddResult.targetOutcomes[0].failureCategory == .ptSafeBlocked)
+    #expect(preAddResult.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(await preAddBackend.addCalls.count == 0)
+    let preAddRecord = try #require(preAddLog.loadAll().first)
+    #expect(preAddRecord.items.first?.status == .failed)
+    #expect(preAddRecord.items.first?.failureCategory == .ptSafeBlocked)
+
+    // 2. Paused copy is unaffected when live PT Safe Mode turns on.
+    let pausedBackend = ImportMockBackend(profile: server)
+    let pausedPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: server.id, pausedOverride: true)],
+      probesByServerID: [
+        server.id: MultiServerImportServerProbe(
+          profile: server, isAvailable: true, sessionDownloadDir: "/nas", isPTSafe: false,
+          unsafeProtocols: ["DHT"]
+        )
+      ],
+      allServers: [server],
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: true)
+    )
+    let pausedResult = await MultiServerImportCoordinator.execute(
+      plan: pausedPlan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server, connectionGeneration: 0, isAvailable: true, backend: pausedBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        isPTSafeModeEnabled: { true }
+      )
+    )
+    #expect(pausedResult.targetOutcomes[0].status == .confirmed)
+    #expect(pausedResult.targetOutcomes[0].submissionAttemptCount == 1)
+    #expect(await pausedBackend.addCalls.count == 1)
+
+    // 3. qBittorrent auth/login flipping live PT Safe Mode to true blocks torrents/add.
+    let qbtProfile = ServerProfile(
+      id: UUID(),
+      name: "qBT Remote",
+      host: "qbt.example.org",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let qbtPolicyFlag = LockedFlag()
+    let qbtTransport = QBTLoginGateTransport(onLogin: {
+      qbtPolicyFlag.set(true)
+    })
+    let qbtBackend = QBittorrentBackend(profile: qbtProfile, transport: qbtTransport)
+    let qbtPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+      probesByServerID: [
+        qbtProfile.id: MultiServerImportServerProbe(
+          profile: qbtProfile, isAvailable: true, sessionDownloadDir: "/downloads", isPTSafe: false,
+          unsafeProtocols: ["DHT"]
+        )
+      ],
+      allServers: [qbtProfile],
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+    )
+    let qbtLog = InMemoryBatchOperationLogStore()
+    let qbtResult = await MultiServerImportCoordinator.execute(
+      plan: qbtPlan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtProfile, connectionGeneration: 0, isAvailable: true, backend: qbtBackend
+          )
+        },
+        logStore: qbtLog,
+        isPTSafeModeEnabled: {
+          qbtPolicyFlag.value
+        }
+      )
+    )
+    #expect(qbtResult.targetOutcomes[0].status == .failed)
+    #expect(qbtResult.targetOutcomes[0].failureCategory == .ptSafeBlocked)
+    #expect(qbtResult.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(await qbtTransport.loginCount == 1)
+    #expect(await qbtTransport.addCount == 0)
+    let qbtRecord = try #require(qbtLog.loadAll().first)
+    #expect(qbtRecord.items.first?.status == .failed)
+    #expect(qbtRecord.items.first?.failureCategory == .ptSafeBlocked)
+  }
+
+  @Test("qBittorrent post-add file selection and start blocks preserve submissionAttemptCount=1")
+  func qBittorrentPostAddPolicyBlocksPreserveAttemptCountAndID() async throws {
+    let torrentData = Self.makeTwoFileBencodedTorrent()
+    let parsed = try TorrentFileParser.parse(data: torrentData)
+    let expectedHash = try #require(parsed.infoHash?.lowercased())
+    let expectedID = try #require(TorrentID(validating: expectedHash))
+    let source = MultiServerImportSource.torrentFile(
+      metadata: parsed,
+      selectedFileIndices: [0]
+    )
+    let qbtProfile = ServerProfile(
+      id: UUID(),
+      name: "qBT Remote",
+      host: "qbt.example.org",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+
+    // 1. PT Safe Mode flips true after torrents/add 200 OK, before torrents/files.
+    let filesPolicyFlag = LockedFlag()
+    let filesTransport = QBTPostAddGateTransport(
+      expectedHash: expectedHash,
+      flipPolicyAfterAdd: { filesPolicyFlag.set(true) }
+    )
+    let filesBackend = QBittorrentBackend(profile: qbtProfile, transport: filesTransport)
+    let filesPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+      probesByServerID: [
+        qbtProfile.id: MultiServerImportServerProbe(
+          profile: qbtProfile,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: false,
+          unsafeProtocols: ["DHT"]
+        )
+      ],
+      allServers: [qbtProfile],
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+    )
+    let filesLog = InMemoryBatchOperationLogStore()
+    let filesResult = await MultiServerImportCoordinator.execute(
+      plan: filesPlan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtProfile, connectionGeneration: 0, isAvailable: true, backend: filesBackend
+          )
+        },
+        logStore: filesLog,
+        isPTSafeModeEnabled: { filesPolicyFlag.value }
+      )
+    )
+    let filesOutcome = filesResult.targetOutcomes[0]
+    #expect(filesOutcome.status == .unknown)
+    #expect(filesOutcome.failureCategory == .ptSafeBlocked)
+    #expect(filesOutcome.submissionAttemptCount == 1)
+    #expect(filesOutcome.resolvedTorrentID == expectedID)
+    #expect(await filesTransport.addCount == 1)
+    #expect(await filesTransport.startCount == 0)
+    let filesRecord = try #require(filesLog.loadAll().first)
+    #expect(filesRecord.items.first?.status == .unknown)
+    #expect(filesRecord.items.first?.failureCategory == .ptSafeBlocked)
+    #expect(filesRecord.items.first?.torrentID == expectedID)
+
+    // 2. PT Safe Mode flips true after torrents/filePrio 200 OK, before torrents/start.
+    let startPolicyFlag = LockedFlag()
+    let startTransport = QBTPostAddGateTransport(
+      expectedHash: expectedHash,
+      flipPolicyAfterFilePrio: { startPolicyFlag.set(true) }
+    )
+    let startBackend = QBittorrentBackend(profile: qbtProfile, transport: startTransport)
+    let startLog = InMemoryBatchOperationLogStore()
+    let startResult = await MultiServerImportCoordinator.execute(
+      plan: filesPlan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtProfile, connectionGeneration: 0, isAvailable: true, backend: startBackend
+          )
+        },
+        logStore: startLog,
+        isPTSafeModeEnabled: { startPolicyFlag.value }
+      )
+    )
+    let startOutcome = startResult.targetOutcomes[0]
+    #expect(startOutcome.status == .unknown)
+    #expect(startOutcome.failureCategory == .ptSafeBlocked)
+    #expect(startOutcome.submissionAttemptCount == 1)
+    #expect(startOutcome.resolvedTorrentID == expectedID)
+    #expect(await startTransport.addCount == 1)
+    #expect(await startTransport.filePrioCount == 1)
+    #expect(await startTransport.startCount == 0)
+    let startRecord = try #require(startLog.loadAll().first)
+    #expect(startRecord.items.first?.status == .unknown)
+    #expect(startRecord.items.first?.failureCategory == .ptSafeBlocked)
+    #expect(startRecord.items.first?.torrentID == expectedID)
+  }
+
+  @Test("qBittorrent post-409 duplicate check runs even if PT Safe Mode turns on")
+  func qBittorrentPost409DuplicateCheckPreservesOutcomeAndAttemptCount() async throws {
+    let qbtProfile = ServerProfile(
+      id: UUID(),
+      name: "qBT Remote",
+      host: "qbt.example.org",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let expectedHash = String(repeating: "f", count: 40)
+    let expectedID = try #require(TorrentID(validating: expectedHash))
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(expectedHash)&dn=ExistingRelease"
+      )
+    )
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+      probesByServerID: [
+        qbtProfile.id: MultiServerImportServerProbe(
+          profile: qbtProfile,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: false,
+          unsafeProtocols: ["DHT"]
+        )
+      ],
+      allServers: [qbtProfile],
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+    )
+
+    // 1. HTTP 409 flips PT Safe Mode true, and torrents/info confirms duplicate.
+    let dupFlag = LockedFlag()
+    let dupTransport = QBTPostAddGateTransport(
+      expectedHash: expectedHash,
+      return409OnAdd: true,
+      infoReturnsDuplicate: true,
+      flipPolicyAfterAdd: { dupFlag.set(true) }
+    )
+    let dupBackend = QBittorrentBackend(profile: qbtProfile, transport: dupTransport)
+    let dupResult = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtProfile, connectionGeneration: 0, isAvailable: true, backend: dupBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        isPTSafeModeEnabled: { dupFlag.value }
+      )
+    )
+    #expect(dupResult.targetOutcomes[0].status == .skipped)
+    #expect(dupResult.targetOutcomes[0].failureCategory == .duplicate)
+    #expect(dupResult.targetOutcomes[0].wasDuplicate == true)
+    #expect(dupResult.targetOutcomes[0].resolvedTorrentID == expectedID)
+    #expect(dupResult.targetOutcomes[0].submissionAttemptCount == 1)
+    #expect(await dupTransport.infoCount == 1)
+
+    // 2. HTTP 409 flips PT Safe Mode true, and torrents/info finds no duplicate -> HTTP 409 error.
+    let missFlag = LockedFlag()
+    let missTransport = QBTPostAddGateTransport(
+      expectedHash: expectedHash,
+      return409OnAdd: true,
+      infoReturnsDuplicate: false,
+      flipPolicyAfterAdd: { missFlag.set(true) }
+    )
+    let missBackend = QBittorrentBackend(profile: qbtProfile, transport: missTransport)
+    let missResult = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtProfile, connectionGeneration: 0, isAvailable: true, backend: missBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        isPTSafeModeEnabled: { missFlag.value }
+      )
+    )
+    #expect(missResult.targetOutcomes[0].status == .failed)
+    #expect(missResult.targetOutcomes[0].failureCategory == .rpcRejected)
+    #expect(missResult.targetOutcomes[0].submissionAttemptCount == 1)
+    #expect(await missTransport.infoCount == 1)
+  }
+
+  private static func makeTwoFileBencodedTorrent() -> Data {
+    let pieces = String(repeating: "a", count: 20)
+    let info =
+      "d5:filesl"
+      + "d6:lengthi1024e4:pathl9:movie.mkvee"
+      + "d6:lengthi512e4:pathl10:sample.mkvee"
+      + "e4:name15:Example-Release12:piece lengthi16384e6:pieces20:\(pieces)7:privatei1ee"
+    let root = "d8:announce27:https://tracker.example/ann4:info\(info)e"
+    return Data(root.utf8)
+  }
+}
+
+private actor QBTPostAddGateTransport: RPCTransport {
+  private let expectedHash: String
+  private let return409OnAdd: Bool
+  private let infoReturnsDuplicate: Bool
+  private let flipPolicyAfterAdd: (@Sendable () -> Void)?
+  private let flipPolicyAfterFilePrio: (@Sendable () -> Void)?
+  private(set) var addCount = 0
+  private(set) var filePrioCount = 0
+  private(set) var startCount = 0
+  private(set) var infoCount = 0
+
+  init(
+    expectedHash: String,
+    return409OnAdd: Bool = false,
+    infoReturnsDuplicate: Bool = false,
+    flipPolicyAfterAdd: (@Sendable () -> Void)? = nil,
+    flipPolicyAfterFilePrio: (@Sendable () -> Void)? = nil
+  ) {
+    self.expectedHash = expectedHash
+    self.return409OnAdd = return409OnAdd
+    self.infoReturnsDuplicate = infoReturnsDuplicate
+    self.flipPolicyAfterAdd = flipPolicyAfterAdd
+    self.flipPolicyAfterFilePrio = flipPolicyAfterFilePrio
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    if path.hasSuffix("/auth/login") {
+      return try Self.httpResponse(
+        url: url,
+        status: 200,
+        body: Data("Ok.".utf8),
+        headers: ["Set-Cookie": "SID=test-sid; Path=/; HttpOnly"]
+      )
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("2.11.0".utf8))
+    }
+    if path.hasSuffix("/torrents/add") {
+      addCount += 1
+      flipPolicyAfterAdd?()
+      if return409OnAdd {
+        return try Self.httpResponse(url: url, status: 409, body: Data("Conflict".utf8))
+      }
+      return try Self.httpResponse(url: url, status: 200, body: Data("Ok.".utf8))
+    }
+    if path.hasSuffix("/torrents/files") {
+      let filesJSON = """
+        [
+          {
+            "index": 0,
+            "name": "Example-Release/movie.mkv",
+            "size": 1024,
+            "progress": 0,
+            "priority": 1
+          },
+          {
+            "index": 1,
+            "name": "Example-Release/sample.mkv",
+            "size": 512,
+            "progress": 0,
+            "priority": 1
+          }
+        ]
+        """
+      return try Self.httpResponse(url: url, status: 200, body: Data(filesJSON.utf8))
+    }
+    if path.hasSuffix("/torrents/filePrio") {
+      filePrioCount += 1
+      flipPolicyAfterFilePrio?()
+      return try Self.httpResponse(url: url, status: 200, body: Data())
+    }
+    if path.hasSuffix("/torrents/start") || path.hasSuffix("/torrents/resume") {
+      startCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data())
+    }
+    if path.hasSuffix("/torrents/info") {
+      infoCount += 1
+      if infoReturnsDuplicate {
+        let infoJSON = """
+          [{"hash": "\(expectedHash)", "name": "Existing Release", "state": "pausedUP"}]
+          """
+        return try Self.httpResponse(url: url, status: 200, body: Data(infoJSON.utf8))
+      }
+      return try Self.httpResponse(url: url, status: 200, body: Data("[]".utf8))
+    }
+    return try Self.httpResponse(url: url, status: 200, body: Data("Ok.".utf8))
+  }
+
+  private static func httpResponse(
+    url: URL,
+    status: Int,
+    body: Data,
+    headers: [String: String] = [:]
+  ) throws -> (Data, URLResponse) {
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (body, response)
+  }
+}
+
+private actor QBTLoginGateTransport: RPCTransport {
+  private let onLogin: @Sendable () -> Void
+  private(set) var loginCount = 0
+  private(set) var addCount = 0
+
+  init(onLogin: @escaping @Sendable () -> Void) {
+    self.onLogin = onLogin
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    if path.hasSuffix("/auth/login") {
+      loginCount += 1
+      onLogin()
+      guard
+        let response = HTTPURLResponse(
+          url: url,
+          statusCode: 200,
+          httpVersion: "HTTP/1.1",
+          headerFields: ["Set-Cookie": "SID=test-sid; Path=/; HttpOnly"]
+        )
+      else {
+        throw URLError(.badServerResponse)
+      }
+      return (Data("Ok.".utf8), response)
+    }
+    if path.hasSuffix("/torrents/add") {
+      addCount += 1
+    }
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: [:]
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (Data("Ok.".utf8), response)
+  }
 }
 
 private final class LockedFlag: @unchecked Sendable {
