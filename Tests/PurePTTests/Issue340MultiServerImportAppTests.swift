@@ -14,7 +14,6 @@ private actor MultiImportAppMockTransport: RPCTransport {
   private var sessionByHost: [String: [String: Any]] = [:]
   private var failHosts: Set<String> = []
   private var failTorrentGetHosts: Set<String> = []
-  private var torrentsByHost: [String: [[String: Any]]] = [:]
   private(set) var sessionGetCounts: [String: Int] = [:]
   private(set) var freeSpacePaths: [String: [String]] = [:]
 
@@ -22,7 +21,6 @@ private actor MultiImportAppMockTransport: RPCTransport {
     host: String,
     downloadDir: String,
     dhtEnabled: Bool = false,
-    torrents: [[String: Any]] = [],
     shouldFailAdd: Bool = false,
     shouldFailTorrentGet: Bool = false
   ) {
@@ -37,7 +35,6 @@ private actor MultiImportAppMockTransport: RPCTransport {
       "rpc-version": 17,
       "version": "4.0.5",
     ]
-    torrentsByHost[host] = torrents
     if shouldFailAdd {
       failHosts.insert(host)
     } else {
@@ -73,7 +70,7 @@ private actor MultiImportAppMockTransport: RPCTransport {
           "activeTorrentCount": 0,
           "downloadSpeed": 0,
           "pausedTorrentCount": 0,
-          "torrentCount": torrentsByHost[host]?.count ?? 0,
+          "torrentCount": 0,
           "uploadSpeed": 0,
         ],
       ]
@@ -91,7 +88,7 @@ private actor MultiImportAppMockTransport: RPCTransport {
       if failTorrentGetHosts.contains(host) {
         payload = ["result": "inventory unavailable"]
       } else {
-        payload = ["result": "success", "arguments": ["torrents": torrentsByHost[host] ?? []]]
+        payload = ["result": "success", "arguments": ["torrents": []]]
       }
     case "torrent-add":
       addRecords.append(AddRecord(host: host, paused: args["paused"] as? Bool ?? false))
