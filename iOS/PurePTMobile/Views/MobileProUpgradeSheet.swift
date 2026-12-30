@@ -8,6 +8,7 @@ struct MobileProUpgradeSheet: View {
   @Environment(\.colorScheme) private var colorScheme
 
   let model: MobileShellModel
+  let triggerFeature: MobileProFeature?
 
   private var entitlement: MobileProEntitlementController {
     model.proEntitlement
@@ -18,7 +19,7 @@ struct MobileProUpgradeSheet: View {
       List {
         headlineSection
 
-        if let triggerFeature = model.paywallTriggerFeature, !entitlement.isProUnlocked {
+        if let triggerFeature, !entitlement.isProUnlocked {
           Section {
             Label {
               VStack(alignment: .leading, spacing: 2) {
@@ -49,7 +50,6 @@ struct MobileProUpgradeSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(L10n.string("Close")) {
-            model.dismissProUpgrade()
             dismiss()
           }
         }

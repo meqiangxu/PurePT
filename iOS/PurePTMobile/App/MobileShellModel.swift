@@ -54,8 +54,6 @@ final class MobileShellModel {
 
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
-  private(set) var isPaywallPresented: Bool = false
-  private(set) var paywallTriggerFeature: MobileProFeature?
 
   private var importServerGeneration: UInt64 = 0
   private var freeServerID: UUID?
@@ -190,28 +188,6 @@ final class MobileShellModel {
     async let productLoad: Void = proEntitlement.loadProduct()
     async let statusCheck: Void = proEntitlement.refreshEntitlements()
     _ = await (productLoad, statusCheck)
-  }
-
-  /// Opens the Mobile Pro upgrade sheet, optionally highlighting the triggering feature.
-  func presentProUpgrade(for feature: MobileProFeature? = nil) {
-    paywallTriggerFeature = feature
-    isPaywallPresented = true
-  }
-
-  /// Dismisses the Mobile Pro upgrade sheet.
-  func dismissProUpgrade() {
-    isPaywallPresented = false
-    paywallTriggerFeature = nil
-  }
-
-  /// Checks whether `feature` is unlocked, opening the upgrade sheet when locked.
-  @discardableResult
-  func requestProFeature(_ feature: MobileProFeature) -> Bool {
-    if proEntitlement.snapshot.hasAccess(to: feature) {
-      return true
-    }
-    presentProUpgrade(for: feature)
-    return false
   }
 
   /// Returns whether `owner` may currently open or switch the inspected transfer.
@@ -647,7 +623,6 @@ final class MobileShellModel {
     do {
       guard isProUnlocked || needsFreeServerSelection else {
         if id == savedServer?.profile.id { return true }
-        presentProUpgrade(for: .multipleServers)
         return false
       }
       let selected = try serverController.selectActiveServer(id: id)
@@ -836,7 +811,6 @@ final class MobileShellModel {
       )
     )
     guard isProUnlocked else {
-      presentProUpgrade(for: .multipleServers)
       return .failure(proRequiredError)
     }
     let safetyGeneration = ptSafeGeneration
@@ -858,7 +832,6 @@ final class MobileShellModel {
     }
     // Re-check entitlement after async verification so a mid-flight revocation never appends.
     guard isProUnlocked else {
-      presentProUpgrade(for: .multipleServers)
       return .failure(proRequiredError)
     }
     let result = await serverController.saveAdditionalServer(

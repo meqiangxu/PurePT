@@ -139,6 +139,32 @@ final class MobileShellNavigationState {
   var activeSection: MobileShellSection = .transfers
   var columnVisibility: NavigationSplitViewVisibility = .automatic
   private(set) var inspectedTaskID: TorrentID?
+  private(set) var isPaywallPresented: Bool = false
+  private(set) var paywallTriggerFeature: MobileProFeature?
+
+  /// Opens the Mobile Pro upgrade sheet, optionally highlighting the triggering feature.
+  func presentProUpgrade(for feature: MobileProFeature? = nil) {
+    paywallTriggerFeature = feature
+    isPaywallPresented = true
+  }
+
+  /// Dismisses the Mobile Pro upgrade sheet.
+  func dismissProUpgrade() {
+    isPaywallPresented = false
+    paywallTriggerFeature = nil
+  }
+
+  /// Checks whether `feature` is unlocked, opening the upgrade sheet when locked.
+  @discardableResult
+  func requestProFeature(
+    _ feature: MobileProFeature, entitlement: MobileProEntitlementSnapshot
+  ) -> Bool {
+    if entitlement.hasAccess(to: feature) {
+      return true
+    }
+    presentProUpgrade(for: feature)
+    return false
+  }
 
   /// Selects a top-level section while preserving any inspected transfer selection.
   func selectSection(_ section: MobileShellSection) {

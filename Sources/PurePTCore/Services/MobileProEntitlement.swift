@@ -939,7 +939,15 @@ public final class MobileProEntitlementController {
     do {
       let outcome = try await storeClient.purchase(
         productID: productID, displayedProduct: quote ?? product)
-      guard generation == entitlementGeneration else { return }
+      if generation != entitlementGeneration {
+        // A delayed refund for an earlier purchase can arrive during a repurchase.
+        guard case .verified(let purchase) = outcome,
+          purchase.productID == productID, purchase.isActiveEntitlement,
+          case .revoked(let refund) = snapshot.status,
+          purchase.transactionID != refund.transactionID,
+          purchase.purchaseDate > refund.revocationDate
+        else { return }
+      }
       switch outcome {
       case .priceChanged(let updated):
         product = updated
@@ -1050,6 +1058,12 @@ public final class MobileProEntitlementController {
     case .verified(let record):
       guard record.productID == productID else { return }
       guard record.isActiveEntitlement || record.revocationDate != nil else { return }
+      if case .pro(let active) = snapshot.status,
+        record.transactionID != active.transactionID, record.purchaseDate < active.purchaseDate
+      {
+        // An older transaction or its refund does not supersede the active purchase.
+        return
+      }
       entitlementGeneration &+= 1
       storeAvailability = .available
       let previousStatus = snapshot.status

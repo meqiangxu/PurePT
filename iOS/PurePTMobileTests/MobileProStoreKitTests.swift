@@ -229,17 +229,22 @@ struct MobileProStoreKitTests {
       session.clearTransactions()
       session.resetToDefaultState()
     }
-    // Ensure any approved transaction from the prior test has drained from StoreKitTest.
-    for _ in 0..<40 {
-      var hasActive = false
-      for await result in Transaction.currentEntitlements {
-        if case .verified(let tx) = result, tx.productID == MobileProProductCatalog.productID {
-          hasActive = true
-          await tx.finish()
-        }
+    // StoreKitTest may replay a previous purchase after the first empty read. Wait for
+    // both the session and the same entitlement query used by the app to stay empty.
+    let client = StoreKitMobileProClient()
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(4)
+    var emptySince = clock.now
+    while true {
+      let status = try await client.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID)
+      if session.allTransactions().isEmpty && status == .notEntitled {
+        if clock.now - emptySince >= .milliseconds(250) { break }
+      } else {
+        session.clearTransactions()
+        emptySince = clock.now
       }
-      if !hasActive { break }
-      session.clearTransactions()
+      try #require(clock.now < deadline, "StoreKitTest did not reset the previous purchase")
       try await Task.sleep(for: .milliseconds(25))
     }
     session.askToBuyEnabled = true
@@ -258,7 +263,10 @@ struct MobileProStoreKitTests {
     #expect(controller.snapshot.isPendingApproval)
     #expect(!controller.isProUnlocked)
 
-    let declinedTx = try #require(session.allTransactions().first)
+    let requests = session.allTransactions()
+    try #require(requests.count == 1)
+    let declinedTx = try #require(requests.first)
+    #expect(declinedTx.productIdentifier == MobileProProductCatalog.productID)
     try session.declineAskToBuyTransaction(identifier: declinedTx.identifier)
     await controller.refreshEntitlements()
     #expect(!controller.isProUnlocked)
@@ -353,6 +361,70 @@ struct MobileProStoreKitTests {
     #expect(mirror.loadSnapshot()?.isVerifiedRevocation == true)
   }
 
+  @Test("A refund followed by a new purchase uses a new transaction")
+  @MainActor
+  func testRepurchaseAfterRefund() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    let client = StoreKitMobileProClient()
+    let productID = MobileProProductCatalog.productID
+    guard
+      case .verified(let first) = try await client.purchase(
+        productID: productID, displayedProduct: nil)
+    else {
+      Issue.record("Expected a verified purchase")
+      return
+    }
+    let original = try #require(session.allTransactions().first)
+    try session.refundTransaction(identifier: original.identifier)
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(4)
+    while true {
+      if case .revoked = try await client.currentEntitlementStatus(productID: productID) {
+        break
+      }
+      try #require(clock.now < deadline, "Expected the original purchase to be refunded")
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    guard
+      case .verified(let second) = try await client.purchase(
+        productID: productID, displayedProduct: nil)
+    else {
+      Issue.record("Expected a verified repurchase")
+      return
+    }
+    #expect(second.isActiveEntitlement)
+    #expect(second.transactionID != first.transactionID)
+    #expect(second.purchaseDate > first.purchaseDate)
+  }
+
+  @Test("A queued window switch follows the preverified append and its publication")
+  @MainActor
+  func testWindowSwitchDuringAppend() async throws {
+    let (store, _) = try Self.makeStore()
+    let model = MobileShellModel(environment: .stub(store: store))
+    defer { model.transferBrowser.stopPolling() }
+    await model.proEntitlement.purchase()
+    let first = try await model.saveServer(
+      draft: ServerEndpointDraft(name: "One", host: "192.168.1.11"),
+      mode: .add, verifyConnection: false
+    ).get().state.profile
+    let otherWindow = Task { @MainActor in
+      #expect(model.savedProfiles.count == 2)
+      #expect(model.selectSavedServer(id: first.id))
+    }
+    let second = try await model.saveAdditionalServer(
+      draft: ServerEndpointDraft(name: "Two", host: "192.168.1.12"), verifyConnection: false
+    ).get().state.profile
+    await otherWindow.value
+    #expect(model.savedProfiles.map { $0.profile.id } == [first.id, second.id])
+    #expect(model.savedServer?.profile.id == first.id)
+    #expect(store.selectedProfileID() == first.id)
+  }
+
   @Test("Free -> Pro -> Revoked -> Restored preserves profiles and keeps safety ungated")
   @MainActor
   func testMobileShellModelLifecycleAcrossTiers() async throws {
@@ -380,13 +452,25 @@ struct MobileProStoreKitTests {
       host: "192.168.1.12",
       password: "secret-two"
     )
-    #expect(!model.requestProFeature(.multipleServers))
-    #expect(model.isPaywallPresented)
-    model.dismissProUpgrade()
+    let firstWindow = MobileShellNavigationState()
+    let secondWindow = MobileShellNavigationState()
+    #expect(
+      !firstWindow.requestProFeature(.multipleServers, entitlement: model.proEntitlement.snapshot))
+    #expect(firstWindow.isPaywallPresented)
+    #expect(!secondWindow.isPaywallPresented)
+    secondWindow.presentProUpgrade()
+    #expect(secondWindow.paywallTriggerFeature == nil)
+    secondWindow.dismissProUpgrade()
+    #expect(firstWindow.isPaywallPresented)
+    #expect(firstWindow.paywallTriggerFeature == .multipleServers)
+    firstWindow.dismissProUpgrade()
 
     // Unlock Pro and add the second server.
     await model.proEntitlement.purchase()
     #expect(model.isProUnlocked)
+    #expect(
+      firstWindow.requestProFeature(.multipleServers, entitlement: model.proEntitlement.snapshot))
+    #expect(!firstWindow.isPaywallPresented)
     let editor = ServerEditorPresentation.addAdditional
     let probe = await model.testDraftConnection(
       secondDraft, mode: editor.saveMode, expectedProfile: editor.expectedProfile)

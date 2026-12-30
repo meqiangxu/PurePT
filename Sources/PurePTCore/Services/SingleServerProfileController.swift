@@ -177,10 +177,14 @@ public struct SingleServerProfileController: Sendable {
   }
 
   /// Validates, optionally verifies, and appends an additional server profile (Pro).
+  ///
+  /// Inherit the caller's isolation so a preverified append and publication in the shell
+  /// cannot interleave with another window changing the selected profile.
   public func saveAdditionalServer(
     draft: ServerEndpointDraft,
     verifyConnection: Bool = true,
-    usedStubBackend: Bool = false
+    usedStubBackend: Bool = false,
+    isolation: isolated (any Actor)? = #isolation
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
     let candidate: ServerProfile
     do {

@@ -69,15 +69,15 @@ struct MobileShellView: View {
     }
     .sheet(
       isPresented: Binding(
-        get: { model.isPaywallPresented },
+        get: { navigation.isPaywallPresented },
         set: { presented in
           if !presented {
-            model.dismissProUpgrade()
+            navigation.dismissProUpgrade()
           }
         }
       )
     ) {
-      MobileProUpgradeSheet(model: model)
+      MobileProUpgradeSheet(model: model, triggerFeature: navigation.paywallTriggerFeature)
     }
     .sheet(isPresented: $isAddTorrentPresented) {
       if let saved = model.savedServer {
@@ -347,7 +347,7 @@ struct MobileShellView: View {
       }
 
       Button {
-        model.presentProUpgrade()
+        navigation.presentProUpgrade()
       } label: {
         Label(
           model.isProUnlocked
@@ -534,7 +534,7 @@ struct MobileShellView: View {
         }
 
         Button {
-          model.presentProUpgrade(for: .multipleServers)
+          navigation.presentProUpgrade(for: .multipleServers)
         } label: {
           Label(L10n.string("Upgrade to Pro"), systemImage: "sparkles")
         }
@@ -677,7 +677,9 @@ struct MobileShellView: View {
 
       Section(L10n.string("Manage Server")) {
         Button {
-          if model.requestProFeature(.multipleServers) {
+          if navigation.requestProFeature(
+            .multipleServers, entitlement: model.proEntitlement.snapshot)
+          {
             editorPresentation = .addAdditional
           }
         } label: {
