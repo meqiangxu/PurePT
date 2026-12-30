@@ -56364,6 +56364,116 @@
           }
         }
       }
+    },
+    "Paused after restore. Enter fresh secrets to resume this channel.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore. Enter fresh secrets to resume this channel."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras la restauración. Introduce credenciales nuevas para reanudar este canal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停。请输入新的凭据以恢复此渠道。"
+          }
+        }
+      }
+    },
+    "Paused after restore. Stored recipient cannot be verified without exposing secrets. Enter fresh secrets below and save.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore. Stored recipient cannot be verified without exposing secrets. Enter fresh secrets below and save."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras la restauración. El destinatario guardado no se puede verificar sin exponer secretos. Introduce credenciales nuevas abajo y guarda."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停。无法在不暴露密钥的情况下验证已保存的接收方。请在下方输入新的凭据并保存。"
+          }
+        }
+      }
+    },
+    "The stored destination changed or could not be verified. Inspect again or enter fresh secrets below.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The stored destination changed or could not be verified. Inspect again or enter fresh secrets below."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El destino guardado cambió o no se pudo verificar. Vuelve a inspeccionarlo o introduce credenciales nuevas abajo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的目标已更改或无法验证。请重新检查，或在下方输入新的凭据。"
+          }
+        }
+      }
+    },
+    "This provider does not expose a verifiable recipient. Enter fresh secrets below and save to resume this channel.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This provider does not expose a verifiable recipient. Enter fresh secrets below and save to resume this channel."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este proveedor no expone un destinatario verificable. Introduce credenciales nuevas abajo y guarda para reanudar este canal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此服务商不会显示可验证的接收方。请在下方输入新的凭据并保存以恢复此渠道。"
+          }
+        }
+      }
+    },
+    "%lld push channel(s) remain paused until you enter fresh secrets in Push & Webhooks.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld push channel(s) remain paused until you enter fresh secrets in Push & Webhooks."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld canal(es) push permanecen en pausa hasta que introduzcas credenciales nuevas en Push y webhooks."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个推送渠道仍处于暂停状态，请先在“推送与 Webhook”中输入新的凭据。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
