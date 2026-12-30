@@ -269,6 +269,19 @@ extension AppState {
         return resolved
       }
     }
+    let survivingProfileIDs = Set(profiles.map(\.id))
+    let reentryServerIDs = Set(
+      restoreSafetyHold.credentialsRequiringReentry
+        .filter { $0.kind == .serverPassword }
+        .map(\.targetID)
+    )
+    let stalePendingIDs =
+      restoreSafetyHold.heldProfileIDs
+      .union(reentryServerIDs)
+      .union(pendingServerPasswordReplacementIDs.subtracting(survivingProfileIDs))
+      .union(pendingCredentialSaveIDs.subtracting(survivingProfileIDs))
+    pendingServerPasswordReplacementIDs.subtract(stalePendingIDs)
+    pendingCredentialSaveIDs.subtract(stalePendingIDs)
     if let selectedID = plan.finalSelectedProfileID,
       profiles.contains(where: { $0.id == selectedID })
     {

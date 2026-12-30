@@ -87,6 +87,7 @@ extension AppState {
   func deleteCredentialFromStore(for profileID: UUID) {
     pendingCredentialMigrationIDs.remove(profileID)
     pendingCredentialSaveIDs.remove(profileID)
+    pendingServerPasswordReplacementIDs.remove(profileID)
     serverCredentialFailures.removeValue(forKey: profileID)
     do {
       try credentialStore.deletePassword(for: profileID)
@@ -106,6 +107,13 @@ extension AppState {
         pendingCredentialSaveIDs.remove(profile.id)
         pendingCredentialMigrationIDs.remove(profile.id)
         serverCredentialFailures.removeValue(forKey: profile.id)
+        if !profile.password.isEmpty,
+          pendingServerPasswordReplacementIDs.remove(profile.id) != nil
+        {
+          clearRestoredServerPasswordReentry(for: profile.id)
+        } else if profile.password.isEmpty {
+          pendingServerPasswordReplacementIDs.remove(profile.id)
+        }
       } catch {
         let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
         Self.logger.debug(

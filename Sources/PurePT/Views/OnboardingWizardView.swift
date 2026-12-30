@@ -96,6 +96,7 @@ struct OnboardingWizardView: View {
   @State private var localPortText: String = "9091"
   @State private var localUsername: String = ""
   @State private var localPassword: String = ""
+  @State private var hasEditedLocalPassword: Bool = false
   @State private var showLocalAdvanced: Bool = false
 
   @State private var remoteEngine: EngineKind = .transmission
@@ -106,6 +107,7 @@ struct OnboardingWizardView: View {
   @State private var remoteUseHTTPS: Bool = false
   @State private var remoteUsername: String = ""
   @State private var remotePassword: String = ""
+  @State private var hasEditedRemotePassword: Bool = false
 
   @State private var isTestingConnection: Bool = false
   @State private var testedSessionConfig: SessionConfig?
@@ -429,8 +431,17 @@ struct OnboardingWizardView: View {
           HStack {
             Text("Password")
               .frame(width: 90, alignment: .leading)
-            SecureField("Optional (saved in Keychain)", text: $localPassword)
-              .textFieldStyle(.roundedBorder)
+            SecureField(
+              "Optional (saved in Keychain)",
+              text: Binding(
+                get: { localPassword },
+                set: {
+                  localPassword = $0
+                  hasEditedLocalPassword = true
+                }
+              )
+            )
+            .textFieldStyle(.roundedBorder)
           }
           if !isCurrentPortValid {
             Text("Port must be a number between 1 and 65535.")
@@ -575,9 +586,18 @@ struct OnboardingWizardView: View {
           Text("Password")
             .font(.caption)
             .foregroundStyle(.secondary)
-          SecureField("Stored securely in macOS Keychain", text: $remotePassword)
-            .textFieldStyle(.roundedBorder)
-            .accessibilityLabel(L10n.string("Password"))
+          SecureField(
+            "Stored securely in macOS Keychain",
+            text: Binding(
+              get: { remotePassword },
+              set: {
+                remotePassword = $0
+                hasEditedRemotePassword = true
+              }
+            )
+          )
+          .textFieldStyle(.roundedBorder)
+          .accessibilityLabel(L10n.string("Password"))
         }
       }
 
@@ -957,6 +977,8 @@ struct OnboardingWizardView: View {
     appState.refreshLaunchAtLoginStatus()
     launchAtLogin = appState.isLaunchAtLoginEnabled
     ptSafeMode = appState.ptSafeModeEnabled
+    hasEditedLocalPassword = false
+    hasEditedRemotePassword = false
 
     let profile = appState.selectedProfile
     if profile.isLocalTransmission {
@@ -1028,7 +1050,13 @@ struct OnboardingWizardView: View {
     if testedSessionConfig == nil {
       await runConnectionTest()
     }
-    let saveStatus = appState.applyOnboardingServerProfile(draft, isRemote: setupMode == .remote)
+    let hasExplicitPasswordEntry =
+      setupMode == .remote ? hasEditedRemotePassword : hasEditedLocalPassword
+    let saveStatus = appState.applyOnboardingServerProfile(
+      draft,
+      isRemote: setupMode == .remote,
+      confirmRestoredPasswordReentry: hasExplicitPasswordEntry && !draft.password.isEmpty
+    )
     if case .notApplied(let message) = saveStatus {
       profileSaveError = SensitiveTextRedactor.redactSensitiveText(message)
       return

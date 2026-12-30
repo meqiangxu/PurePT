@@ -1162,6 +1162,7 @@ final class AppState {
   @ObservationIgnored var pollingBackoff = PollingBackoffPolicy()
   @ObservationIgnored var pendingCredentialMigrationIDs: Set<UUID> = []
   @ObservationIgnored var pendingCredentialSaveIDs: Set<UUID> = []
+  @ObservationIgnored var pendingServerPasswordReplacementIDs: Set<UUID> = []
   var serverCredentialFailures: [UUID: KeychainAccessFailure] = [:]
   var failedCredentialLoadIDs: Set<UUID> {
     Set(serverCredentialFailures.keys)
