@@ -5,7 +5,7 @@ import Foundation
 public struct ServerConnectionFieldError: Equatable, Identifiable, Sendable {
   /// Stable identifier for SwiftUI rendering.
   public let id: String
-  /// Dot/index path of the offending JSON field (for example `"connections[0].endpoint"`).
+  /// Dot and index path of the offending JSON field.
   public let field: String
   /// Redacted, localized explanation safe to display without echoing secrets.
   public let message: String
