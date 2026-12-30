@@ -9,6 +9,7 @@ struct BackupSettingsSection: View {
   @State private var isBackupSheetPresented = false
   @State private var isTestSheetPresented = false
   @State private var isRestoreSheetPresented = false
+  @State private var isRecoveryRestoreSheetPresented = false
   @State private var watchedFiles: [URL]?
   @State private var copyFeedbackMessage: String?
   @State private var copyWarnings: [BackupCopyDestinationWarning] = []
@@ -81,6 +82,25 @@ struct BackupSettingsSection: View {
           .foregroundStyle(.red)
       }
 
+      if appState.trackerProfilesUnreadable {
+        VStack(alignment: .leading, spacing: 6) {
+          Label(
+            ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
+            systemImage: "exclamationmark.triangle.fill"
+          )
+          .font(.caption)
+          .foregroundStyle(.red)
+          Button(L10n.string("Recover from Backup…")) {
+            isRecoveryRestoreSheetPresented = true
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+      }
+
       if appState.restoreSafetyHold.hasAnyActiveHold {
         postRestoreHoldBanner
       }
@@ -93,6 +113,12 @@ struct BackupSettingsSection: View {
     }
     .sheet(isPresented: $isRestoreSheetPresented) {
       SettingsRestoreSheet(isFromOnboarding: false)
+    }
+    .sheet(isPresented: $isRecoveryRestoreSheetPresented) {
+      SettingsRestoreSheet(
+        isFromOnboarding: false,
+        allowUnreadableTrackerProfilesRecovery: true
+      )
     }
   }
 

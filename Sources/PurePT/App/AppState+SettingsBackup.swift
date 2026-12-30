@@ -126,12 +126,15 @@ extension AppState {
 
   func previewSettingsRestore(
     at archiveURL: URL,
-    password: String
+    password: String,
+    allowUnreadableTrackerProfilesRecovery: Bool = false
   ) async -> Result<SettingsRestorePreview, SettingsBackupError> {
     await waitForInitialRSSLoad()
     let liveSnapshot: LiveSettingsSnapshot
     do {
-      liveSnapshot = try captureCurrentSettings().snapshot
+      liveSnapshot = try captureCurrentSettings(
+        allowUnreadableTrackerProfiles: allowUnreadableTrackerProfilesRecovery
+      ).snapshot
     } catch {
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       return .failure(.incompleteOrCorruptSource(detail))
@@ -164,13 +167,16 @@ extension AppState {
   }
 
   // Capture one main-actor revision before detaching the archive work.
-  private func captureCurrentSettings() throws -> (
+  private func captureCurrentSettings(
+    allowUnreadableTrackerProfiles: Bool = false
+  ) throws -> (
     snapshot: LiveSettingsSnapshot, payload: SettingsBackupPayload
   ) {
     try drainSettingsWrites()
     return try SettingsBackupCaptureService.captureLiveSnapshot(
       profileStore: profileStore, rssFeedStore: rssFeedStore, userDefaults: userDefaults,
-      pushSecretStore: pushSecretStore, appVersion: currentAppVersion, capturedAt: nowProvider())
+      pushSecretStore: pushSecretStore, appVersion: currentAppVersion, capturedAt: nowProvider(),
+      allowUnreadableTrackerProfiles: allowUnreadableTrackerProfiles)
   }
 
   func commitSettingsRestore(

@@ -8,6 +8,7 @@ struct SettingsRestoreSheet: View {
   @Environment(\.dismiss) private var dismiss
 
   let isFromOnboarding: Bool
+  var allowUnreadableTrackerProfilesRecovery: Bool = false
 
   @State private var selectedURL: URL?
   @State private var password = ""
@@ -35,6 +36,21 @@ struct SettingsRestoreSheet: View {
           .foregroundStyle(.secondary)
         }
         Spacer()
+      }
+
+      if allowUnreadableTrackerProfilesRecovery {
+        Label(
+          L10n.string(
+            "Recovery mode: unreadable saved tracker profiles will be preserved before restoring "
+              + "a backup that contains tracker profiles."
+          ),
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(.orange)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
       }
 
       if let commitResult {
@@ -368,7 +384,11 @@ struct SettingsRestoreSheet: View {
     isLoadingPreview = true
     defer { isLoadingPreview = false }
 
-    switch await appState.previewSettingsRestore(at: url, password: password) {
+    switch await appState.previewSettingsRestore(
+      at: url,
+      password: password,
+      allowUnreadableTrackerProfilesRecovery: allowUnreadableTrackerProfilesRecovery
+    ) {
     case .success(let loaded):
       preview = loaded
       conflictChoices = [:]

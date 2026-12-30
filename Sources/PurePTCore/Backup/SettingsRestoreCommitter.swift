@@ -43,6 +43,7 @@ public struct SettingsRestoreCommitter: Sendable {
     let doubleValue: Double?
     let stringValue: String?
     let dataValue: Data?
+    let plistData: Data?
 
     init(key: String, userDefaults: UserDefaults) {
       self.key = key
@@ -51,6 +52,7 @@ public struct SettingsRestoreCommitter: Sendable {
         self.doubleValue = nil
         self.stringValue = nil
         self.dataValue = nil
+        self.plistData = nil
         return
       }
       if let data = raw as? Data {
@@ -58,26 +60,46 @@ public struct SettingsRestoreCommitter: Sendable {
         self.doubleValue = nil
         self.stringValue = nil
         self.dataValue = data
+        self.plistData = nil
       } else if let str = raw as? String {
         self.boolValue = nil
         self.doubleValue = nil
         self.stringValue = str
         self.dataValue = nil
+        self.plistData = nil
       } else if let number = raw as? NSNumber {
         if CFGetTypeID(number) == CFBooleanGetTypeID() {
           self.boolValue = number.boolValue
           self.doubleValue = nil
+          self.plistData = nil
         } else {
+          // Preserve exact integer/float/NaN/Infinity plist encoding (avoid JSON double coercion).
           self.boolValue = nil
-          self.doubleValue = number.doubleValue
+          self.doubleValue = nil
+          self.plistData = try? PropertyListSerialization.data(
+            fromPropertyList: number,
+            format: .binary,
+            options: 0
+          )
         }
         self.stringValue = nil
         self.dataValue = nil
+      } else if let encoded = try? PropertyListSerialization.data(
+        fromPropertyList: raw,
+        format: .binary,
+        options: 0
+      ) {
+        self.boolValue = nil
+        self.doubleValue = nil
+        self.stringValue = nil
+        self.dataValue = nil
+        self.plistData = encoded
       } else {
         self.boolValue = nil
         self.doubleValue = nil
         self.stringValue = nil
         self.dataValue = nil
+        self.plistData = nil
       }
     }
 
@@ -90,6 +112,14 @@ public struct SettingsRestoreCommitter: Sendable {
         userDefaults.set(boolValue, forKey: key)
       } else if let doubleValue {
         userDefaults.set(doubleValue, forKey: key)
+      } else if let plistData,
+        let decoded = try? PropertyListSerialization.propertyList(
+          from: plistData,
+          options: [],
+          format: nil
+        )
+      {
+        userDefaults.set(decoded, forKey: key)
       } else {
         userDefaults.removeObject(forKey: key)
       }
@@ -112,6 +142,7 @@ public struct SettingsRestoreCommitter: Sendable {
     AppPersistenceKeys.ptSafeModeEnabled,
     AppPersistenceKeys.hitAndRunPolicy,
     AppPersistenceKeys.trackerProfiles,
+    AppPersistenceKeys.trackerProfilesUnreadableBackup,
     AppPersistenceKeys.trackerQuotaAlertPolicy,
     AppPersistenceKeys.reclaimCriteria,
     AppPersistenceKeys.confirmBeforeDelete,
@@ -173,9 +204,12 @@ public struct SettingsRestoreCommitter: Sendable {
       rssFeedStore: rssFeedStore,
       userDefaults: userDefaults,
       pushSecretStore: pushSecretStore,
-      appVersion: "restore-check"
+      appVersion: "restore-check",
+      allowUnreadableTrackerProfiles: plan.replacesUnreadableTrackerProfiles
     )
-    guard currentLive.stateFingerprint == plan.expectedLocalFingerprint else {
+    guard currentLive.stateFingerprint == plan.expectedLocalFingerprint,
+      currentLive.hasUnreadableTrackerProfiles == plan.replacesUnreadableTrackerProfiles
+    else {
       throw SettingsBackupError.stalePreview
     }
 
@@ -226,7 +260,11 @@ public struct SettingsRestoreCommitter: Sendable {
       profileStore.setPTSafeModeEnabled(plan.finalPTSafeModeEnabled)
       try profileStore.saveHitAndRunPolicy(plan.finalHitAndRunPolicy)
       if let trackers = plan.finalTrackerProfiles {
-        try profileStore.saveTrackerProfiles(trackers)
+        if plan.replacesUnreadableTrackerProfiles {
+          try profileStore.replaceUnreadableTrackerProfiles(with: trackers)
+        } else {
+          try profileStore.saveTrackerProfiles(trackers)
+        }
       }
 
       let encoder = JSONEncoder()
