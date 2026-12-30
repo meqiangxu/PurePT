@@ -1426,12 +1426,25 @@ test_widget_release_notes() (
 test_workflow_yaml_and_hygiene() {
   echo "==> Testing workflow YAML, concurrency, and bundle_app defaults..."
   local ci_yml="${PROJECT_DIR}/.github/workflows/ci.yml"
+  local ci_ios_yml="${PROJECT_DIR}/.github/workflows/ci-ios.yml"
   local release_yml="${PROJECT_DIR}/.github/workflows/release.yml"
 
   ruby -ryaml -e '
     ci = YAML.load_file(ARGV[0])
     rel_text = File.read(ARGV[1])
     rel = YAML.safe_load(rel_text)
+    ci_ios = YAML.load_file(ARGV[2])
+    ios_on = ci_ios["on"] || ci_ios[true]
+    raise "ci-ios.yml missing on trigger block" unless ios_on.is_a?(Hash)
+    ios_paths = Array(ios_on.dig("pull_request", "paths"))
+    ios_idx = ios_paths.index("iOS/**")
+    raise "ci-ios.yml pull_request.paths missing iOS/**" unless ios_idx
+    %w[!iOS/README*.md !iOS/CHANGELOG*.md !iOS/docs/**].each do |neg|
+      neg_idx = ios_paths.index(neg)
+      unless neg_idx && neg_idx > ios_idx
+        raise "ci-ios.yml must exclude #{neg} after iOS/**"
+      end
+    end
     raise "ci.yml missing concurrency" unless ci["concurrency"].is_a?(Hash)
     on_cfg = ci["on"] || ci[true]
     raise "ci.yml missing on trigger block" unless on_cfg.is_a?(Hash)
@@ -1515,7 +1528,72 @@ test_workflow_yaml_and_hygiene() {
         raise "release.yml contains unguarded existing_keychains[@]"
       end
     end
-  ' "${ci_yml}" "${release_yml}"
+  ' "${ci_yml}" "${release_yml}" "${ci_ios_yml}"
+
+  local docs_re docs_re_lines
+  docs_re="$(sed -n "s/.*readonly docs_re='\(.*\)'.*/\1/p" "${ci_yml}")"
+  docs_re_lines="$(printf '%s\n' "${docs_re}" | wc -l | tr -d ' ')"
+  if [[ -z "${docs_re}" || "${docs_re_lines}" -ne 1 ]]; then
+    err "FAIL: failed to extract unique docs_re from ci.yml"
+    return 1
+  fi
+  local -a docs_positive=(
+    "README.md"
+    "README.zh-CN.md"
+    "CHANGELOG.md"
+    "CHANGELOG-iOS.md"
+    "CONTRIBUTING.md"
+    "SECURITY.md"
+    "PRIVACY.md"
+    "GEMINI.md"
+    "LICENSE"
+    "LICENSE.md"
+    "docs/iOS-RELEASE.md"
+    "iOS/README.md"
+    "iOS/CHANGELOG.md"
+    "iOS/docs/guide.md"
+    "Extensions/Browser/README.md"
+    "Extensions/Raycast/README.md"
+    "Extensions/Raycast/CHANGELOG.md"
+    "Extensions/Widget/README.md"
+    "Assets/readme/showcase-demo.gif"
+    "Assets/screenshots/purept-main-dark.png"
+    ".github/ISSUE_TEMPLATE/bug_report.yml"
+    ".github/PULL_REQUEST_TEMPLATE.md"
+    ".github/FUNDING.yml"
+  )
+  local -a docs_negative=(
+    "Assets/AppIcon.png"
+    ".github/workflows/ci.yml"
+    ".github/workflows/ci-ios.yml"
+    ".agents/skills/purept-dev-workflow/SKILL.md"
+    "Sources/PurePTCore/Models/Torrent.swift"
+    "Sources/PurePTCore/README.md"
+    "Tests/PurePTCoreTests/README.md"
+    "Scripts/lint.sh"
+    "Casks/purept.rb"
+    "Package.swift"
+    "Extensions/Browser/extension/manifest.json"
+    "Extensions/Raycast/package.json"
+    "Extensions/Raycast/src/status.tsx"
+    "Extensions/Raycast/src/README.md"
+    "Extensions/Widget/Info.plist"
+    "iOS/PurePTMobile/App/PurePTMobileApp.swift"
+    "iOS/PurePTMobile/README.md"
+  )
+  local doc_path
+  for doc_path in ${docs_positive[@]+"${docs_positive[@]}"}; do
+    if [[ ! "${doc_path}" =~ ${docs_re} ]]; then
+      err "FAIL: ci.yml docs_re should match ${doc_path}"
+      return 1
+    fi
+  done
+  for doc_path in ${docs_negative[@]+"${docs_negative[@]}"}; do
+    if [[ "${doc_path}" =~ ${docs_re} ]]; then
+      err "FAIL: ci.yml docs_re must not match ${doc_path}"
+      return 1
+    fi
+  done
 
   if grep -Fq 'mktemp' "${release_yml}" \
     && grep -Fq '.XXXXXX.p12' "${release_yml}"; then

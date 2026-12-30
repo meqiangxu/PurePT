@@ -6,6 +6,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "iOS/**"
+      - "!iOS/README*.md"
+      - "!iOS/CHANGELOG*.md"
+      - "!iOS/docs/**"
       - "Sources/PurePTCore/**"
       - "Tests/PurePTCoreTests/**"
       - "Package.swift"
