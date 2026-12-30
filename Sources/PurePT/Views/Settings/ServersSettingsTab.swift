@@ -980,7 +980,8 @@ struct ServersSettingsTab: View {
     let status = appState.updateProfile(
       profile,
       clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
-      explicitlyReplacePassword: isReplacement
+      explicitlyReplacePassword: isReplacement,
+      confirmRestoredPasswordReentry: passwordEditedInDraft && !profile.password.isEmpty
     )
     // A failed recovery leaves the saved profile untouched. Keep the path inputs
     // until the next attempt has actually installed their metadata.

@@ -169,6 +169,7 @@ extension AppState {
       serverCredentialFailures.removeValue(forKey: profileID)
       pendingCredentialSaveIDs.remove(profileID)
       pendingCredentialMigrationIDs.remove(profileID)
+      pendingServerPasswordReplacementIDs.remove(profileID)
       profiles[index].password = storedPassword
       let updated = profiles[index]
       if profileID == selectedProfileID {
@@ -238,7 +239,8 @@ extension AppState {
   func updateProfile(
     _ updated: ServerProfile,
     clearStoredPasswordIfEmpty: Bool = false,
-    explicitlyReplacePassword: Bool = false
+    explicitlyReplacePassword: Bool = false,
+    confirmRestoredPasswordReentry: Bool = false
   ) -> CredentialSaveStatus {
     let previousProfile = profiles.first(where: { $0.id == updated.id })
     let endpointOrAccountChanged = Self.endpointOrAccountChanged(
@@ -249,6 +251,12 @@ extension AppState {
       from: previousProfile,
       to: updated
     )
+    let isExplicitPasswordReplacement =
+      !updated.password.isEmpty
+      && (explicitlyReplacePassword
+        || confirmRestoredPasswordReentry
+        || previousProfile?.password != updated.password
+        || pendingServerPasswordReplacementIDs.contains(updated.id))
     // Never publish a changed endpoint or account before its credential update or clear succeeds,
     // otherwise relaunch pairs the existing Keychain secret with the new server or user.
     let discardOnFailure =
@@ -263,6 +271,14 @@ extension AppState {
     )
     if status.isFailure && discardOnFailure {
       return status
+    }
+    if status == .saved, isExplicitPasswordReplacement {
+      pendingServerPasswordReplacementIDs.remove(updated.id)
+      clearRestoredServerPasswordReentry(for: updated.id)
+    } else if status.isFailure, isExplicitPasswordReplacement {
+      pendingServerPasswordReplacementIDs.insert(updated.id)
+    } else if updated.password.isEmpty {
+      pendingServerPasswordReplacementIDs.remove(updated.id)
     }
     do {
       suppressPendingCredentialRetryInPersist = true
@@ -316,10 +332,12 @@ extension AppState {
       try credentialStore.deletePassword(for: profileID)
       pendingCredentialMigrationIDs.remove(profileID)
       pendingCredentialSaveIDs.remove(profileID)
+      pendingServerPasswordReplacementIDs.remove(profileID)
       serverCredentialFailures.removeValue(forKey: profileID)
       status = .saved
     } catch {
       pendingCredentialSaveIDs.insert(profileID)
+      pendingServerPasswordReplacementIDs.remove(profileID)
       let errorDesc = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       Self.logger.error(
         "Failed to delete RPC credential from Keychain: \(errorDesc, privacy: .public)"
@@ -465,7 +483,8 @@ extension AppState {
   @discardableResult
   func applyOnboardingServerProfile(
     _ profile: ServerProfile,
-    isRemote: Bool
+    isRemote: Bool,
+    confirmRestoredPasswordReentry: Bool = false
   ) -> CredentialSaveStatus {
     let targetIndex: Int? =
       if selectedProfile.isLocal == !isRemote,
@@ -503,7 +522,10 @@ extension AppState {
             "Could not read RPC password from Keychain. Re-enter password or check Keychain access."
           ))
       }
-      let status = updateProfile(updated)
+      let status = updateProfile(
+        updated,
+        confirmRestoredPasswordReentry: confirmRestoredPasswordReentry && !updated.password.isEmpty
+      )
       if let message = status.errorMessage, profiles[targetIndex] != updated {
         return .notApplied(message)
       }
@@ -549,6 +571,23 @@ extension AppState {
     }
   }
 
+  func hasPendingServerCredentialReentry(for profileID: UUID) -> Bool {
+    restoreSafetyHold.credentialsRequiringReentry.contains {
+      $0.kind == .serverPassword && $0.targetID == profileID
+    }
+  }
+
+  func clearRestoredServerPasswordReentry(for profileID: UUID) {
+    guard !restoreSafetyHold.holdAllAfterCorruptState else { return }
+    let beforeCount = restoreSafetyHold.credentialsRequiringReentry.count
+    restoreSafetyHold.credentialsRequiringReentry.removeAll {
+      $0.kind == .serverPassword && $0.targetID == profileID
+    }
+    if restoreSafetyHold.credentialsRequiringReentry.count != beforeCount {
+      restoreSafetyHold.save(to: userDefaults)
+    }
+  }
+
   @discardableResult
   func applyOnboardingStep2(
     ptSafeMode: Bool,
@@ -556,11 +595,6 @@ extension AppState {
     launchAtLogin: Bool
   ) async -> Bool {
     let epoch = connectionEpoch
-    func hasPendingServerCredentialReentry(for profileID: UUID) -> Bool {
-      restoreSafetyHold.credentialsRequiringReentry.contains {
-        $0.kind == .serverPassword && $0.targetID == profileID
-      }
-    }
 
     func showPausedAfterRestoreNotice() {
       let message = L10n.string(
