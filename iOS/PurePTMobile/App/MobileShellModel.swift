@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import PurePTCore
 
+extension ServerProfile {
+  var redactedDisplayName: String {
+    SensitiveTextRedactor.redactSensitiveText(name)
+  }
+}
+
 /// Summary returned by a backend connectivity verification probe.
 struct BackendProbeSummary: Equatable, Sendable {
   let serverName: String
@@ -83,6 +89,7 @@ final class MobileShellModel {
         }
       }
       importRevisions = revisions
+      fleetSafetyInvalidations = fleetSafetyInvalidations.filter { revisions[$0.key] != nil }
     }
   }
   private(set) var activeServerID: UUID? {
@@ -128,6 +135,7 @@ final class MobileShellModel {
   private var scopeGeneration: UInt64 = 0
   private var serverTestTokens: [UUID: UUID] = [:]
   private var ptSafeGeneration: UInt64 = 0
+  private var fleetSafetyInvalidations: [UUID: Date] = [:]
   private var lastErrorCategory: DiagnosticErrorCategory = .none
 
   /// Resolves the iOS app version from `CFBundleShortVersionString`, including custom
@@ -206,9 +214,15 @@ final class MobileShellModel {
         resetToUnchecked: true, preserveSessionRequest: true)
     }
     fleetCoordinator.onSafetyInvalidated = { [weak self] id, updatedAt in
-      guard let self, self.isCombinedViewActive, id == self.activeServerID,
-        self.ptSafeAssessment.isVerified
-      else { return }
+      guard let self, self.isCombinedViewActive else { return }
+      // A probe may already have read the session but still be waiting for statistics.
+      self.fleetSafetyInvalidations[id] = updatedAt
+      if case .succeeded(let summary) = self.serverTestStatesByID[id],
+        self.isSuperseded(summary, for: id)
+      {
+        self.serverTestStatesByID[id] = .idle
+      }
+      guard id == self.activeServerID, self.ptSafeAssessment.isVerified else { return }
       // A queued fleet update must not supersede a newer direct check.
       if let checkedAt = self.ptSafeAssessment.checkedAt, updatedAt < checkedAt {
         return
@@ -798,6 +812,12 @@ final class MobileShellModel {
     resourceStatus = environment.resourceChecker()
   }
 
+  private func isSuperseded(_ summary: ServerConnectionTestSummary, for id: UUID) -> Bool {
+    guard summary.ptSafeAssessment.isVerified, let invalidated = fleetSafetyInvalidations[id]
+    else { return false }
+    return (summary.ptSafeAssessment.checkedAt ?? .distantPast) <= invalidated
+  }
+
   /// Tests connectivity against the currently active server profile.
   func testSavedServerConnection() async {
     guard let id = savedServer?.id else { return }
@@ -832,8 +852,14 @@ final class MobileShellModel {
     }
     switch result {
     case .success(let summary):
+      guard !isSuperseded(summary, for: id),
+        !isActiveServer || safetyGeneration == ptSafeGeneration
+      else {
+        serverTestStatesByID[id] = .idle
+        return
+      }
       serverTestStatesByID[id] = .succeeded(summary)
-      guard isActiveServer, safetyGeneration == ptSafeGeneration else { return }
+      guard isActiveServer else { return }
       lastSessionConfig = nil
       ptSafeAssessment = summary.ptSafeAssessment
       lastErrorCategory = .none
@@ -970,7 +996,10 @@ final class MobileShellModel {
       savedServers = updatedList
       serverTestTokens.removeValue(forKey: newState.id)
 
-      let currentSummary = safetyGeneration == ptSafeGeneration ? savedResult.summary : nil
+      let currentSummary = savedResult.summary.flatMap { summary in
+        safetyGeneration == ptSafeGeneration && !isSuperseded(summary, for: newState.id)
+          ? summary : nil
+      }
       if let summary = currentSummary {
         serverTestStatesByID[newState.id] = .succeeded(summary)
         if affectedActive {

@@ -109,7 +109,7 @@ struct MobileShellView: View {
       }
     }
     .confirmationDialog(
-      removalTarget.map { L10n.format("Remove %@?", $0.profile.name) }
+      removalTarget.map { L10n.format("Remove %@?", $0.profile.redactedDisplayName) }
         ?? L10n.string("Remove Saved Server?"),
       isPresented: Binding(
         get: { removalTarget != nil },
@@ -126,7 +126,7 @@ struct MobileShellView: View {
       Text(
         L10n.format(
           "Removes %@ (%@) and deletes only its stored password from this device's Keychain.",
-          target.profile.name,
+          target.profile.redactedDisplayName,
           target.redactedEndpoint
         )
       )
@@ -358,7 +358,7 @@ struct MobileShellView: View {
           model.switchToServer(id: server.id)
         } label: {
           Label(
-            "\(server.profile.name) (\(server.profile.engine.shortBadge))",
+            "\(server.profile.redactedDisplayName) (\(server.profile.engine.shortBadge))",
             systemImage: isSelected ? "checkmark" : "server.rack"
           )
         }
@@ -705,7 +705,7 @@ struct MobileShellView: View {
           }
         } header: {
           HStack {
-            Text(server.profile.name)
+            Text(server.profile.redactedDisplayName)
             Spacer()
             if isActive {
               Text(

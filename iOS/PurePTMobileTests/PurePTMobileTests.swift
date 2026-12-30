@@ -45,6 +45,14 @@ struct PurePTMobileTests {
     }
   }
 
+  @Test("Server labels redact URL secrets without rewriting the saved name")
+  func testRedactedServerLabel() {
+    let name = "https://nas.example/?passkey=private-value"
+    let profile = ServerProfile(name: name, host: "nas.example")
+    #expect(!profile.redactedDisplayName.contains("private-value"))
+    #expect(profile.name == name)
+  }
+
   @Test("Stubbed backend probe succeeds without real credentials")
   @MainActor
   func testStubBackendProbeSucceeds() async {
@@ -830,6 +838,9 @@ struct PurePTMobileTests {
         await statsGate.enterAndWait()
         return SessionStats()
       }
+      func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+        FleetPollTelemetry(stats: SessionStats(), summaries: [])
+      }
       func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
         []
       }
@@ -981,6 +992,33 @@ struct PurePTMobileTests {
     await backend.statsGate.releaseAll()
     await oldTest.value
     #expect(model.ptSafeAssessment.isUnsafe)
+    #expect(model.serverTestState == .idle)
+
+    // A connection probe may finish after a newer combined poll has seen unsafe flags.
+    let probing = GatedSessionBackend(
+      profile: profile, gate: gate,
+      config: SessionConfig(
+        version: "4.0.6", rpcVersion: 17, dhtEnabled: false, pexEnabled: false, lpdEnabled: false))
+    let fleet = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in probing }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
+        initialPurchaseState: .pro))
+    #expect(fleet.switchToCombinedView())
+    let pendingTest = Task { await fleet.testSavedServerConnection() }
+    try await probing.statsGate.waitForEntries(1)
+    try await probing.setSession(SessionUpdate(dhtEnabled: true))
+    await fleet.fleetCoordinator.refreshAll()
+    #expect(fleet.fleetCoordinator.hasUnsafeServer)
+    await probing.statsGate.releaseAll()
+    await pendingTest.value
+    #expect(!fleet.ptSafeAssessment.isVerified)
+    #expect(fleet.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+    #expect(fleet.serverTestState == .idle)
+    try await probing.setSession(SessionUpdate(dhtEnabled: false))
+    await fleet.testSavedServerConnection()
+    #expect(fleet.ptSafeAssessment.isVerified)
+    fleet.fleetCoordinator.deactivate()
 
     // A second scene may revoke Pro while the add sheet is testing a new server.
     let second = ServerProfile(name: "Other NAS", host: "192.168.1.78")

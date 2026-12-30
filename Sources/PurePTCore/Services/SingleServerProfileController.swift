@@ -248,6 +248,7 @@ public struct SingleServerProfileController: Sendable {
     do {
       var session = try await DaemonSafetyOperations.readSafetySession(
         using: backend, timeout: requestTimeout)
+      var checkedAt = Date()
       let observed = await backend.sessionSyncState
       _ = capturingTransport.consumeLastTransportError()
       let stats = try await backend.getSessionStats(timeout: requestTimeout)
@@ -256,13 +257,14 @@ public struct SingleServerProfileController: Sendable {
         _ = capturingTransport.consumeLastTransportError()
         session = try await DaemonSafetyOperations.readSafetySession(
           using: backend, timeout: requestTimeout)
+        checkedAt = Date()
       }
       let ptSafeAssessment = PTSafeModeEvaluator.evaluate(
         session: session,
         capabilities: backend.capabilities,
         engine: profile.engine,
         policyEnabled: store.isPTSafeModeEnabled(),
-        checkedAt: Date()
+        checkedAt: checkedAt
       )
       let summary = ServerConnectionTestSummary(
         serverName: profile.name,

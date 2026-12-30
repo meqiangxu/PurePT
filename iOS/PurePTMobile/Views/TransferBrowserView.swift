@@ -248,7 +248,7 @@ struct TransferBrowserView<ScopeMenu: View>: View {
           TransferStatusBar(
             browser: browser,
             ptSafeAssessment: ptSafeAssessment,
-            activeServerName: browser.serverProfile?.name,
+            activeServerName: browser.serverProfile?.redactedDisplayName,
             activeServerBadge: browser.serverProfile?.engine.shortBadge
           )
           List {

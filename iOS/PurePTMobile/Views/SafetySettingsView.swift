@@ -82,7 +82,7 @@ struct SafetySettingsView: View {
               .font(.caption)
               .foregroundStyle(.secondary)
               .accessibilityHidden(true)
-            Text(active.profile.name)
+            Text(active.profile.redactedDisplayName)
               .font(.caption.weight(.medium))
             Text(active.profile.engine.shortBadge)
               .font(.caption2.weight(.semibold))

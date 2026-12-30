@@ -836,7 +836,7 @@ public struct PurePTStore: Sendable {
         with: candidate,
         migratingLegacyPassword: !current.password.isEmpty
       )
-      if profiles.count == 1 || selectedProfileID() == nil || selectedProfileID() == id {
+      if profiles.count == 1 || selectedProfileID() == id {
         setSelectedProfileID(candidate.id)
       }
 
@@ -947,7 +947,7 @@ public struct PurePTStore: Sendable {
     }
 
     try saveProfiles(updatedProfiles, pendingMigrationIDs: pendingMigrationIDs)
-    if profiles.count == 1 || previousSelectedID == nil || previousSelectedID == original.id {
+    if profiles.count == 1 || previousSelectedID == original.id {
       setSelectedProfileID(candidate.id)
     }
     do {

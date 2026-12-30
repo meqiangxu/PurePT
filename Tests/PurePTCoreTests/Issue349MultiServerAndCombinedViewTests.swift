@@ -414,6 +414,59 @@ struct Issue349MultiServerAndCombinedViewTests {
     coordinator.deactivate()
   }
 
+  @Test("Changing a legacy literal percent path replaces the combined backend")
+  @MainActor
+  func testCombinedEncodedRoute() async throws {
+    let first = ServerProfile(name: "NAS", host: "nas.example", rpcPath: "/literal%2F")
+    var draft = ServerEndpointDraft(editing: first, hasStoredPassword: false)
+    draft.basePath = "/literal%2F"
+    let edited = try draft.buildProfile(id: first.id)
+    #expect(first.rpcPath == edited.rpcPath)
+    #expect(first.rpcURL != edited.rpcURL)
+    #expect(!first.matchesConnection(of: edited))
+    #expect(first.fleetConnectionToken != edited.fleetConnectionToken)
+    let old = MockBackend(profile: first, torrents: [Self.makeTorrent(name: "Original")])
+    let new = MockBackend(profile: edited, torrents: [Self.makeTorrent(name: "Updated")])
+    let coordinator = MobileFleetTransferCoordinator { profile, _ in
+      profile.rpcURL == first.rpcURL ? old : new
+    }
+    coordinator.activate(
+      servers: [SavedServerState(profile: first, hasStoredPassword: false)],
+      sceneActivity: .inactive)
+    defer { coordinator.deactivate() }
+    await coordinator.refreshAll()
+    #expect(coordinator.visibleRows.first?.name == "Original")
+    coordinator.updateServers([SavedServerState(profile: edited, hasStoredPassword: false)])
+    #expect(coordinator.visibleRows.isEmpty)
+    await coordinator.refreshAll()
+    #expect(coordinator.visibleRows.first?.name == "Updated")
+  }
+
+  @Test("An inactive edit or replacement does not authorize an implicit server selection")
+  func testUnselectedProfileChanges() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue349-unselected")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let controller = SingleServerProfileController(store: store)
+    let a = ServerProfile(name: "A", host: "192.168.1.10")
+    var b = ServerProfile(name: "B", host: "192.168.1.11")
+    try store.saveProfiles([a, b])
+    for mode in [SingleServerSaveMode.edit(existingID: b.id), .replace(existingID: b.id)] {
+      var draft = ServerEndpointDraft(editing: b, hasStoredPassword: false)
+      draft.name += " updated"
+      b = try await controller.saveServer(
+        draft: draft, mode: mode, existingProfile: b, verifyConnection: false,
+        allowMultipleProfiles: true
+      ).get().state.profile
+      #expect(store.selectedProfileID() == nil)
+      #expect(try store.resolveActiveProfile().id == a.id)
+      guard case .selectionRequired = try store.readOnlySelection() else {
+        Issue.record("Read-only intents must still require a selection")
+        continue
+      }
+    }
+  }
+
   @Test("Combined refresh uses new credential bytes after a canonically equivalent edit")
   @MainActor
   func testCombinedCredentialBytes() async throws {
