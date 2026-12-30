@@ -27,8 +27,9 @@ extension AppState {
 
   func syncClientProfileIfNeeded(for epoch: Int) async -> Bool {
     guard !Task.isCancelled, epoch == connectionEpoch else { return false }
-    let targetProfile = selectedProfile
-    guard !restoreSafetyHold.isProfileHeld(targetProfile.id) else { return false }
+    let baseProfile = selectedProfile
+    guard !restoreSafetyHold.isProfileHeld(baseProfile.id) else { return false }
+    let targetProfile = effectiveConnectionProfile(for: baseProfile)
     if rpcExecutor.isBindingValid(for: epoch, client: client, selectedProfileID: targetProfile.id),
       let binding = rpcExecutor.syncedClientProfileBinding
     {

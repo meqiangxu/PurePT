@@ -34,7 +34,7 @@ extension AppState {
     return FleetServerTelemetry(
       id: profile.id,
       profileName: profile.name,
-      displayAddress: profile.displayAddress,
+      displayAddress: profile.activeDisplayAddress,
       engine: profile.engine,
       isSelected: true,
       isMonitoringEnabled: true,
@@ -572,7 +572,7 @@ extension AppState {
     return await fleetMonitor.cachedSnapshots()
   }
 
-  private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
+  func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
     let profileID = update.snapshot.id
     guard isFleetProfileEligible(profileID), profileID != selectedProfileID,
       let profile = profiles.first(where: { $0.id == profileID }),
