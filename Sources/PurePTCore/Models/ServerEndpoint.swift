@@ -9,7 +9,7 @@ import Foundation
 public struct ServerEndpoint: Codable, Identifiable, Equatable, Hashable, Sendable {
   /// Stable unique identifier for this endpoint entry.
   public var id: UUID
-  /// Optional user-facing label (for example `"LAN"`, `"VPN"`, or `"Remote"`).
+  /// Optional user-facing label such as LAN, VPN, or Remote.
   public var label: String
   /// Hostname or IP address of the daemon endpoint.
   public var host: String
