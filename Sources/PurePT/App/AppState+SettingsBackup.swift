@@ -400,14 +400,30 @@ extension AppState {
     }
   }
 
+  var releasableRestoredRSSFeedIDs: Set<UUID> {
+    guard !restoreSafetyHold.holdAllAfterCorruptState else { return [] }
+    return restoreSafetyHold.heldRSSFeedIDs.subtracting(
+      restoreSafetyHold.pendingRSSFeedURLReentryIDs
+    )
+  }
+
   func releaseRestoredRSSFeedHold(id: UUID) {
+    guard !restoreSafetyHold.holdAllAfterCorruptState,
+      !restoreSafetyHold.hasPendingRSSFeedURLReentry(id)
+    else { return }
     guard restoreSafetyHold.heldRSSFeedIDs.remove(id) != nil else { return }
     restoreSafetyHold.save(to: userDefaults)
   }
 
   func releaseAllRestoredRSSFeedsHold() {
-    guard !restoreSafetyHold.heldRSSFeedIDs.isEmpty else { return }
-    restoreSafetyHold.heldRSSFeedIDs.removeAll()
+    guard !restoreSafetyHold.holdAllAfterCorruptState,
+      !restoreSafetyHold.heldRSSFeedIDs.isEmpty
+    else { return }
+    let remaining = restoreSafetyHold.heldRSSFeedIDs.intersection(
+      restoreSafetyHold.pendingRSSFeedURLReentryIDs
+    )
+    guard remaining != restoreSafetyHold.heldRSSFeedIDs else { return }
+    restoreSafetyHold.heldRSSFeedIDs = remaining
     restoreSafetyHold.save(to: userDefaults)
   }
 

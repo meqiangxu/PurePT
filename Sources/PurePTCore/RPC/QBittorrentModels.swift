@@ -291,6 +291,12 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var priority: Int
   var trackersCount: Int
   var hasTrackersCount: Bool
+  var hasSavePath: Bool
+  var hasAddedOn: Bool
+  var hasUploaded: Bool
+  var hasPeers: Bool
+  var hasAmountLeft: Bool
+  var hasCategory: Bool
   var isPrivate: Bool?
 
   /// Creates a snapshot from a dictionary key hash and initial patch.
@@ -304,15 +310,19 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.size = patch.size
     self.totalSize = patch.totalSize ?? patch.size ?? 0
     self.amountLeft = patch.amountLeft ?? 0
+    self.hasAmountLeft = patch.amountLeft != nil
     self.dlspeed = patch.dlspeed
     self.upspeed = patch.upspeed
     self.ratio = patch.ratio
     self.uploaded = patch.uploaded ?? 0
+    self.hasUploaded = patch.uploaded != nil
     self.downloaded = patch.downloaded ?? 0
     self.eta = patch.eta ?? -1
     self.savePath = patch.savePath ?? ""
+    self.hasSavePath = patch.savePath != nil
     self.contentPath = patch.contentPath ?? ""
     self.addedOn = patch.addedOn ?? 0
+    self.hasAddedOn = patch.addedOn != nil
     self.completionOn = patch.completionOn ?? 0
     self.lastActivity = patch.lastActivity ?? 0
     self.timeActive = patch.timeActive ?? 0
@@ -320,9 +330,11 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.tracker = patch.tracker ?? ""
     self.tags = patch.tags ?? ""
     self.category = TorrentCategoryUtility.normalizeName(patch.category)
+    self.hasCategory = patch.category != nil
     self.autoTMM = patch.autoTMM
     self.numSeeds = patch.numSeeds ?? 0
     self.numLeechs = patch.numLeechs ?? 0
+    self.hasPeers = patch.numSeeds != nil || patch.numLeechs != nil
     self.numComplete = patch.numComplete ?? -1
     self.numIncomplete = patch.numIncomplete ?? -1
     self.ratioLimit = patch.ratioLimit ?? -2
@@ -345,16 +357,28 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let progress = patch.progress { self.progress = progress }
     if let size = patch.size { self.size = size }
     if let totalSize = patch.totalSize { self.totalSize = totalSize }
-    if let amountLeft = patch.amountLeft { self.amountLeft = amountLeft }
+    if let amountLeft = patch.amountLeft {
+      self.amountLeft = amountLeft
+      self.hasAmountLeft = true
+    }
     if let dlspeed = patch.dlspeed { self.dlspeed = dlspeed }
     if let upspeed = patch.upspeed { self.upspeed = upspeed }
     if let ratio = patch.ratio { self.ratio = ratio }
-    if let uploaded = patch.uploaded { self.uploaded = uploaded }
+    if let uploaded = patch.uploaded {
+      self.uploaded = uploaded
+      self.hasUploaded = true
+    }
     if let downloaded = patch.downloaded { self.downloaded = downloaded }
     if let eta = patch.eta { self.eta = eta }
-    if let savePath = patch.savePath { self.savePath = savePath }
+    if let savePath = patch.savePath {
+      self.savePath = savePath
+      self.hasSavePath = true
+    }
     if let contentPath = patch.contentPath { self.contentPath = contentPath }
-    if let addedOn = patch.addedOn { self.addedOn = addedOn }
+    if let addedOn = patch.addedOn {
+      self.addedOn = addedOn
+      self.hasAddedOn = true
+    }
     if let completionOn = patch.completionOn { self.completionOn = completionOn }
     if let lastActivity = patch.lastActivity { self.lastActivity = lastActivity }
     if let timeActive = patch.timeActive { self.timeActive = timeActive }
@@ -363,10 +387,17 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let tags = patch.tags { self.tags = tags }
     if let category = patch.category {
       self.category = TorrentCategoryUtility.normalizeName(category)
+      self.hasCategory = true
     }
     if let autoTMM = patch.autoTMM { self.autoTMM = autoTMM }
-    if let numSeeds = patch.numSeeds { self.numSeeds = numSeeds }
-    if let numLeechs = patch.numLeechs { self.numLeechs = numLeechs }
+    if let numSeeds = patch.numSeeds {
+      self.numSeeds = numSeeds
+      self.hasPeers = true
+    }
+    if let numLeechs = patch.numLeechs {
+      self.numLeechs = numLeechs
+      self.hasPeers = true
+    }
     if let numComplete = patch.numComplete { self.numComplete = numComplete }
     if let numIncomplete = patch.numIncomplete { self.numIncomplete = numIncomplete }
     if let ratioLimit = patch.ratioLimit { self.ratioLimit = ratioLimit }
@@ -570,7 +601,13 @@ struct QBittorrentTorrentSnapshot: Sendable {
       recheck: progress != nil,
       download: dlspeed != nil,
       upload: upspeed != nil, ratio: validRatio != nil, seedingTime: seedingTime != nil,
-      trackerStats: hasCompleteTrackerStats
+      trackerStats: hasCompleteTrackerStats,
+      downloadDir: hasSavePath || properties?.savePath != nil,
+      addedDate: hasAddedOn,
+      uploadedEver: hasUploaded,
+      peersConnected: hasPeers,
+      completion: hasAmountLeft && (size != nil || totalSize > 0),
+      category: hasCategory
     )
     return torrent
   }

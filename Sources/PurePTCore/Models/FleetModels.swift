@@ -40,6 +40,30 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
   public let allTrackerHosts: [String]
   /// Normalized torrent labels.
   public let labels: [String]
+  /// Backend-local Transmission numeric ID for duplicate-hash disambiguation, if any.
+  public let transmissionID: Int?
+  /// Normalized daemon category name, or `nil` when uncategorized or unknown.
+  public let category: String?
+  /// True when the summary carries explicit category evidence (uncategorized vs unknown).
+  public let hasCategoryEvidence: Bool
+  /// Passkey-redacted download directory path, or `nil` when omitted by the summary.
+  public let downloadDir: String?
+  /// Share ratio reported by the summary, or `nil` when omitted or non-finite.
+  public let uploadRatio: Double?
+  /// Cumulative seeding duration in seconds, or `nil` when omitted.
+  public let secondsSeeding: Int64?
+  /// Unix timestamp when the torrent was added, or `nil` when omitted.
+  public let addedDate: TimeInterval?
+  /// Lifetime uploaded bytes, or `nil` when omitted.
+  public let uploadedEver: Int64?
+  /// Connected peer count, or `nil` when omitted.
+  public let peersConnected: Int?
+  /// Whether the torrent has the BitTorrent private flag set (`nil` when unknown).
+  public let isPrivate: Bool?
+  /// Whether the torrent is completed (`nil` when completion evidence is missing).
+  public let isCompleted: Bool?
+  /// True when tracker metadata was explicitly included in the summary payload.
+  public let hasTrackerEvidence: Bool
 
   /// Stable cross-session key derived from `id`.
   public var stableIdentityKey: String {
@@ -53,6 +77,17 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
 
   /// Creates a compact summary from a full `Torrent` model.
   public init(torrent: Torrent) {
+    let dir: String? =
+      torrent.telemetry.downloadDir
+        && !torrent.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? torrent.downloadDir
+      : nil
+    let ratio: Double? =
+      torrent.telemetry.ratio && (torrent.uploadRatio.isFinite || torrent.uploadRatio == -2)
+      ? torrent.uploadRatio
+      : nil
+    let completed: Bool? =
+      (torrent.telemetry.completion && torrent.telemetry.progress) ? torrent.isCompleted : nil
     self.init(
       id: torrent.id,
       name: torrent.name,
@@ -65,7 +100,19 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
       redactedErrorMessage: torrent.displayErrorMessage,
       primaryTrackerHost: torrent.primaryTrackerHost,
       allTrackerHosts: torrent.allTrackerHosts,
-      labels: torrent.labels
+      labels: torrent.labels,
+      transmissionID: torrent.transmissionID,
+      category: torrent.telemetry.category ? torrent.category : nil,
+      hasCategoryEvidence: torrent.telemetry.category,
+      downloadDir: dir,
+      uploadRatio: ratio,
+      secondsSeeding: torrent.telemetry.seedingTime ? max(0, torrent.secondsSeeding) : nil,
+      addedDate: torrent.telemetry.addedDate && torrent.addedDate > 0 ? torrent.addedDate : nil,
+      uploadedEver: torrent.telemetry.uploadedEver ? max(0, torrent.uploadedEver) : nil,
+      peersConnected: torrent.telemetry.peersConnected ? max(0, torrent.peersConnected) : nil,
+      isPrivate: torrent.isPrivateUnknown ? nil : torrent.isPrivate,
+      isCompleted: completed,
+      hasTrackerEvidence: torrent.telemetry.trackerStats
     )
   }
 
@@ -82,7 +129,19 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     redactedErrorMessage: String? = nil,
     primaryTrackerHost: String? = nil,
     allTrackerHosts: [String] = [],
-    labels: [String] = []
+    labels: [String] = [],
+    transmissionID: Int? = nil,
+    category: String? = nil,
+    hasCategoryEvidence: Bool = false,
+    downloadDir: String? = nil,
+    uploadRatio: Double? = nil,
+    secondsSeeding: Int64? = nil,
+    addedDate: TimeInterval? = nil,
+    uploadedEver: Int64? = nil,
+    peersConnected: Int? = nil,
+    isPrivate: Bool? = nil,
+    isCompleted: Bool? = nil,
+    hasTrackerEvidence: Bool = true
   ) {
     self.id = id
     self.name = SensitiveTextRedactor.redactSensitiveText(name)
@@ -116,6 +175,82 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
       self.allTrackerHosts = cleanedHosts
     }
     self.labels = Self.deduplicateNonEmpty(labels)
+    self.transmissionID = transmissionID
+    let normalizedCategory = TorrentCategoryUtility.normalizeName(category)
+    self.category = hasCategoryEvidence || normalizedCategory != nil ? normalizedCategory : nil
+    self.hasCategoryEvidence = hasCategoryEvidence || normalizedCategory != nil
+    if let trimmedDir = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmedDir.isEmpty
+    {
+      self.downloadDir = SensitiveTextRedactor.redactSensitiveText(trimmedDir)
+    } else {
+      self.downloadDir = nil
+    }
+    if let uploadRatio, uploadRatio.isFinite || uploadRatio == -2 {
+      self.uploadRatio = uploadRatio
+    } else {
+      self.uploadRatio = nil
+    }
+    self.secondsSeeding = secondsSeeding.map { max(0, $0) }
+    if let addedDate, addedDate.isFinite, addedDate > 0 {
+      self.addedDate = addedDate
+    } else {
+      self.addedDate = nil
+    }
+    self.uploadedEver = uploadedEver.map { max(0, $0) }
+    self.peersConnected = peersConnected.map { max(0, $0) }
+    self.isPrivate = isPrivate
+    self.isCompleted = isCompleted
+    self.hasTrackerEvidence = hasTrackerEvidence || self.primaryTrackerHost != nil
+  }
+
+  private init(
+    copying source: FleetTorrentSummary,
+    rateDownload: Int64,
+    rateUpload: Int64,
+    percentDone: Double,
+    peersConnected: Int?
+  ) {
+    self.id = source.id
+    self.name = source.name
+    self.status = source.status
+    self.percentDone = percentDone.isFinite ? min(max(percentDone, 0), 1) : source.percentDone
+    self.totalSize = source.totalSize
+    self.rateDownload = max(0, rateDownload)
+    self.rateUpload = max(0, rateUpload)
+    self.hasError = source.hasError
+    self.redactedErrorMessage = source.redactedErrorMessage
+    self.primaryTrackerHost = source.primaryTrackerHost
+    self.allTrackerHosts = source.allTrackerHosts
+    self.labels = source.labels
+    self.transmissionID = source.transmissionID
+    self.category = source.category
+    self.hasCategoryEvidence = source.hasCategoryEvidence
+    self.downloadDir = source.downloadDir
+    self.uploadRatio = source.uploadRatio
+    self.secondsSeeding = source.secondsSeeding
+    self.addedDate = source.addedDate
+    self.uploadedEver = source.uploadedEver
+    self.peersConnected = peersConnected.map { max(0, $0) } ?? source.peersConnected
+    self.isPrivate = source.isPrivate
+    self.isCompleted = source.isCompleted
+    self.hasTrackerEvidence = source.hasTrackerEvidence
+  }
+
+  /// Returns a copy with only volatile rate/progress fields replaced without re-redacting strings.
+  public func updatingRates(
+    rateDownload: Int64,
+    rateUpload: Int64,
+    percentDone: Double? = nil,
+    peersConnected: Int? = nil
+  ) -> FleetTorrentSummary {
+    FleetTorrentSummary(
+      copying: self,
+      rateDownload: rateDownload,
+      rateUpload: rateUpload,
+      percentDone: percentDone ?? self.percentDone,
+      peersConnected: peersConnected
+    )
   }
 
   private static func deduplicateNonEmpty(_ values: [String]) -> [String] {
@@ -166,6 +301,8 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
   public let lastErrorMessage: String?
   /// Timestamp of the last completed poll or live sync.
   public let lastUpdatedAt: Date?
+  /// Monotonic connection generation assigned when this snapshot's endpoint or session was created.
+  public let connectionGeneration: UInt64
   /// Compact torrent summaries for cross-server search.
   public let torrentSummaries: [FleetTorrentSummary]
 
@@ -188,6 +325,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     unsafeProtocols: [String] = [],
     lastErrorMessage: String? = nil,
     lastUpdatedAt: Date? = nil,
+    connectionGeneration: UInt64 = 0,
     torrentSummaries: [FleetTorrentSummary] = []
   ) {
     self.id = id
@@ -211,6 +349,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
       self.lastErrorMessage = nil
     }
     self.lastUpdatedAt = lastUpdatedAt
+    self.connectionGeneration = connectionGeneration
     self.torrentSummaries = torrentSummaries
   }
 
@@ -240,7 +379,8 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
   /// Returns an unmonitored placeholder snapshot for an opt-out background profile.
   public static func unmonitored(
     for profile: ServerProfile,
-    isSelected: Bool = false
+    isSelected: Bool = false,
+    connectionGeneration: UInt64 = 0
   ) -> FleetServerSnapshot {
     FleetServerSnapshot(
       id: profile.id,
@@ -260,6 +400,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
       unsafeProtocols: [],
       lastErrorMessage: nil,
       lastUpdatedAt: nil,
+      connectionGeneration: connectionGeneration,
       torrentSummaries: []
     )
   }
@@ -267,7 +408,8 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
   /// Returns an initial connecting placeholder snapshot for a monitored profile.
   public static func connecting(
     for profile: ServerProfile,
-    isSelected: Bool = false
+    isSelected: Bool = false,
+    connectionGeneration: UInt64 = 0
   ) -> FleetServerSnapshot {
     FleetServerSnapshot(
       id: profile.id,
@@ -287,6 +429,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
       unsafeProtocols: [],
       lastErrorMessage: nil,
       lastUpdatedAt: nil,
+      connectionGeneration: connectionGeneration,
       torrentSummaries: []
     )
   }
@@ -312,13 +455,21 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
   public let sequence: UInt64
   /// Deterministic connection token (`ServerProfile.fleetConnectionToken`) for this snapshot.
   public let connectionToken: String
+  /// Monotonic connection generation assigned by `FleetMonitor` for this profile's session.
+  public let connectionGeneration: UInt64
   /// Updated server telemetry snapshot.
   public let snapshot: FleetServerSnapshot
 
   /// Creates a `FleetSnapshotUpdate`.
-  public init(sequence: UInt64, connectionToken: String, snapshot: FleetServerSnapshot) {
+  public init(
+    sequence: UInt64,
+    connectionToken: String,
+    connectionGeneration: UInt64 = 0,
+    snapshot: FleetServerSnapshot
+  ) {
     self.sequence = sequence
     self.connectionToken = connectionToken
+    self.connectionGeneration = connectionGeneration
     self.snapshot = snapshot
   }
 }
@@ -359,6 +510,8 @@ public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
   public let lastErrorMessage: String?
   /// Timestamp of the last completed poll or live sync.
   public let lastUpdatedAt: Date?
+  /// Monotonic connection generation assigned when this telemetry's endpoint/session was created.
+  public let connectionGeneration: UInt64
 
   /// Creates a `FleetServerTelemetry` with clamped counts and redacted error text.
   public init(
@@ -378,7 +531,8 @@ public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
     isPTSafe: Bool?,
     unsafeProtocols: [String] = [],
     lastErrorMessage: String? = nil,
-    lastUpdatedAt: Date? = nil
+    lastUpdatedAt: Date? = nil,
+    connectionGeneration: UInt64 = 0
   ) {
     self.id = id
     self.profileName = SensitiveTextRedactor.redactSensitiveText(profileName)
@@ -401,6 +555,7 @@ public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
       self.lastErrorMessage = nil
     }
     self.lastUpdatedAt = lastUpdatedAt
+    self.connectionGeneration = connectionGeneration
   }
 
   /// Creates a `FleetServerTelemetry` from a `FleetServerSnapshot`, discarding `torrentSummaries`.
@@ -422,6 +577,7 @@ public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
     self.unsafeProtocols = snapshot.unsafeProtocols
     self.lastErrorMessage = snapshot.lastErrorMessage
     self.lastUpdatedAt = snapshot.lastUpdatedAt
+    self.connectionGeneration = snapshot.connectionGeneration
   }
 
   /// Returns an unmonitored placeholder telemetry for an opt-out background profile.
