@@ -12,7 +12,8 @@ struct MobileShellView: View {
   @State private var navigation = MobileShellNavigationState()
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var isAddTorrentPresented = false
-  @State private var removalTarget: UUID?
+  @State private var removalActiveID: UUID?
+  @State private var removalTarget: SavedServerState?
   @State private var inspectorOwner = MobileShellModel.InspectorOwner()
 
   let model: MobileShellModel
@@ -36,16 +37,16 @@ struct MobileShellView: View {
     )
   }
 
-  private var ownedTaskID: TorrentID? {
-    model.inspectorOwner === inspectorOwner ? model.inspectedTorrentID : nil
+  private var ownedTask: ScopedTorrentID? {
+    model.inspectorOwner === inspectorOwner ? model.inspectedTask : nil
   }
 
-  private var compactTaskBinding: Binding<TorrentID?> {
+  private var compactTaskBinding: Binding<ScopedTorrentID?> {
     Binding(
-      get: { layoutMode == .tabs ? ownedTaskID : nil },
-      set: { newID in
-        if let newID {
-          openTask(newID)
+      get: { layoutMode == .tabs ? ownedTask : nil },
+      set: { newTask in
+        if let newTask {
+          openTask(serverID: newTask.serverID, torrentID: newTask.torrentID)
         } else {
           // Only dismiss the inspector when popping inside `.tabs`; expanding to `.splitView`
           // tears down the `TabView` and must preserve the inspected task in the detail column.
@@ -65,7 +66,13 @@ struct MobileShellView: View {
       }
     }
     .sheet(item: $editorPresentation) { presentation in
-      ServerEditorSheet(presentation: presentation, model: model)
+      ServerEditorSheet(
+        presentation: presentation,
+        model: model,
+        onOpenProOptions: {
+          navigation.presentProUpgrade(for: .multipleServers)
+        }
+      )
     }
     .sheet(
       isPresented: Binding(
@@ -80,16 +87,28 @@ struct MobileShellView: View {
       MobileProUpgradeSheet(model: model, triggerFeature: navigation.paywallTriggerFeature)
     }
     .sheet(isPresented: $isAddTorrentPresented) {
-      if let saved = model.savedServer {
+      let destinations = model.availableImportServers
+      if let initialServer = destinations.first(where: { $0.id == model.activeServerID })
+        ?? destinations.first
+      {
         AddTorrentSheet(
-          profile: saved.profile,
-          redactedEndpoint: saved.redactedEndpoint,
-          coordinator: model.makeImportCoordinator(),
-          onCompleted: { outcome in
+          availableServers: destinations,
+          initialServer: initialServer,
+          makeCoordinator: { targetProfile in
+            model.makeImportCoordinator(for: targetProfile)
+          },
+          onCompleted: { targetProfile, outcome in
             switch outcome {
             case .added, .uncertainAfterConnectionLoss, .unconfirmedUpload:
               Task {
-                await model.transferBrowser.refreshNow(forceFullSync: true)
+                if model.isCombinedViewActive {
+                  await model.fleetCoordinator.refreshServer(
+                    id: targetProfile.id,
+                    forceSessionFetch: true
+                  )
+                } else if model.activeServerID == targetProfile.id {
+                  await model.transferBrowser.refreshNow(forceFullSync: true)
+                }
               }
             case .duplicate, .cancelled:
               break
@@ -99,23 +118,25 @@ struct MobileShellView: View {
       }
     }
     .confirmationDialog(
-      L10n.string("Remove Saved Server?"),
+      removalTarget.map { L10n.format("Remove %@?", $0.redactedName) }
+        ?? L10n.string("Remove Saved Server?"),
       isPresented: Binding(
         get: { removalTarget != nil },
         set: { if !$0 { removalTarget = nil } }
       ),
       titleVisibility: .visible,
       presenting: removalTarget
-    ) { confirmedID in
+    ) { target in
       Button(L10n.string("Remove Server & Credentials"), role: .destructive) {
-        model.removeSavedServer(confirmedID: confirmedID)
+        model.removeSavedServer(confirmedID: target.id, expectedActiveID: removalActiveID)
       }
       Button(L10n.string("Cancel"), role: .cancel) {}
-    } message: { _ in
+    } message: { target in
       Text(
-        L10n.string(
-          "This removes the saved server configuration and deletes only its stored password from "
-            + "this device's Keychain."
+        L10n.format(
+          "Removes %@ (%@) and deletes only its stored password from this device's Keychain.",
+          target.redactedName,
+          target.redactedEndpoint
         )
       )
     }
@@ -136,14 +157,24 @@ struct MobileShellView: View {
     } message: {
       Text(model.lastActionError ?? "")
     }
-    .onChange(of: ownedTaskID) { _, id in
-      navigation.selectTask(id)
+    .onChange(of: ownedTask) { _, task in
+      navigation.selectTask(task)
     }
     .onChange(of: model.transferBrowser.selectedTorrentID) { _, selectedID in
-      guard model.taskController.removalConfirmation == nil,
+      guard !model.isCombinedViewActive,
+        model.taskController.removalConfirmation == nil,
         !model.taskController.didRemoveInspectedTask
       else { return }
-      if selectedID == nil && navigation.inspectedTaskID != nil {
+      if selectedID == nil && navigation.inspectedTask != nil {
+        closeInspectedTask(in: layoutMode)
+      }
+    }
+    .onChange(of: model.fleetCoordinator.selectedScopedID) { _, selectedScoped in
+      guard model.isCombinedViewActive,
+        model.taskController.removalConfirmation == nil,
+        !model.taskController.didRemoveInspectedTask
+      else { return }
+      if selectedScoped == nil && navigation.inspectedTask != nil {
         closeInspectedTask(in: layoutMode)
       }
     }
@@ -201,12 +232,12 @@ struct MobileShellView: View {
         NavigationStack {
           if section == .transfers {
             transferBrowserContent
-              .navigationDestination(item: compactTaskBinding) { id in
-                if id == ownedTaskID {
+              .navigationDestination(item: compactTaskBinding) { task in
+                if task == ownedTask {
                   TaskDetailView(
                     controller: model.taskController,
                     presentationStyle: .pushed,
-                    onRemovalSheetDismissed: { reconcileRemoval(of: id) }
+                    onRemovalSheetDismissed: { reconcileRemoval(of: task.torrentID) }
                   )
                 }
               }
@@ -225,11 +256,11 @@ struct MobileShellView: View {
 
   @ViewBuilder
   private var splitTaskDetailColumn: some View {
-    if let id = navigation.inspectedTaskID, id == ownedTaskID {
+    if let task = navigation.inspectedTask, task == ownedTask {
       TaskDetailView(
         controller: model.taskController,
         presentationStyle: .inline,
-        onRemovalSheetDismissed: { reconcileRemoval(of: id) }
+        onRemovalSheetDismissed: { reconcileRemoval(of: task.torrentID) }
       )
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -254,32 +285,117 @@ struct MobileShellView: View {
     }
   }
 
+  @ViewBuilder
   private var transferBrowserContent: some View {
-    TransferBrowserView(
-      browser: model.transferBrowser,
-      ptSafeAssessment: model.ptSafeAssessment,
-      onAddServer: {
-        editorPresentation = .add
-      },
-      onAddTransfer: {
-        isAddTorrentPresented = true
-      },
-      onOpenServerSettings: {
-        navigation.selectSection(.server)
-      },
-      onOpenSafety: {
-        navigation.selectSection(.safety)
-      },
-      onEnforcePTSafeMode: {
-        Task {
-          await model.enforcePTSafeModeNow()
+    if model.isCombinedViewActive {
+      CombinedTransferBrowserView(
+        coordinator: model.fleetCoordinator,
+        canInspectTask: model.canInspectTask(for: inspectorOwner),
+        onInspectTask: { scopedID in
+          openTask(serverID: scopedID.serverID, torrentID: scopedID.torrentID)
+        },
+        onAddTransfer: {
+          if !model.availableImportServers.isEmpty {
+            isAddTorrentPresented = true
+          }
+        },
+        onAddServer: {
+          handleAddServerTap()
+        },
+        onError: { message in
+          model.reportActionError(message)
+        },
+        scopeMenu: {
+          serverScopeMenu
         }
-      },
-      canInspectTask: model.canInspectTask(for: inspectorOwner),
-      onInspectTask: { torrentID in
-        openTask(torrentID)
+      )
+    } else {
+      TransferBrowserView(
+        browser: model.transferBrowser,
+        ptSafeAssessment: model.ptSafeAssessment,
+        onAddServer: {
+          handleAddServerTap()
+        },
+        onAddTransfer: {
+          isAddTorrentPresented = true
+        },
+        onOpenServerSettings: {
+          navigation.selectSection(.server)
+        },
+        onOpenSafety: {
+          navigation.selectSection(.safety)
+        },
+        onEnforcePTSafeMode: {
+          Task {
+            await model.enforcePTSafeModeNow()
+          }
+        },
+        canInspectTask: model.canInspectTask(for: inspectorOwner),
+        onInspectTask: { torrentID in
+          if let activeID = model.savedServer?.id {
+            openTask(serverID: activeID, torrentID: torrentID)
+          }
+        },
+        showsScopeMenu: model.savedServers.count > 1 || model.hasProAccess,
+        scopeMenu: {
+          serverScopeMenu
+        }
+      )
+    }
+  }
+
+  private var serverScopeMenu: some View {
+    Menu {
+      Button {
+        if navigation.requestProFeature(
+          .combinedTransferView, entitlement: model.proEntitlement.snapshot)
+        {
+          model.switchToCombinedView()
+        }
+      } label: {
+        Label(
+          model.hasProAccess
+            ? L10n.string("All Servers")
+            : L10n.string("All Servers (Pro)"),
+          systemImage: model.isCombinedViewActive ? "checkmark" : "square.stack.3d.up"
+        )
       }
-    )
+      Divider()
+      ForEach(model.savedServers) { server in
+        let isSelected = !model.isCombinedViewActive && model.activeServerID == server.id
+        Button {
+          if model.hasProAccess || model.needsFreeServerSelection || isSelected {
+            model.switchToServer(id: server.id)
+          } else {
+            navigation.presentProUpgrade(for: .multipleServers)
+          }
+        } label: {
+          Label(
+            "\(server.redactedName) (\(server.profile.engine.shortBadge))",
+            systemImage: isSelected ? "checkmark" : "server.rack"
+          )
+        }
+      }
+      Divider()
+      Button {
+        handleAddServerTap()
+      } label: {
+        Label(L10n.string("Add Server"), systemImage: "plus.circle")
+      }
+    } label: {
+      Label(
+        L10n.string("Switch Server"),
+        systemImage: model.isCombinedViewActive ? "square.stack.3d.up.fill" : "server.rack"
+      )
+    }
+  }
+
+  private func handleAddServerTap() {
+    if model.savedServers.isEmpty
+      || navigation.requestProFeature(.multipleServers, entitlement: model.proEntitlement.snapshot)
+    {
+      editorPresentation = .add
+    }
   }
 
   @ViewBuilder
@@ -308,9 +424,10 @@ struct MobileShellView: View {
     }
   }
 
-  private func openTask(_ torrentID: TorrentID) {
-    guard model.inspectTask(torrentID: torrentID, owner: inspectorOwner) else { return }
-    navigation.selectTask(torrentID)
+  private func openTask(serverID: UUID, torrentID: TorrentID) {
+    guard model.inspectTask(serverID: serverID, torrentID: torrentID, owner: inspectorOwner)
+    else { return }
+    navigation.selectTask(ScopedTorrentID(serverID: serverID, torrentID: torrentID))
   }
 
   private func reconcileRemoval(of id: TorrentID) {
@@ -326,6 +443,54 @@ struct MobileShellView: View {
       navigation.clearInspectedTask()
     }
     model.dismissInspector(owner: inspectorOwner)
+  }
+
+  private var appearanceSection: some View {
+    Section {
+      Picker(
+        L10n.string("Appearance"),
+        selection: Binding(
+          get: { model.appearanceMode },
+          set: { model.setAppearanceMode($0) }
+        )
+      ) {
+        ForEach(MobileAppearanceMode.allCases) { mode in
+          Label(mode.label, systemImage: mode.symbolName).tag(mode)
+        }
+      }
+      .accessibilityLabel(L10n.string("Appearance Mode"))
+
+      Text(model.appearanceMode.subtitle)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    } header: {
+      Text(L10n.string("Appearance"))
+    }
+  }
+
+  private var languageSection: some View {
+    Section {
+      Picker(
+        L10n.string("Language"),
+        selection: Binding(
+          get: { model.languageMode },
+          set: { model.setLanguageMode($0) }
+        )
+      ) {
+        ForEach(AppLanguageMode.allCases) { mode in
+          Text(mode.label).tag(mode)
+        }
+      }
+      .accessibilityLabel(L10n.string("Language"))
+
+      Text(mobileLanguageSubtitle(for: model.languageMode))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    } header: {
+      Text(L10n.string("Language"))
+    }
   }
 
   private var mobileProSection: some View {
@@ -350,7 +515,7 @@ struct MobileShellView: View {
         navigation.presentProUpgrade()
       } label: {
         Label(
-          model.isProUnlocked
+          model.hasProAccess
             ? L10n.string("View Pro Status") : L10n.string("Upgrade to Pro"),
           systemImage: "sparkles"
         )
@@ -422,54 +587,6 @@ struct MobileShellView: View {
     }
   }
 
-  private var appearanceSection: some View {
-    Section {
-      Picker(
-        L10n.string("Appearance"),
-        selection: Binding(
-          get: { model.appearanceMode },
-          set: { model.setAppearanceMode($0) }
-        )
-      ) {
-        ForEach(MobileAppearanceMode.allCases) { mode in
-          Label(mode.label, systemImage: mode.symbolName).tag(mode)
-        }
-      }
-      .accessibilityLabel(L10n.string("Appearance Mode"))
-
-      Text(model.appearanceMode.subtitle)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-    } header: {
-      Text(L10n.string("Appearance"))
-    }
-  }
-
-  private var languageSection: some View {
-    Section {
-      Picker(
-        L10n.string("Language"),
-        selection: Binding(
-          get: { model.languageMode },
-          set: { model.setLanguageMode($0) }
-        )
-      ) {
-        ForEach(AppLanguageMode.allCases) { mode in
-          Text(mode.label).tag(mode)
-        }
-      }
-      .accessibilityLabel(L10n.string("Language"))
-
-      Text(mobileLanguageSubtitle(for: model.languageMode))
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-    } header: {
-      Text(L10n.string("Language"))
-    }
-  }
-
   @ViewBuilder
   private var serverSection: some View {
     if let storeLoadError = model.storeLoadError {
@@ -488,220 +605,202 @@ struct MobileShellView: View {
       Section {
         VStack(alignment: .leading, spacing: 6) {
           Label(
-            L10n.format(
-              "All %lld Saved Servers Preserved",
-              model.savedProfiles.count
-            ),
-            systemImage: "server.rack"
+            model.purchaseState.isRevoked
+              ? L10n.string("Pro Access Revoked — Profiles Retained")
+              : L10n.string("Multiple Servers Retained"),
+            systemImage: "checkmark.shield.fill"
           )
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
           Text(
             L10n.string(
-              "Mobile Pro is not currently active. Choose one server below to keep using on "
-                + "Free, or restore Pro to switch freely without reconfiguring."
+              "All saved server profiles and Keychain credentials are preserved. Choose one "
+                + "active Free server below, or restore Pro without reconfiguring."
             )
           )
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 2)
-
-        ForEach(model.savedProfiles, id: \.profile.id) { entry in
-          Button {
-            model.selectSavedServer(id: entry.profile.id)
-          } label: {
-            HStack {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(entry.redactedName)
-                  .font(.subheadline.weight(.medium))
-                  .foregroundStyle(.primary)
-                Text(entry.redactedEndpoint)
-                  .font(.caption2.monospaced())
-                  .foregroundStyle(.secondary)
-              }
-              Spacer()
-              if entry.profile.id == model.savedServer?.profile.id {
-                Image(systemName: "checkmark.circle.fill")
-                  .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
-              } else {
-                Image(systemName: "circle")
-                  .foregroundStyle(.secondary)
-              }
-            }
+          Button(L10n.string("View Mobile Pro Options")) {
+            navigation.presentProUpgrade(for: .multipleServers)
           }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
         }
-
-        Button {
-          navigation.presentProUpgrade(for: .multipleServers)
-        } label: {
-          Label(L10n.string("Upgrade to Pro"), systemImage: "sparkles")
-        }
-        Button {
-          Task {
-            await model.proEntitlement.restorePurchases()
-          }
-        } label: {
-          Label(L10n.string("Restore Purchases"), systemImage: "arrow.clockwise")
-        }
-        .disabled(model.proEntitlement.isRestoring || model.proEntitlement.isPurchasing)
-
-        if model.proEntitlement.feedback.message != nil {
-          MobileProFeedbackLabel(feedback: model.proEntitlement.feedback)
-        }
-      } header: {
-        Text(L10n.string("Choose Active Free Server"))
-      }
-    } else if model.isProUnlocked && model.savedProfiles.count > 1 {
-      Section {
-        ForEach(model.savedProfiles, id: \.profile.id) { entry in
-          Button {
-            model.selectSavedServer(id: entry.profile.id)
-          } label: {
-            HStack {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(entry.redactedName)
-                  .font(.subheadline.weight(.medium))
-                  .foregroundStyle(.primary)
-                Text(entry.redactedEndpoint)
-                  .font(.caption2.monospaced())
-                  .foregroundStyle(.secondary)
-              }
-              Spacer()
-              if entry.profile.id == model.savedServer?.profile.id {
-                Image(systemName: "checkmark.circle.fill")
-                  .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
-              }
-            }
-          }
-        }
-      } header: {
-        Text(L10n.string("Saved Servers"))
+        .padding(.vertical, 4)
       }
     }
 
-    if let saved = model.savedServer {
-      Section(L10n.string("Connected Server")) {
-        LabeledContent(L10n.string("Name"), value: saved.redactedName)
-        LabeledContent(L10n.string("Engine"), value: saved.profile.engine.displayName)
-        LabeledContent(L10n.string("Endpoint")) {
-          Text(saved.redactedEndpoint)
-            .font(.caption.monospaced())
-            .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
-            .textSelection(.enabled)
-        }
-        LabeledContent(
-          L10n.string("Network"),
-          value: ServerEndpointScope.classify(host: saved.profile.host).displayLabel
-        )
-        LabeledContent(
-          L10n.string("Username"),
-          value: saved.profile.username.isEmpty ? L10n.string("None") : saved.profile.username
-        )
-        LabeledContent(L10n.string("Keychain")) {
-          Label(
-            saved.hasStoredPassword
-              ? L10n.string("Password Stored") : L10n.string("No Password"),
-            systemImage: saved.hasStoredPassword ? "key.fill" : "key"
-          )
-          .foregroundStyle(
-            saved.hasStoredPassword
-              ? MobileTheme.successForeground.color(for: colorScheme) : .secondary
-          )
-        }
-        if let warning = saved.credentialLoadWarning {
-          Label(warning, systemImage: "exclamationmark.triangle.fill")
-            .font(.caption)
-            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
-            .fixedSize(horizontal: false, vertical: true)
+    if !model.savedServers.isEmpty {
+      if model.hasProAccess {
+        Section(L10n.string("Transfer Scope")) {
+          Button {
+            model.switchToCombinedView()
+            navigation.selectSection(.transfers)
+          } label: {
+            Label(
+              L10n.string("Open Combined View"),
+              systemImage: model.isCombinedViewActive
+                ? "checkmark.circle.fill" : "square.stack.3d.up"
+            )
+          }
         }
       }
 
-      Section(L10n.string("Connection Status")) {
-        Button {
-          Task {
-            await model.testSavedServerConnection()
-          }
-        } label: {
-          Label(L10n.string("Test Connection"), systemImage: "network")
-        }
-        .disabled(model.serverTestState == .testing)
+      ForEach(model.savedServers) { server in
+        let isActive = server.id == model.activeServerID
+        let testState = model.serverTestState(for: server.id)
 
-        switch model.serverTestState {
-        case .idle:
-          Text(L10n.string("Tap Test Connection to verify reachability and credentials."))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        case .testing:
-          HStack(spacing: 8) {
-            ProgressView()
-            Text(L10n.string("Testing connection..."))
-              .foregroundStyle(.secondary)
-          }
-        case .succeeded(let summary):
-          LabeledContent(L10n.string("Status")) {
-            Label(L10n.string("Connected"), systemImage: "checkmark.circle.fill")
-              .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
-          }
-          LabeledContent(L10n.string("Version"), value: summary.daemonVersion)
-          LabeledContent(L10n.string("PT Safe")) {
-            Label(
-              model.ptSafeAssessment.badgeTitle,
-              systemImage: model.ptSafeAssessment.symbolName
-            )
-            .foregroundStyle(ptSafeColor)
+        Section {
+          LabeledContent(L10n.string("Engine"), value: server.profile.engine.displayName)
+          LabeledContent(L10n.string("Endpoint")) {
+            Text(server.redactedEndpoint)
+              .font(.caption.monospaced())
+              .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+              .textSelection(.enabled)
           }
           LabeledContent(
-            L10n.string("Active Torrents"),
-            value: Formatters.count(summary.activeTorrentCount)
+            L10n.string("Network"),
+            value: ServerEndpointScope.classify(host: server.profile.host).displayLabel
           )
-        case .failed(let diagnosis):
-          ConnectionDiagnosisCard(
-            diagnosis: diagnosis,
-            onRetry: {
-              Task {
-                await model.testSavedServerConnection()
-              }
-            },
-            onEditServer: {
-              editorPresentation = .edit(saved)
-            },
-            onEditCredentials: {
-              editorPresentation = .edit(saved)
-            }
+          LabeledContent(
+            L10n.string("Username"),
+            value: server.profile.username.isEmpty ? L10n.string("None") : server.profile.username
           )
-        }
-      }
-
-      Section(L10n.string("Manage Server")) {
-        Button {
-          if navigation.requestProFeature(
-            .multipleServers, entitlement: model.proEntitlement.snapshot)
-          {
-            editorPresentation = .addAdditional
+          LabeledContent(L10n.string("Keychain")) {
+            Label(
+              server.hasStoredPassword
+                ? L10n.string("Password Stored") : L10n.string("No Password"),
+              systemImage: server.hasStoredPassword ? "key.fill" : "key"
+            )
+            .foregroundStyle(
+              server.hasStoredPassword
+                ? MobileTheme.successForeground.color(for: colorScheme) : .secondary
+            )
           }
-        } label: {
-          Label(L10n.string("Add Another Server"), systemImage: "plus.circle")
-        }
-        Button {
-          editorPresentation = .edit(saved)
-        } label: {
-          Label(L10n.string("Edit Server"), systemImage: "pencil")
-        }
-        if model.savedProfiles.count == 1 {
+          if let warning = server.credentialLoadWarning {
+            Label(warning, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+              .fixedSize(horizontal: false, vertical: true)
+          }
+
+          if model.needsFreeServerSelection || (!isActive && model.hasProAccess) {
+            Button {
+              if model.switchToServer(id: server.id) {
+                navigation.selectSection(.transfers)
+              }
+            } label: {
+              Label(
+                model.hasProAccess
+                  ? L10n.string("Switch to This Server")
+                  : L10n.string("Use as Active Free Server"),
+                systemImage: "arrow.right.circle"
+              )
+            }
+          }
+
           Button {
-            editorPresentation = .replace(saved)
+            Task {
+              await model.testServerConnection(id: server.id)
+            }
+          } label: {
+            Label(L10n.string("Test Connection"), systemImage: "network")
+          }
+          .disabled(testState == .testing)
+
+          switch testState {
+          case .idle:
+            EmptyView()
+          case .testing:
+            HStack(spacing: 8) {
+              ProgressView()
+              Text(L10n.string("Testing connection..."))
+                .foregroundStyle(.secondary)
+            }
+          case .succeeded(let summary):
+            LabeledContent(L10n.string("Status")) {
+              Label(L10n.string("Connected"), systemImage: "checkmark.circle.fill")
+                .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
+            }
+            LabeledContent(L10n.string("Version"), value: summary.daemonVersion)
+            LabeledContent(L10n.string("PT Safe")) {
+              Label(
+                summary.ptSafeAssessment.badgeTitle,
+                systemImage: summary.ptSafeAssessment.symbolName
+              )
+              .foregroundStyle(
+                summary.ptSafeAssessment.isVerified
+                  ? MobileTheme.successForeground.color(for: colorScheme)
+                  : (summary.ptSafeAssessment.isUnsafe
+                    ? MobileTheme.warningForeground.color(for: colorScheme) : .secondary)
+              )
+            }
+            LabeledContent(
+              L10n.string("Active Torrents"),
+              value: Formatters.count(summary.activeTorrentCount)
+            )
+          case .failed(let diagnosis):
+            ConnectionDiagnosisCard(
+              diagnosis: diagnosis,
+              onRetry: {
+                Task {
+                  await model.testServerConnection(id: server.id)
+                }
+              },
+              onEditServer: {
+                editorPresentation = .edit(server)
+              },
+              onEditCredentials: {
+                editorPresentation = .edit(server)
+              }
+            )
+          }
+
+          Button {
+            editorPresentation = .edit(server)
+          } label: {
+            Label(L10n.string("Edit Server"), systemImage: "pencil")
+          }
+          Button {
+            editorPresentation = .replace(server)
           } label: {
             Label(L10n.string("Replace Server"), systemImage: "arrow.triangle.2.circlepath")
           }
+          Button(role: .destructive) {
+            removalActiveID = model.activeServerID
+            removalTarget = server
+          } label: {
+            Label(L10n.string("Remove Server"), systemImage: "trash")
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } header: {
+          HStack {
+            Text(server.redactedName)
+            Spacer()
+            if isActive {
+              Text(
+                model.hasProAccess
+                  ? L10n.string("Active")
+                  : L10n.string("Active Free")
+              )
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
+            }
+          }
         }
-        Button(role: .destructive) {
-          removalTarget = saved.profile.id
+      }
+
+      Section {
+        Button {
+          handleAddServerTap()
         } label: {
-          Label(L10n.string("Remove Server"), systemImage: "trash")
-            .fixedSize(horizontal: false, vertical: true)
+          Label(
+            model.hasProAccess
+              ? L10n.string("Add Another Server")
+              : L10n.string("Add Another Server (Pro)"),
+            systemImage: "plus.circle.fill"
+          )
         }
       }
     } else if model.storeLoadError == nil {

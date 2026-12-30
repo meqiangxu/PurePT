@@ -6,6 +6,17 @@ import Testing
 
 @Suite("PurePTMobile Foundation Shell")
 struct PurePTMobileTests {
+  // Drive the same purchase, revocation and restore paths as the live fleet UI.
+  private static func fleetStoreClient() -> StubMobileProStoreClient {
+    let purchase = MobileProTransactionRecord(
+      productID: MobileProProductCatalog.productID, transactionID: 1, originalTransactionID: 1,
+      purchaseDate: Date(timeIntervalSince1970: 1_750_000_000))
+    return StubMobileProStoreClient(
+      purchaseOutcome: .verified(purchase),
+      entitlementResult: .revoked(purchase.revocationRecord()),
+      restoreResult: .entitled(purchase))
+  }
+
   @Test("PurePTCore resources resolve inside the iOS app bundle")
   func testCoreResourceLookupOnIOS() async {
     let status = MobileCoreResourceStatus.checkLive()
@@ -43,6 +54,14 @@ struct PurePTMobileTests {
         #expect(L10n.format("Last updated %@", "12:30").contains("12:30"))
       }
     }
+  }
+
+  @Test("Server labels redact URL secrets without rewriting the saved name")
+  func testRedactedServerLabel() {
+    let name = "https://nas.example/?passkey=private-value"
+    let profile = ServerProfile(name: name, host: "nas.example")
+    #expect(!profile.redactedDisplayName.contains("private-value"))
+    #expect(profile.name == name)
   }
 
   @Test("Stubbed backend probe succeeds without real credentials")
@@ -240,6 +259,7 @@ struct PurePTMobileTests {
     }
     let originalID = added.state.profile.id
     #expect(model.savedServer?.profile.id == originalID)
+    #expect(model.ptSafeAssessment.isVerified)
     #expect(credentials.snapshot()[originalID] == "initial-password")
 
     // Failed edit preserves working server and password.
@@ -752,7 +772,9 @@ struct PurePTMobileTests {
     }
   }
 
-  @Test("Superseded PT Safe checks clear spinner flags and ignore stale completions")
+  @Test(
+    "Superseded PT Safe checks clear spinner flags and ignore stale completions",
+    .timeLimit(.minutes(2)))
   @MainActor
   func testPTSafeGenerationSupersedingAndStaleTestRejection() async throws {
     actor Gate {
@@ -827,6 +849,9 @@ struct PurePTMobileTests {
       func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
         await statsGate.enterAndWait()
         return SessionStats()
+      }
+      func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+        FleetPollTelemetry(stats: SessionStats(), summaries: [])
       }
       func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
         []
@@ -979,6 +1004,264 @@ struct PurePTMobileTests {
     await backend.statsGate.releaseAll()
     await oldTest.value
     #expect(model.ptSafeAssessment.isUnsafe)
+    #expect(model.serverTestState == .idle)
+
+    // A connection probe may finish after a newer combined poll has seen unsafe flags.
+    let probing = GatedSessionBackend(
+      profile: profile, gate: gate,
+      config: SessionConfig(
+        version: "4.0.6", rpcVersion: 17, dhtEnabled: false, pexEnabled: false, lpdEnabled: false))
+    let fleet = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in probing }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await fleet.proEntitlement.purchase()
+    #expect(fleet.switchToCombinedView())
+    let pendingTest = Task { await fleet.testSavedServerConnection() }
+    try await probing.statsGate.waitForEntries(1)
+    try await probing.setSession(SessionUpdate(dhtEnabled: true))
+    await fleet.fleetCoordinator.refreshAll()
+    #expect(fleet.fleetCoordinator.hasUnsafeServer)
+    await probing.statsGate.releaseAll()
+    await pendingTest.value
+    #expect(!fleet.ptSafeAssessment.isVerified)
+    #expect(fleet.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+    #expect(fleet.serverTestState == .idle)
+    try await probing.setSession(SessionUpdate(dhtEnabled: false))
+    await fleet.testSavedServerConnection()
+    #expect(fleet.ptSafeAssessment.isVerified)
+    fleet.fleetCoordinator.deactivate()
+
+    // A second scene may revoke Pro while the add sheet is testing a new server.
+    let second = ServerProfile(name: "Other NAS", host: "192.168.1.78")
+    let probe = GatedSessionBackend(
+      profile: second, gate: gate, config: try await backend.getSession())
+    let multi = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in probe }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await multi.proEntitlement.purchase()
+    let add = Task {
+      await multi.saveServer(
+        draft: ServerEndpointDraft(name: second.name, host: second.host), mode: .add)
+    }
+    try await probe.statsGate.waitForEntries(1)
+    await multi.proEntitlement.refreshEntitlements()
+    #expect(multi.purchaseState == .revokedPro)
+    await probe.statsGate.releaseAll()
+    let result = await add.value
+    #expect(result == .failure(.proRequired))
+    #expect(try store.loadStoredProfilesStrict().map(\.id) == [profile.id])
+    #expect(multi.activeServerID == profile.id)
+
+    // Selecting the target of an outstanding test must leave the test button usable.
+    try store.upsertProfile(second, credentialUpdate: .set)
+    store.setSelectedProfileID(profile.id)
+    let switching = GatedSessionBackend(
+      profile: second, gate: gate, config: try await backend.getSession())
+    let shell = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in switching }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let test = Task { await shell.testServerConnection(id: second.id) }
+    try await switching.statsGate.waitForEntries(1)
+    #expect(shell.switchToServer(id: second.id))
+    await switching.statsGate.releaseAll()
+    await test.value
+    #expect(shell.serverTestState != .testing)
+    #expect(shell.ptSafeAssessment.isUnavailable)
+
+    // An add verified in another window may finish after an explicit switch.
+    let adding = GatedSessionBackend(
+      profile: profile, gate: gate, config: try await backend.getSession())
+    let windows = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in adding }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await windows.proEntitlement.purchase()
+    let delayedAdd = Task {
+      await windows.saveServer(
+        draft: ServerEndpointDraft(name: "Third", host: "192.168.1.79"), mode: .add)
+    }
+    try await adding.statsGate.waitForEntries(1)
+    #expect(windows.switchToServer(id: profile.id))
+    await adding.statsGate.releaseAll()
+    let added = try await delayedAdd.value.get()
+    #expect(windows.savedServers.contains { $0.id == added.state.id })
+    #expect(windows.activeServerID == profile.id)
+    #expect(store.selectedProfileID() == profile.id)
+    #expect(windows.transferScope == .singleServer(profile.id))
+
+    // Reloading credentials must not let an old probe overwrite a later endpoint edit.
+    let old = GatedSessionBackend(
+      profile: profile, gate: gate, config: try await backend.getSession())
+    let reloaded = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in old }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let oldProbe = Task { await reloaded.testServerConnection(id: profile.id) }
+    try await old.statsGate.waitForEntries(1)
+    reloaded.reloadSavedServer()
+    var changed = ServerEndpointDraft(editing: profile, hasStoredPassword: false)
+    changed.host = "192.168.1.80"
+    let edit = await reloaded.saveServer(
+      draft: changed, mode: .edit(existingID: profile.id), expectedProfile: profile,
+      verifyConnection: false)
+    await old.statsGate.releaseAll()
+    await oldProbe.value
+    _ = try edit.get()
+    #expect(reloaded.serverTestState(for: profile.id) == .idle)
+    store.setSelectedProfileID(second.id)
+
+    // An enforcement awaiting its initial read must not write to a removed server.
+    let pendingRead = Gate()
+    let removed = GatedSessionBackend(
+      profile: second, gate: pendingRead, config: try await backend.getSession())
+    let combined = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in removed }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await combined.proEntitlement.purchase()
+    #expect(combined.switchToCombinedView())
+    let enforce = Task { await combined.enforcePTSafeModeNow() }
+    try await pendingRead.waitForEntries(1)
+    #expect(combined.removeSavedServer(confirmedID: second.id))
+    await pendingRead.releaseAll()
+    await enforce.value
+    let config = try await removed.getSession()
+    #expect(config.dhtEnabled)
+    #expect(combined.ptSafeAssessment.isUnavailable)
+  }
+
+  @Test("Combined safety follows the active daemon and distinguishes same-name servers")
+  @MainActor
+  func testCombinedActiveSafety() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let a = ServerProfile(name: "NAS", host: "192.168.1.10", port: 9091)
+    let b = ServerProfile(name: "NAS", host: "192.168.1.10", port: 9092)
+    try store.saveProfiles([a, b])
+    store.setSelectedProfileID(a.id)
+    let first = StubTorrentBackend(profile: a)
+    let second = StubTorrentBackend(profile: b)
+    let model = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { $0.id == a.id ? first : second },
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await model.proEntitlement.purchase()
+    defer { model.fleetCoordinator.deactivate() }
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.switchToCombinedView())
+    try await second.setSession(SessionUpdate(dhtEnabled: true))
+    await model.fleetCoordinator.refreshAll()
+    #expect(model.ptSafeAssessment.isVerified)
+    try await first.setSession(SessionUpdate(dhtEnabled: true))
+    await model.fleetCoordinator.refreshServer(id: a.id)
+    let unsafe = model.fleetCoordinator.unsafeServers
+    #expect(unsafe.count == 2)
+    #expect(Set(unsafe.map(\.profileName)) == ["NAS"])
+    #expect(Set(unsafe.map(\.redactedEndpoint)).count == 2)
+    #expect(!model.ptSafeAssessment.isVerified)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+
+    try await first.setSession(SessionUpdate(dhtEnabled: false))
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    // Telemetry-only polls reuse the fleet's older unsafe session.
+    let reads = await first.getSessionCallCount
+    await model.fleetCoordinator.refreshAll(forceSessionFetch: false)
+    #expect(await first.getSessionCallCount == reads)
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.lastSessionConfig != nil)
+    await first.setForcedError(URLError(.notConnectedToInternet))
+    await model.fleetCoordinator.refreshServer(id: a.id)
+    #expect(!model.ptSafeAssessment.isVerified)
+    #expect(model.lastSessionConfig == nil)
+  }
+
+  @Test("Editing or removing another server preserves the active inspector and import")
+  @MainActor
+  func testIndependentServerChanges() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let a = ServerProfile(name: "A", host: "192.168.1.10")
+    let b = ServerProfile(
+      name: "B", host: "192.168.1.11", username: "user", password: "\u{e9}")
+    try store.upsertProfile(a, credentialUpdate: .set)
+    try store.upsertProfile(b, credentialUpdate: .set)
+    store.setSelectedProfileID(a.id)
+    let model = MobileShellModel(
+      environment: .stub(store: store), enableAutomaticEntitlementRefresh: false)
+    await model.proEntitlement.purchase()
+    let pendingA = model.makeImportCoordinator(for: a)
+    let pendingB = model.makeImportCoordinator(for: b)
+    #expect(pendingA.isDestinationCurrent(a))
+    #expect(pendingB.isDestinationCurrent(b))
+    var draft = ServerEndpointDraft(editing: b, hasStoredPassword: true)
+    draft.credentialMode = .replace
+    draft.password = "e\u{301}"
+    let edited = try await model.saveServer(
+      draft: draft, mode: .edit(existingID: b.id), expectedProfile: b, verifyConnection: false
+    ).get().state.profile
+    #expect(edited.password.utf8.elementsEqual(draft.password.utf8))
+    #expect(!pendingB.isDestinationCurrent(b))
+    #expect(pendingA.isDestinationCurrent(a))
+    let updatedB = model.makeImportCoordinator(for: edited)
+    draft.name = "Renamed"
+    _ = try await model.saveServer(
+      draft: draft, mode: .edit(existingID: b.id), expectedProfile: edited,
+      verifyConnection: false
+    ).get()
+    #expect(!updatedB.isDestinationCurrent(edited))
+    #expect(pendingA.isDestinationCurrent(a))
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    let owner = MobileShellModel.InspectorOwner()
+    let id = try #require(StubTorrentBackend.defaultTorrents.first?.id)
+    #expect(model.inspectTask(serverID: a.id, torrentID: id, owner: owner))
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.removeSavedServer(confirmedID: b.id))
+    #expect(model.inspectedTask == ScopedTorrentID(serverID: a.id, torrentID: id))
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(pendingA.isDestinationCurrent(a))
+  }
+
+  @Test("Removing combined servers invalidates safety and restores foreground polling")
+  @MainActor
+  func testCombinedRemovalResetsActiveServer() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let a = ServerProfile(name: "First", host: "192.168.1.10")
+    let b = ServerProfile(name: "Second", host: "192.168.1.11")
+    try store.upsertProfile(a, credentialUpdate: .set)
+    try store.upsertProfile(b, credentialUpdate: .set)
+    store.setSelectedProfileID(a.id)
+    let model = MobileShellModel(
+      environment: .stub(store: store), enableAutomaticEntitlementRefresh: false)
+    await model.proEntitlement.purchase()
+    defer { model.handleSceneActivity(.background) }
+    #expect(model.switchToCombinedView())
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.removeSavedServer(confirmedID: a.id))
+    #expect(model.activeServerID == b.id)
+    #expect(model.ptSafeAssessment.isUnavailable)
+    #expect(model.lastSessionConfig == nil)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+
+    model.handleSceneActivity(.active)
+    #expect(model.removeSavedServer(confirmedID: b.id))
+    _ = try await model.saveServer(
+      draft: ServerEndpointDraft(name: a.name, host: a.host), mode: .add, verifyConnection: false
+    ).get()
+    #expect(model.transferBrowser.sceneActivity == .active)
   }
 
   @Test(
@@ -1150,12 +1433,15 @@ struct PurePTMobileTests {
   @MainActor
   func testNavigationStatePreservation() {
     let nav = MobileShellNavigationState()
+    let serverID = UUID()
     let taskID = TorrentID("1111111111111111111111111111111111111111")
+    let scoped = ScopedTorrentID(serverID: serverID, torrentID: taskID)
 
     nav.selectSection(.transfers)
-    nav.selectTask(taskID)
+    nav.selectTask(scoped)
     #expect(nav.activeSection == .transfers)
     #expect(nav.inspectedTaskID == taskID)
+    #expect(nav.inspectedTask == scoped)
 
     // Transitioning out of compact tabs into split view must NOT clear the inspected task.
     nav.handleCompactDetailDismiss(in: .splitView)
@@ -1317,5 +1603,408 @@ struct PurePTMobileTests {
       #expect(MobileShellSection.settings.title == "Settings")
       #expect(!mobileLanguageSubtitle(for: .system).contains("macOS"))
     }
+  }
+
+  @Test("MobileShellModel handles Pro multi-server switching, colliding IDs, and revocation")
+  @MainActor
+  func testMultiServerSwitchingCollidingIDsAndRevocation() async throws {
+    actor TrackingBackend: TorrentBackend {
+      nonisolated let engineKind: EngineKind
+      private(set) var currentProfile: ServerProfile
+      private(set) var currentProfileEpoch: UInt64 = 1
+      private(set) var sessionSyncState = BackendSessionSyncState(
+        sessionID: "tracking-session",
+        rotationCount: 0
+      )
+      private var torrents: [Torrent]
+      private(set) var pausedCalls: [[TorrentID]] = []
+      private(set) var removedCalls: [([TorrentID], Bool)] = []
+
+      init(profile: ServerProfile, torrents: [Torrent]) {
+        self.engineKind = profile.engine
+        self.currentProfile = profile
+        self.torrents = torrents
+      }
+
+      func syncProfile(_ profile: ServerProfile) {
+        currentProfile = profile
+      }
+
+      func updateProfile(_ newProfile: ServerProfile) {
+        currentProfile = newProfile
+        currentProfileEpoch &+= 1
+      }
+
+      func clearSession() {
+        sessionSyncState = BackendSessionSyncState(sessionID: nil, rotationCount: 0)
+      }
+
+      func getSession() async throws -> SessionConfig {
+        try await getSession(timeout: 10)
+      }
+
+      func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+        SessionConfig(
+          version: "4.0.6",
+          rpcVersion: 17,
+          downloadDir: "/downloads",
+          dhtEnabled: false,
+          pexEnabled: false,
+          lpdEnabled: false
+        )
+      }
+
+      func setSession(_ updates: SessionUpdate) async throws {}
+      func enforcePTSafeMode() async throws {}
+
+      func getSessionStats() async throws -> SessionStats {
+        try await getSessionStats(timeout: 10)
+      }
+
+      func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
+        SessionStats(
+          activeTorrentCount: torrents.count,
+          downloadSpeed: torrents.reduce(0) { $0 + $1.rateDownload },
+          pausedTorrentCount: 0,
+          torrentCount: torrents.count,
+          uploadSpeed: torrents.reduce(0) { $0 + $1.rateUpload }
+        )
+      }
+
+      func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
+        torrents.map(FleetTorrentSummary.init(torrent:))
+      }
+
+      func portTest() async throws -> Bool { true }
+
+      func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+        FreeSpaceResult(path: path, sizeBytes: 1_000_000_000)
+      }
+
+      func getTorrents(
+        ids: [TorrentID]?,
+        includeFiles: Bool,
+        includeFileStats: Bool?,
+        includePeers: Bool,
+        includePieces: Bool
+      ) async throws -> [Torrent] {
+        guard let ids else { return torrents }
+        let set = Set(ids)
+        return torrents.filter { set.contains($0.id) }
+      }
+
+      func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
+        TorrentDeltaResponse(
+          torrents: torrents,
+          removedIDs: [],
+          sessionStats: try await getSessionStats()
+        )
+      }
+
+      func getTorrentDelta(
+        target: TorrentQueryTarget,
+        includeFiles: Bool,
+        includeFileStats: Bool?,
+        includePeers: Bool,
+        includePieces: Bool
+      ) async throws -> TorrentDeltaResponse {
+        try await getRecentlyActiveTorrents()
+      }
+
+      func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] { [:] }
+
+      func addTorrent(
+        metainfoBase64: String,
+        downloadDir: String?,
+        paused: Bool,
+        labels: [String],
+        filesUnwanted: [Int],
+        canSubmit: TorrentAddCheck?
+      ) async throws -> AddTorrentResult {
+        AddTorrentResult(
+          id: TorrentID("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+          transmissionID: 1,
+          name: "added.iso",
+          hashString: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          isDuplicate: false
+        )
+      }
+
+      func addTorrent(
+        filenameOrMagnet: String,
+        downloadDir: String?,
+        paused: Bool,
+        labels: [String],
+        canSubmit: TorrentAddCheck?
+      ) async throws -> AddTorrentResult {
+        try await addTorrent(
+          metainfoBase64: "",
+          downloadDir: downloadDir,
+          paused: paused,
+          labels: labels,
+          filesUnwanted: [],
+          canSubmit: canSubmit
+        )
+      }
+
+      func startTorrents(ids: [TorrentID]?) async throws {}
+
+      func stopTorrents(ids: [TorrentID]?) async throws {
+        pausedCalls.append(ids ?? [])
+      }
+
+      func verifyTorrents(ids: [TorrentID]) async throws {}
+      func reannounceTorrents(ids: [TorrentID]) async throws {}
+
+      func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {
+        removedCalls.append((ids, deleteLocalData))
+      }
+
+      func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
+      func setFilesPriority(
+        torrentID: TorrentID,
+        fileIndices: [Int],
+        priority: TorrentFilePriority
+      ) async throws {}
+      func setTorrentSeedingLimits(
+        ids: [TorrentID],
+        update: TorrentSeedingLimitsUpdate
+      ) async throws {}
+      func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {}
+      func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {}
+      func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {}
+      func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {}
+      func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws {}
+      func updateTorrentTrackers(
+        ids: [TorrentID],
+        trackerList: String?,
+        fallbackUpdate: TorrentTrackerUpdate,
+        preferTrackerList: Bool
+      ) async throws {}
+    }
+
+    final class BackendBox: @unchecked Sendable {
+      let hostA: String
+      let backendA: TrackingBackend
+      let backendB: TrackingBackend
+
+      init(hostA: String, backendA: TrackingBackend, backendB: TrackingBackend) {
+        self.hostA = hostA
+        self.backendA = backendA
+        self.backendB = backendB
+      }
+
+      func backend(for profile: ServerProfile) -> TrackingBackend {
+        profile.host == hostA ? backendA : backendB
+      }
+    }
+
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+
+    let sharedID = TorrentID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let profileA = ServerProfile(
+      id: UUID(),
+      name: "Alpha NAS",
+      host: "192.168.1.50",
+      engine: .transmission
+    )
+    let profileB = ServerProfile(
+      id: UUID(),
+      name: "Beta qBit",
+      host: "192.168.1.60",
+      port: 8080,
+      rpcPath: "/api/v2",
+      engine: .qbittorrent
+    )
+    let torrentA = Torrent(
+      id: sharedID,
+      name: "Alpha Release",
+      status: .download,
+      percentDone: 0.5,
+      totalSize: 1_000_000,
+      leftUntilDone: 500_000,
+      rateDownload: 1024,
+      rateUpload: 0,
+      uploadRatio: 0.5,
+      uploadedEver: 500_000,
+      downloadedEver: 500_000,
+      eta: 500,
+      error: 0,
+      errorString: "",
+      downloadDir: "/alpha",
+      addedDate: 1_735_000_000,
+      isPrivate: true
+    )
+    let torrentB = Torrent(
+      id: sharedID,
+      name: "Beta Release",
+      status: .seed,
+      percentDone: 1.0,
+      totalSize: 2_000_000,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 2048,
+      uploadRatio: 2.0,
+      uploadedEver: 4_000_000,
+      downloadedEver: 2_000_000,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/beta",
+      addedDate: 1_735_000_100,
+      isPrivate: true
+    )
+
+    let box = BackendBox(
+      hostA: profileA.host,
+      backendA: TrackingBackend(profile: profileA, torrents: [torrentA]),
+      backendB: TrackingBackend(profile: profileB, torrents: [torrentB])
+    )
+    let env = MobileAppEnvironment(
+      store: store,
+      backendFactory: { profile in
+        box.backend(for: profile)
+      },
+      resourceChecker: MobileCoreResourceStatus.checkLive,
+      proStoreClient: Self.fleetStoreClient(),
+      usesStubBackendByDefault: true
+    )
+    let model = MobileShellModel(environment: env)
+    let owner = MobileShellModel.InspectorOwner()
+
+    // Save first server on Free.
+    _ = try await model.saveServer(
+      draft: ServerEndpointDraft(name: profileA.name, host: profileA.host, password: "pw-a"),
+      mode: .add,
+      verifyConnection: false
+    ).get()
+    let savedA = try #require(model.savedServer?.profile)
+    await box.backendA.syncProfile(savedA)
+
+    // Free blocks a second server and combined view.
+    let secondBlocked = await model.saveServer(
+      draft: ServerEndpointDraft(name: profileB.name, host: profileB.host, password: "pw-b"),
+      mode: .add,
+      verifyConnection: false
+    )
+    guard case .failure(.proRequired) = secondBlocked else {
+      Issue.record("Expected .proRequired on Free tier")
+      return
+    }
+    #expect(!model.switchToCombinedView())
+
+    // Upgrade to Pro, add second server, and activate combined view.
+    await model.proEntitlement.purchase()
+    let savedB = try await model.saveServer(
+      draft: ServerEndpointDraft(
+        name: profileB.name,
+        engine: .qbittorrent,
+        host: profileB.host,
+        portText: "8080",
+        basePath: "/api/v2",
+        password: "pw-b"
+      ),
+      mode: .add,
+      verifyConnection: false
+    ).get().state.profile
+    await box.backendB.syncProfile(savedB)
+
+    #expect(model.savedServers.count == 2)
+    // A late selection from A must not open A's controls with B's cached transfer.
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    #expect(model.activeServerID == savedB.id)
+    #expect(model.transferBrowser.torrent(for: sharedID)?.name == "Beta Release")
+    #expect(!model.inspectTask(serverID: savedA.id, torrentID: sharedID, owner: owner))
+    #expect(model.inspectedTask == nil)
+
+    #expect(model.switchToCombinedView())
+    #expect(model.isCombinedViewActive)
+
+    await model.fleetCoordinator.refreshAll(forceSessionFetch: true)
+    #expect(model.fleetCoordinator.visibleRows.count == 2)
+
+    // Inspecting colliding ID on Server A binds strictly to Server A and routes RPCs only there.
+    #expect(model.inspectTask(serverID: savedA.id, torrentID: sharedID, owner: owner))
+    await model.taskController.refreshDetail()
+    #expect(model.inspectedTask == ScopedTorrentID(serverID: savedA.id, torrentID: sharedID))
+    #expect(model.taskController.detail?.serverID == savedA.id)
+    #expect(model.taskController.detail?.engine == .transmission)
+
+    await model.taskController.pause(expectedTorrentID: sharedID, expectedServerID: savedA.id)
+    #expect(await box.backendA.pausedCalls == [[sharedID]])
+    #expect(await box.backendB.pausedCalls.isEmpty)
+
+    await model.taskController.prepareRemoval(
+      deleteLocalData: false,
+      expectedTorrentID: sharedID,
+      expectedServerID: savedA.id
+    )
+    await model.taskController.confirmRemoval()
+    #expect(await box.backendA.removedCalls.count == 1)
+    #expect(await box.backendB.removedCalls.isEmpty)
+
+    let pendingImport = model.makeImportCoordinator(for: savedA)
+    #expect(pendingImport.isDestinationCurrent(savedA))
+
+    // Revoke Pro: profiles and credentials stay retained, combined view exits to single server.
+    await model.proEntitlement.refreshEntitlements()
+    #expect(model.purchaseState == .revokedPro)
+    #expect(model.needsFreeServerSelection)
+    #expect(!model.isCombinedViewActive)
+    #expect(model.savedServers.count == 2)
+    #expect(credentials.snapshot() == [savedA.id: "pw-a", savedB.id: "pw-b"])
+
+    #expect(!pendingImport.isDestinationCurrent(savedA))
+    let freeImport = model.makeImportCoordinator(for: savedB)
+    #expect(freeImport.isDestinationCurrent(savedB))
+
+    // User can choose either retained server as the active Free server.
+    #expect(model.switchToServer(id: savedA.id))
+    #expect(model.activeServerID == savedA.id)
+    #expect(!model.switchToServer(id: savedB.id))
+    #expect(!model.switchToCombinedView())
+    #expect(!model.inspectTask(serverID: savedB.id, torrentID: sharedID, owner: owner))
+    #expect(!freeImport.isDestinationCurrent(savedB))
+    #expect(model.makeImportCoordinator(for: savedA).isDestinationCurrent(savedA))
+
+    // Restore Pro: both profiles and combined view return with no reconfiguration.
+    await model.proEntitlement.restorePurchases()
+    #expect(model.proEntitlement.feedback == .restored)
+    #expect(model.switchToCombinedView())
+    #expect(model.isCombinedViewActive)
+    #expect(model.savedServers.count == 2)
+
+    // Editing the inspected server while in combined view must close the stale inspector.
+    await model.fleetCoordinator.refreshAll(forceSessionFetch: true)
+    #expect(model.inspectTask(serverID: savedB.id, torrentID: sharedID, owner: owner))
+    #expect(model.inspectedTask == ScopedTorrentID(serverID: savedB.id, torrentID: sharedID))
+    var editB = ServerEndpointDraft(editing: savedB, hasStoredPassword: true)
+    editB.name = "Beta qBit Renamed"
+    _ = try await model.saveServer(
+      draft: editB,
+      mode: .edit(existingID: savedB.id),
+      expectedProfile: savedB,
+      verifyConnection: false
+    ).get()
+    #expect(model.inspectedTask == nil)
+    #expect(model.fleetCoordinator.selectedScopedID == nil)
+
+    // A concurrent save can reload the whole list while a removal sheet owns the inspector.
+    #expect(model.inspectTask(serverID: savedA.id, torrentID: sharedID, owner: owner))
+    await model.taskController.refreshDetail()
+    await model.taskController.prepareRemoval(
+      deleteLocalData: false, expectedTorrentID: sharedID, expectedServerID: savedA.id)
+    #expect(model.taskController.removalConfirmation != nil)
+    var moved = savedA
+    moved.host = "192.168.1.88"
+    try store.upsertProfile(moved, credentialUpdate: .keep)
+    model.reloadSavedServer()
+    #expect(model.inspectedTask == nil)
+    #expect(model.taskController.removalConfirmation == nil)
+    await model.taskController.confirmRemoval()
+    #expect(await box.backendA.removedCalls.count == 1)
+    #expect(await box.backendB.removedCalls.isEmpty)
   }
 }

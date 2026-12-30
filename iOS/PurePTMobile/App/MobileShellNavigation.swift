@@ -138,7 +138,13 @@ func mobileLanguageSubtitle(for mode: AppLanguageMode) -> String {
 final class MobileShellNavigationState {
   var activeSection: MobileShellSection = .transfers
   var columnVisibility: NavigationSplitViewVisibility = .automatic
-  private(set) var inspectedTaskID: TorrentID?
+  private(set) var inspectedTask: ScopedTorrentID?
+
+  /// Canonical torrent ID of the currently inspected task, if any.
+  var inspectedTaskID: TorrentID? {
+    inspectedTask?.torrentID
+  }
+
   private(set) var isPaywallPresented: Bool = false
   private(set) var paywallTriggerFeature: MobileProFeature?
 
@@ -171,20 +177,20 @@ final class MobileShellNavigationState {
     activeSection = section
   }
 
-  /// Records the task currently open in the inspector or detail column.
-  func selectTask(_ id: TorrentID?) {
-    inspectedTaskID = id
+  /// Records the server-scoped task currently open in the inspector or detail column.
+  func selectTask(_ task: ScopedTorrentID?) {
+    inspectedTask = task
   }
 
   /// Clears the inspected task selection explicitly.
   func clearInspectedTask() {
-    inspectedTaskID = nil
+    inspectedTask = nil
   }
 
   /// Clears the inspected task only when a compact pushed detail pops in `.tabs` mode,
   /// avoiding spurious resets during `.tabs` <-> `.splitView` transitions.
   func handleCompactDetailDismiss(in layoutMode: MobileShellLayoutMode) {
     guard layoutMode == .tabs else { return }
-    inspectedTaskID = nil
+    inspectedTask = nil
   }
 }

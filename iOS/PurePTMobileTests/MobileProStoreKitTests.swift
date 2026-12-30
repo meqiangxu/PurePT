@@ -68,6 +68,24 @@ struct MobileProStoreKitTests {
     return MobileProEntitlementMirror(defaultsBox: UserDefaultsBox(defaults))
   }
 
+  @Test("Legacy launch flags and stored test tiers cannot grant Mobile Pro")
+  @MainActor
+  func testLegacyTestTierIgnored() throws {
+    let host = MobileAppEnvironment.live(
+      processArguments: ["--mobile-pro"], environment: ["PUREPT_MOBILE_PRO": "1"],
+      groupContainer: { _ in nil })
+    #expect(host.proStoreClient is StoreKitMobileProClient)
+    #expect(!host.usesStubBackendByDefault)
+
+    let defaults = try #require(IsolatedDefaults(suiteName: nil))
+    defaults.set(MobilePurchaseState.pro.rawValue, forKey: "PurePT.mobileTestEntitlement")
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let model = MobileShellModel(environment: .stub(store: store))
+    #expect(model.purchaseState == .free)
+    #expect(!model.hasProAccess)
+    #expect(!model.switchToCombinedView())
+  }
+
   @Test("The live host mirrors Pro only when its App Group container is accessible")
   func testLiveHostMirror() throws {
     let mirror = try Self.makeMirror()
@@ -438,6 +456,47 @@ struct MobileProStoreKitTests {
     #expect(second.purchaseDate > first.purchaseDate)
   }
 
+  @Test("Restoring an account without Pro exits the fleet and persists the chosen Free server")
+  @MainActor
+  func testRestoreFreeAccountFromCombinedView() async throws {
+    let (store, credentials) = try Self.makeStore()
+    let mirror = try Self.makeMirror()
+    let env = MobileAppEnvironment.stub(
+      store: store, proStoreClient: StubMobileProStoreClient(restoreResult: .notEntitled),
+      sharedEntitlementMirror: mirror)
+    let model = MobileShellModel(environment: env)
+    defer { model.handleSceneActivity(.background) }
+    await model.proEntitlement.purchase()
+    for index in 1...2 {
+      _ = try await model.saveServer(
+        draft: ServerEndpointDraft(
+          name: "Server \(index)", host: "192.168.1.\(index)", password: "secret-\(index)"),
+        mode: .add, verifyConnection: false
+      ).get()
+    }
+    let first = try #require(model.savedServers.first?.id)
+    let current = try #require(model.activeServerID)
+    try #require(first != current)
+    try #require(model.switchToCombinedView())
+    await model.proEntitlement.restorePurchases()
+    #expect(model.purchaseState == .free)
+    #expect(model.transferScope == .singleServer(current))
+    #expect(model.availableImportServers.map(\.id) == [current])
+    #expect(mirror.loadSnapshot()?.status == .free)
+    #expect(model.needsFreeServerSelection)
+    // Confirming the currently active server also consumes the one Free choice.
+    #expect(model.switchToServer(id: current))
+    #expect(!model.needsFreeServerSelection)
+    #expect(!model.switchToServer(id: first))
+    let relaunched = MobileShellModel(environment: env)
+    defer { relaunched.handleSceneActivity(.background) }
+    #expect(!relaunched.switchToCombinedView())
+    #expect(!relaunched.switchToServer(id: first))
+    #expect(relaunched.activeServerID == current)
+    #expect(relaunched.savedServers.map(\.id) == [first, current])
+    #expect(credentials.snapshot() == [first: "secret-1", current: "secret-2"])
+  }
+
   @Test("A queued window switch follows the preverified append and its publication")
   @MainActor
   func testWindowSwitchDuringAppend() async throws {
@@ -450,14 +509,15 @@ struct MobileProStoreKitTests {
       mode: .add, verifyConnection: false
     ).get().state.profile
     let otherWindow = Task { @MainActor in
-      #expect(model.savedProfiles.count == 2)
-      #expect(model.selectSavedServer(id: first.id))
+      #expect(model.savedServers.count == 2)
+      #expect(model.switchToServer(id: first.id))
     }
-    let second = try await model.saveAdditionalServer(
-      draft: ServerEndpointDraft(name: "Two", host: "192.168.1.12"), verifyConnection: false
+    let second = try await model.saveServer(
+      draft: ServerEndpointDraft(name: "Two", host: "192.168.1.12"), mode: .add,
+      verifyConnection: false
     ).get().state.profile
     await otherWindow.value
-    #expect(model.savedProfiles.map { $0.profile.id } == [first.id, second.id])
+    #expect(model.savedServers.map { $0.profile.id } == [first.id, second.id])
     #expect(model.savedServer?.profile.id == first.id)
     #expect(store.selectedProfileID() == first.id)
   }
@@ -504,17 +564,17 @@ struct MobileProStoreKitTests {
 
     // Unlock Pro and add the second server.
     await model.proEntitlement.purchase()
-    #expect(model.isProUnlocked)
+    #expect(model.hasProAccess)
     #expect(
       firstWindow.requestProFeature(.multipleServers, entitlement: model.proEntitlement.snapshot))
     #expect(!firstWindow.isPaywallPresented)
-    let editor = ServerEditorPresentation.addAdditional
+    let editor = ServerEditorPresentation.add
     let probe = await model.testDraftConnection(
       secondDraft, mode: editor.saveMode, expectedProfile: editor.expectedProfile)
     #expect((try? probe.get().serverName) == secondDraft.name)
     #expect(model.savedServer?.profile.id == first.id)
-    let second = try await model.saveAdditionalServer(draft: secondDraft).get().state.profile
-    #expect(model.savedProfiles.count == 2)
+    let second = try await model.saveServer(draft: secondDraft, mode: .add).get().state.profile
+    #expect(model.savedServers.count == 2)
     #expect(credentials.snapshot()[first.id] == "secret-one")
     #expect(credentials.snapshot()[second.id] == "secret-two")
 
@@ -529,16 +589,18 @@ struct MobileProStoreKitTests {
     )
     model.proEntitlement.startObservingTransactions()
     defer { model.proEntitlement.stopObservingTransactions() }
-    try await Task.sleep(for: .milliseconds(25))
+    try await Self.waitForStoreKit("The stub observer did not subscribe") {
+      await stubClient.hasUpdateSubscriber
+    }
     await stubClient.emitUpdate(.verified(revokedTx))
-    for _ in 0..<40 where model.isProUnlocked {
-      try await Task.sleep(for: .milliseconds(10))
+    try await Self.waitForStoreKit("The verified refund did not reach the shell") {
+      !model.hasProAccess
     }
 
-    #expect(!model.isProUnlocked)
+    #expect(!model.hasProAccess)
     #expect(model.needsFreeServerSelection)
-    #expect(model.savedProfiles.count == 2)
-    #expect(model.selectSavedServer(id: first.id))
+    #expect(model.savedServers.count == 2)
+    #expect(model.switchToServer(id: first.id))
     #expect(model.savedServer?.profile.id == first.id)
     #expect(model.makeSafetyGuard().purchaseState == .revokedPro)
     #expect(model.makeSafetyGuard().ptSafeModeEnabled == model.ptSafeModeEnabled)
@@ -551,19 +613,21 @@ struct MobileProStoreKitTests {
     let relaunched = MobileShellModel(environment: env)
     defer { relaunched.transferBrowser.stopPolling() }
     #expect(!relaunched.needsFreeServerSelection)
-    #expect(!relaunched.selectSavedServer(id: second.id))
+    #expect(!relaunched.switchToServer(id: second.id))
     #expect(relaunched.savedServer?.profile.id == first.id)
     #expect(store.selectedProfileID() == first.id)
 
+    let activeAtConfirmation = relaunched.activeServerID
     await relaunched.proEntitlement.purchase()
-    #expect(relaunched.selectSavedServer(id: second.id))
+    #expect(relaunched.switchToServer(id: second.id))
     // A different window confirmed removal of the formerly active server.
-    #expect(!relaunched.removeSavedServer(confirmedID: first.id))
+    #expect(
+      !relaunched.removeSavedServer(confirmedID: first.id, expectedActiveID: activeAtConfirmation))
     #expect(credentials.snapshot()[first.id] == "secret-one")
-    #expect(relaunched.savedProfiles.count == 2)
+    #expect(relaunched.savedServers.count == 2)
     await relaunched.proEntitlement.refreshEntitlements()
     #expect(relaunched.needsFreeServerSelection)
-    #expect(relaunched.selectSavedServer(id: second.id))
+    #expect(relaunched.switchToServer(id: second.id))
     #expect(!relaunched.needsFreeServerSelection)
   }
 

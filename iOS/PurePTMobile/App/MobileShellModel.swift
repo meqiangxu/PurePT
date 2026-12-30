@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import PurePTCore
 
+extension ServerProfile {
+  var redactedDisplayName: String {
+    MobileTorrentImporter.displayText(name, secrets: [password])
+  }
+}
+
 /// Summary returned by a backend connectivity verification probe.
 struct BackendProbeSummary: Equatable, Sendable {
   let serverName: String
@@ -20,7 +26,7 @@ enum BackendProbeState: Equatable, Sendable {
   case failed(String)
 }
 
-/// Lifecycle state for testing connectivity against the configured server profile.
+/// Lifecycle state for testing connectivity against a configured server profile.
 enum MobileServerTestState: Equatable, Sendable {
   case idle
   case testing
@@ -36,12 +42,17 @@ final class MobileShellModel {
   let operatingSystemName: String
   let usesStubBackend: Bool
   let transferBrowser: RemoteTransferBrowser
+  let fleetCoordinator: MobileFleetTransferCoordinator
   let taskController: RemoteTaskController
-  let proEntitlement: MobileProEntitlementController
   // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
   final class InspectorOwner {}
   private(set) weak var inspectorOwner: InspectorOwner?
-  private(set) var inspectedTorrentID: TorrentID?
+  private(set) var inspectedTask: ScopedTorrentID?
+
+  /// Canonical torrent ID of the currently inspected task, if any.
+  var inspectedTorrentID: TorrentID? {
+    inspectedTask?.torrentID
+  }
 
   private(set) var appearanceMode: MobileAppearanceMode
   private(set) var languageMode: AppLanguageMode
@@ -52,27 +63,92 @@ final class MobileShellModel {
   private(set) var isEnforcingPTSafeMode: Bool = false
   private(set) var lastSessionConfig: SessionConfig?
 
+  let proEntitlement: MobileProEntitlementController
+  private let enableAutomaticEntitlementRefresh: Bool
+  private var freeServerID: UUID? {
+    didSet { environment.store.mobileFreeProfileID = freeServerID }
+  }
+
+  var purchaseState: MobilePurchaseState { proEntitlement.snapshot.purchaseState }
+
+  /// After losing Pro, the previous active server remains usable until a Free choice is made.
+  var needsFreeServerSelection: Bool {
+    !hasProAccess && savedServers.count > 1
+      && freeServerID != activeServerID
+  }
+
+  /// True when Mobile Pro features (multi-server switching and combined view) are unlocked.
+  var hasProAccess: Bool {
+    purchaseState.hasProAccess
+  }
+
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
 
   private var importServerGeneration: UInt64 = 0
-  private var freeServerID: UUID?
-  private(set) var savedProfiles: [SavedServerState] = []
-  private(set) var savedServer: SavedServerState? {
+  private var importRevisions: [UUID: UUID] = [:]
+  private(set) var savedServers: [SavedServerState] = [] {
     didSet {
-      if oldValue != savedServer { importServerGeneration &+= 1 }
+      // A preview survives unrelated edits, but cannot revive after an edit and revert.
+      let previous = Dictionary(uniqueKeysWithValues: oldValue.map { ($0.id, $0) })
+      var revisions: [UUID: UUID] = [:]
+      for server in savedServers {
+        if let old = previous[server.id], old == server,
+          old.profile.matchesConnection(of: server.profile)
+        {
+          revisions[server.id] = importRevisions[server.id]
+        } else {
+          revisions[server.id] = UUID()
+        }
+      }
+      importRevisions = revisions
+      fleetSafetyInvalidations = fleetSafetyInvalidations.filter { revisions[$0.key] != nil }
     }
   }
+  private(set) var activeServerID: UUID? {
+    didSet {
+      if oldValue != activeServerID { importServerGeneration &+= 1 }
+    }
+  }
+  private(set) var transferScope: MobileTransferScope?
   private(set) var storeLoadError: String?
-  private(set) var serverTestState: MobileServerTestState = .idle
+  private(set) var serverTestStatesByID: [UUID: MobileServerTestState] = [:]
   private(set) var lastActionError: String?
+
+  /// Currently active server snapshot, preserving single-server compatibility across views.
+  var savedServer: SavedServerState? {
+    guard let activeServerID else { return savedServers.first }
+    return savedServers.first(where: { $0.id == activeServerID }) ?? savedServers.first
+  }
+
+  /// True when the multi-server combined view is currently active under Mobile Pro.
+  var isCombinedViewActive: Bool {
+    hasProAccess && transferScope == .combined && !savedServers.isEmpty
+  }
+
+  /// Servers eligible as import destinations for the active entitlement tier.
+  var availableImportServers: [SavedServerState] {
+    if hasProAccess {
+      return savedServers.filter { $0.credentialLoadWarning == nil }
+    }
+    guard let saved = savedServer, saved.credentialLoadWarning == nil else { return [] }
+    return [saved]
+  }
+
+  /// Test connectivity state for the currently active server.
+  var serverTestState: MobileServerTestState {
+    guard let id = savedServer?.id else { return .idle }
+    return serverTestStatesByID[id] ?? .idle
+  }
 
   private let environment: MobileAppEnvironment
   private let serverController: SingleServerProfileController
-  private let enableAutomaticEntitlementRefresh: Bool
+  private var sceneActivity: TransferSceneActivity = .inactive
   private var needsInitialServerLoad = true
-  private var serverTestGeneration: UInt64 = 0
+  private var scopeGeneration: UInt64 = 0
+  private var serverTestTokens: [UUID: UUID] = [:]
   private var ptSafeGeneration: UInt64 = 0
+  private var fleetSafetyInvalidations: [UUID: Date] = [:]
   private var lastErrorCategory: DiagnosticErrorCategory = .none
 
   /// Resolves the iOS app version from `CFBundleShortVersionString`, including custom
@@ -116,6 +192,11 @@ final class MobileShellModel {
     if environment.syncGlobalLanguageMode {
       L10n.setLanguageMode(loadedLanguage)
     }
+    self.proEntitlement = MobileProEntitlementController(
+      store: environment.store,
+      storeClient: environment.proStoreClient,
+      sharedMirror: environment.sharedEntitlementMirror
+    )
     self.appearanceMode = loadedAppearance
     self.languageMode = loadedLanguage
     self.ptSafeModeEnabled = loadedPTSafe
@@ -126,26 +207,28 @@ final class MobileShellModel {
       initialSceneActivity: .inactive,
       hitAndRunPolicy: loadedHRPolicy
     )
-    self.taskController = RemoteTaskController()
-    self.proEntitlement = MobileProEntitlementController(
-      store: environment.store,
-      storeClient: environment.proStoreClient,
-      sharedMirror: environment.sharedEntitlementMirror
+    self.fleetCoordinator = MobileFleetTransferCoordinator(
+      fleetMonitor: environment.makeFleetMonitor()
     )
+    self.taskController = RemoteTaskController()
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
-    self.proEntitlement.onEntitlementStatusChange = { [weak self] status in
-      guard case .pro = status, let self else { return }
-      self.freeServerID = nil
-      self.environment.store.mobileFreeProfileID = nil
+    self.proEntitlement.onEntitlementStatusChange = { [weak self] _ in
+      self?.entitlementDidChange()
     }
     self.taskController.safetyGuardProvider = { [weak self] in
       self?.makeSafetyGuard() ?? MobileSafetyGuard()
     }
     self.taskController.onAfterMutation = { [weak self] in
-      await self?.transferBrowser.refreshNow(forceFullSync: true)
+      guard let self else { return }
+      let mutatedServerID = self.inspectedTask?.serverID
+      if self.isCombinedViewActive, let mutatedServerID {
+        await self.fleetCoordinator.refreshServer(id: mutatedServerID, forceSessionFetch: true)
+      } else if self.activeServerID == mutatedServerID {
+        await self.transferBrowser.refreshNow(forceFullSync: true)
+      }
     }
     transferBrowser.onSessionChange = { [weak self] in
       self?.syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
@@ -154,12 +237,30 @@ final class MobileShellModel {
       self?.syncPTSafeAssessmentForCurrentServer(
         resetToUnchecked: true, preserveSessionRequest: true)
     }
+    fleetCoordinator.onSafetyInvalidated = { [weak self] id, updatedAt in
+      guard let self, self.isCombinedViewActive else { return }
+      // A probe may already have read the session but still be waiting for statistics.
+      self.fleetSafetyInvalidations[id] = updatedAt
+      if case .succeeded(let summary) = self.serverTestStatesByID[id],
+        self.isSuperseded(summary, for: id)
+      {
+        self.serverTestStatesByID[id] = .idle
+      }
+      guard id == self.activeServerID, self.ptSafeAssessment.isVerified else { return }
+      // A queued fleet update must not supersede a newer direct check.
+      if let checkedAt = self.ptSafeAssessment.checkedAt, updatedAt < checkedAt {
+        return
+      }
+      self.syncPTSafeAssessmentForCurrentServer(
+        resetToUnchecked: true, preserveSessionRequest: true)
+    }
     // A background App Intent launch must not recover journals or migrate credentials.
     if !deferServerLoadUntilActive { reloadSavedServer() }
   }
 
-  /// Forwards app foreground/background transitions to the remote transfer browser.
+  /// Forwards app foreground/background transitions to the active transfer browser.
   func handleSceneActivity(_ activity: TransferSceneActivity) {
+    sceneActivity = activity
     if activity == .active && needsInitialServerLoad { reloadSavedServer() }
     if activity == .background {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
@@ -169,17 +270,13 @@ final class MobileShellModel {
         await proEntitlement.refreshEntitlements()
       }
     }
-    transferBrowser.setSceneActivity(activity)
-  }
-
-  /// True when Mobile Pro is unlocked by a verified StoreKit 2 transaction.
-  var isProUnlocked: Bool {
-    proEntitlement.isProUnlocked
-  }
-
-  /// True when multiple saved profiles exist on Free or revoked Pro and the user can pick one.
-  var needsFreeServerSelection: Bool {
-    !isProUnlocked && savedProfiles.count > 1 && freeServerID == nil
+    if isCombinedViewActive {
+      transferBrowser.setSceneActivity(.inactive)
+      fleetCoordinator.setSceneActivity(activity)
+    } else {
+      fleetCoordinator.setSceneActivity(.inactive)
+      transferBrowser.setSceneActivity(activity)
+    }
   }
 
   /// Starts StoreKit transaction monitoring, loads localized product pricing, and checks status.
@@ -190,25 +287,115 @@ final class MobileShellModel {
     _ = await (productLoad, statusCheck)
   }
 
+  private func entitlementDidChange() {
+    if hasProAccess { freeServerID = nil }
+    importServerGeneration &+= 1
+    scopeGeneration &+= 1
+
+    if !hasProAccess {
+      if transferScope == .combined {
+        if let activeID = savedServer?.id {
+          activeServerID = activeID
+          transferScope = .singleServer(activeID)
+        } else {
+          transferScope = nil
+        }
+        fleetCoordinator.deactivate()
+        if inspectedTask?.serverID != activeServerID {
+          resetInspector()
+        }
+        syncTransferBrowserServer(resetPTSafeToUnchecked: true)
+      } else if let inspected = inspectedTask, inspected.serverID != activeServerID {
+        resetInspector()
+      }
+    }
+  }
+
+  /// Switches to a specific saved server, updating persisted selection for Free and Pro tiers.
+  @discardableResult
+  func switchToServer(id: UUID) -> Bool {
+    guard savedServers.contains(where: { $0.id == id }) else { return false }
+    guard hasProAccess || needsFreeServerSelection || id == activeServerID else { return false }
+    do {
+      try serverController.selectActiveServer(id: id)
+      if !hasProAccess { freeServerID = id }
+    } catch {
+      lastActionError = SafetyRedactor.redactError(error)
+      return false
+    }
+
+    scopeGeneration &+= 1
+    importServerGeneration &+= 1
+    if serverTestStatesByID[id] == .testing {
+      serverTestTokens.removeValue(forKey: id)
+      serverTestStatesByID[id] = .idle
+    }
+    resetInspector()
+    fleetCoordinator.deactivate()
+    activeServerID = id
+    transferScope = .singleServer(id)
+    syncTransferBrowserServer(resetPTSafeToUnchecked: true)
+    return true
+  }
+
+  /// Activates the multi-server combined view (requires Mobile Pro).
+  @discardableResult
+  func switchToCombinedView() -> Bool {
+    guard hasProAccess, !savedServers.isEmpty else { return false }
+    scopeGeneration &+= 1
+    importServerGeneration &+= 1
+    resetInspector()
+    transferScope = .combined
+    transferBrowser.configureServer(nil)
+    transferBrowser.setSceneActivity(.inactive)
+    fleetCoordinator.activate(servers: savedServers, sceneActivity: sceneActivity)
+    return true
+  }
+
+  /// Returns connectivity test state for `serverID`.
+  func serverTestState(for serverID: UUID) -> MobileServerTestState {
+    serverTestStatesByID[serverID] ?? .idle
+  }
+
   /// Returns whether `owner` may currently open or switch the inspected transfer.
   func canInspectTask(for owner: InspectorOwner) -> Bool {
     (inspectorOwner == nil || inspectorOwner === owner) && !taskController.isCommandPending
   }
 
-  /// Opens the single-task inspector for `torrentID` on the currently saved server.
+  /// Opens the single-task inspector for `torrentID` on the currently active server.
   func inspectTask(torrentID: TorrentID, owner: InspectorOwner) -> Bool {
+    guard let serverID = savedServer?.id else { return false }
+    return inspectTask(serverID: serverID, torrentID: torrentID, owner: owner)
+  }
+
+  /// Opens the single-task inspector strictly bound to `serverID` and `torrentID`.
+  func inspectTask(serverID: UUID, torrentID: TorrentID, owner: InspectorOwner) -> Bool {
     guard canInspectTask(for: owner),
-      let saved = savedServer, saved.credentialLoadWarning == nil,
-      let initialTorrent = transferBrowser.torrent(for: torrentID)
+      isCombinedViewActive || serverID == activeServerID,
+      let saved = savedServers.first(where: { $0.id == serverID }),
+      saved.credentialLoadWarning == nil
     else { return false }
-    if inspectorOwner === owner && inspectedTorrentID == torrentID
+
+    let scopedID = ScopedTorrentID(serverID: serverID, torrentID: torrentID)
+    if inspectorOwner === owner && inspectedTask == scopedID
       && taskController.detail?.id == torrentID
+      && taskController.detail?.serverID == serverID
     {
       return true
     }
+
+    let initialTorrent: Torrent?
+    if isCombinedViewActive {
+      initialTorrent = nil
+      fleetCoordinator.selectTask(scopedID)
+    } else {
+      guard let loaded = transferBrowser.torrent(for: torrentID) else { return false }
+      initialTorrent = loaded
+      transferBrowser.selectTorrent(torrentID)
+    }
+
     inspectorOwner = owner
-    inspectedTorrentID = torrentID
-    transferBrowser.selectTorrent(torrentID)
+    inspectedTask = scopedID
     let backend = environment.backendFactory(saved.profile)
     taskController.open(
       torrentID: torrentID,
@@ -229,14 +416,18 @@ final class MobileShellModel {
     guard inspectorOwner === owner, inspectedTorrentID == taskID,
       taskController.removalConfirmation == nil
     else { return false }
+    if isCombinedViewActive {
+      return taskController.didRemoveInspectedTask || fleetCoordinator.selectedScopedID == nil
+    }
     return taskController.didRemoveInspectedTask || transferBrowser.selectedTorrentID == nil
   }
 
   private func resetInspector() {
     taskController.close()
     inspectorOwner = nil
-    inspectedTorrentID = nil
+    inspectedTask = nil
     transferBrowser.selectTorrent(nil)
+    fleetCoordinator.selectTask(nil)
   }
 
   /// Persists the preferred appearance mode for all scenes and sheets.
@@ -264,20 +455,24 @@ final class MobileShellModel {
   private func applyLocalizedRefresh() {
     resourceStatus = environment.resourceChecker()
     transferBrowser.refreshLocalization()
+    fleetCoordinator.refreshLocalization()
     taskController.refreshLocalization()
     proEntitlement.refreshLocalization()
-    if case .failed(let previous) = serverTestState, let profile = savedServer?.profile {
-      let localized = ServerConnectionErrorClassifier.relocalized(previous, for: profile)
-      serverTestState = .failed(localized)
-      // A newer safety check may already have superseded the failed connection test.
-      if ptSafeAssessment.state == .unavailable(.disconnected(message: previous.message)) {
-        ptSafeAssessment = PTSafeModeEvaluator.evaluate(
-          session: nil,
-          capabilities: profile.capabilities,
-          engine: profile.engine,
-          policyEnabled: ptSafeModeEnabled,
-          unavailableReason: .disconnected(message: localized.message)
-        )
+    for server in savedServers {
+      if case .failed(let previous) = serverTestStatesByID[server.id] {
+        let localized = ServerConnectionErrorClassifier.relocalized(previous, for: server.profile)
+        serverTestStatesByID[server.id] = .failed(localized)
+        if server.id == savedServer?.id,
+          ptSafeAssessment.state == .unavailable(.disconnected(message: previous.message))
+        {
+          ptSafeAssessment = PTSafeModeEvaluator.evaluate(
+            session: nil,
+            capabilities: server.profile.capabilities,
+            engine: server.profile.engine,
+            policyEnabled: ptSafeModeEnabled,
+            unavailableReason: .disconnected(message: localized.message)
+          )
+        }
       }
     }
   }
@@ -287,15 +482,18 @@ final class MobileShellModel {
     MobileSafetyGuard(
       ptSafeModeEnabled: ptSafeModeEnabled,
       hitAndRunPolicy: hitAndRunPolicy,
-      purchaseState: purchaseState ?? proEntitlement.snapshot.purchaseState
+      purchaseState: purchaseState ?? self.purchaseState
     )
   }
 
-  /// Builds a reusable import coordinator backed by the active environment and local policies.
+  /// Builds a reusable import coordinator strictly bound to `targetProfile` (or active server).
   func makeImportCoordinator(
+    for targetProfile: ServerProfile? = nil,
     entryPoint: SafetyEntryPoint = .manualImport
   ) -> MobileTorrentImportCoordinator {
     let generation = importServerGeneration
+    let pinnedID = targetProfile?.id ?? savedServer?.id
+    let revision = pinnedID.flatMap { importRevisions[$0] }
     return MobileTorrentImportCoordinator(
       backendFactory: environment.backendFactory,
       safetyGuardProvider: { [weak self] in
@@ -303,10 +501,15 @@ final class MobileShellModel {
       },
       entryPoint: entryPoint,
       profileIsCurrent: { [weak self] profile in
-        guard let self, generation == self.importServerGeneration,
-          let saved = self.savedServer, saved.credentialLoadWarning == nil
+        guard let self,
+          generation == self.importServerGeneration,
+          profile.id == pinnedID,
+          let revision, self.importRevisions[profile.id] == revision,
+          self.hasProAccess || profile.id == self.activeServerID,
+          let saved = self.savedServers.first(where: { $0.id == profile.id }),
+          saved.credentialLoadWarning == nil
         else { return false }
-        return saved.profile == profile
+        return saved.profile == profile && saved.profile.matchesConnection(of: profile)
       }
     )
   }
@@ -353,7 +556,7 @@ final class MobileShellModel {
       ptSafeModeEnabled: ptSafeModeEnabled,
       isDaemonPTSafe: isDaemonPTSafe,
       appearanceLabel: appearanceMode.diagnosticsLabel,
-      viewModeLabel: "Mobile List",
+      viewModeLabel: isCombinedViewActive ? "Mobile Combined List" : "Mobile List",
       lastErrorCategory: lastErrorCategory
     )
     return DiagnosticsBuilder.build(from: input)
@@ -458,7 +661,7 @@ final class MobileShellModel {
     return ptSafeGeneration
   }
 
-  /// Checks and optionally enforces PT Safe Mode against the currently saved server backend.
+  /// Checks and optionally enforces PT Safe Mode against the currently active server backend.
   func refreshPTSafeMode(enforceIfPolicyEnabled: Bool = true) async {
     guard let saved = savedServer, saved.credentialLoadWarning == nil else {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: false)
@@ -588,61 +791,57 @@ final class MobileShellModel {
       transferBrowser.configureServer(nil)
     }
     syncPTSafeAssessmentForCurrentServer(resetToUnchecked: resetPTSafeToUnchecked)
+    if transferBrowser.sceneActivity != sceneActivity {
+      transferBrowser.setSceneActivity(sceneActivity)
+    }
   }
 
-  /// Reloads all persisted server profiles and the active Keychain credential status.
+  /// Reloads all persisted server profiles and their isolated Keychain credential statuses.
   func reloadSavedServer() {
     needsInitialServerLoad = false
-    serverTestGeneration &+= 1
-    serverTestState = .idle
-    switch serverController.loadAllSavedServers() {
+    freeServerID = hasProAccess ? nil : environment.store.mobileFreeProfileID
+    scopeGeneration &+= 1
+    serverTestTokens.removeAll()
+    serverTestStatesByID.removeAll()
+    switch serverController.loadAllServers() {
     case .empty:
-      savedProfiles = []
-      savedServer = nil
+      savedServers = []
+      activeServerID = nil
+      transferScope = nil
       storeLoadError = nil
-    case .loaded(let active, let allProfiles):
-      savedProfiles = allProfiles
-      savedServer = active
-      storeLoadError = nil
-    case .corruptStore(let detail):
-      savedProfiles = []
-      savedServer = nil
-      storeLoadError = detail
-    }
-    let choice = environment.store.mobileFreeProfileID
-    freeServerID = !isProUnlocked && choice == savedServer?.profile.id ? choice : nil
-    syncTransferBrowserServer()
-  }
-
-  /// Allows unlimited Pro switching or one Free choice from preserved profiles.
-  @discardableResult
-  func selectSavedServer(id: UUID) -> Bool {
-    guard savedProfiles.contains(where: { $0.profile.id == id }) else {
-      return false
-    }
-    do {
-      guard isProUnlocked || needsFreeServerSelection else {
-        if id == savedServer?.profile.id { return true }
-        return false
-      }
-      let selected = try serverController.selectActiveServer(id: id)
-      if !isProUnlocked {
-        freeServerID = id
-        environment.store.mobileFreeProfileID = id
-      }
-      serverTestGeneration &+= 1
-      serverTestState = .idle
-      savedServer = selected
-      storeLoadError = nil
-      lastActionError = nil
-      if let index = savedProfiles.firstIndex(where: { $0.profile.id == selected.profile.id }) {
-        savedProfiles[index] = selected
-      }
+      fleetCoordinator.deactivate()
       syncTransferBrowserServer()
-      return true
-    } catch {
-      lastActionError = SafetyRedactor.redactError(error)
-      return false
+    case .loaded(let snapshot):
+      // A confirmation may keep the inspector open even after fleet selection changes.
+      if let id = inspectedTask?.serverID {
+        let previous = savedServers.first { $0.id == id }
+        let current = snapshot.servers.first { $0.id == id }
+        if current == nil || current != previous
+          || current?.profile.fleetConnectionToken != previous?.profile.fleetConnectionToken
+        {
+          resetInspector()
+        }
+      }
+      savedServers = snapshot.servers
+      activeServerID = snapshot.activeServerID
+      storeLoadError = nil
+      if transferScope == .combined && hasProAccess {
+        transferBrowser.configureServer(nil)
+        transferBrowser.setSceneActivity(.inactive)
+        fleetCoordinator.updateServers(snapshot.servers)
+        syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+      } else {
+        transferScope = snapshot.activeServerID.map(MobileTransferScope.singleServer)
+        fleetCoordinator.deactivate()
+        syncTransferBrowserServer()
+      }
+    case .corruptStore(let detail):
+      savedServers = []
+      activeServerID = nil
+      transferScope = nil
+      storeLoadError = detail
+      fleetCoordinator.deactivate()
+      syncTransferBrowserServer()
     }
   }
 
@@ -651,39 +850,60 @@ final class MobileShellModel {
     resourceStatus = environment.resourceChecker()
   }
 
-  /// Tests connectivity against the currently saved server profile.
+  private func isSuperseded(_ summary: ServerConnectionTestSummary, for id: UUID) -> Bool {
+    guard summary.ptSafeAssessment.isVerified, let invalidated = fleetSafetyInvalidations[id]
+    else { return false }
+    return (summary.ptSafeAssessment.checkedAt ?? .distantPast) <= invalidated
+  }
+
+  /// Tests connectivity against the currently active server profile.
   func testSavedServerConnection() async {
-    if savedServer?.credentialLoadWarning != nil {
+    guard let id = savedServer?.id else { return }
+    await testServerConnection(id: id)
+  }
+
+  /// Tests connectivity against a specific saved server profile.
+  func testServerConnection(id: UUID) async {
+    if savedServers.first(where: { $0.id == id })?.credentialLoadWarning != nil {
       reloadSavedServer()
-      if let warning = savedServer?.credentialLoadWarning {
+      if let warning = savedServers.first(where: { $0.id == id })?.credentialLoadWarning {
         lastActionError = warning
         return
       }
       lastActionError = nil
     }
-    guard let current = savedServer else { return }
-    serverTestGeneration &+= 1
-    let generation = serverTestGeneration
-    let safetyGeneration = advancePTSafeGeneration()
-    let targetID = current.profile.id
-    serverTestState = .testing
+    guard let current = savedServers.first(where: { $0.id == id }) else { return }
+    let token = UUID()
+    serverTestTokens[id] = token
+    let isActiveServer = (id == savedServer?.id)
+    let safetyGeneration = isActiveServer ? advancePTSafeGeneration() : ptSafeGeneration
+    serverTestStatesByID[id] = .testing
+
     let result = await serverController.testConnection(
       profile: current.profile,
       usedStubBackend: usesStubBackend
     )
-    guard generation == serverTestGeneration, savedServer?.profile.id == targetID else {
+    guard serverTestTokens[id] == token,
+      savedServers.contains(where: { $0.id == id })
+    else {
       return
     }
     switch result {
     case .success(let summary):
-      serverTestState = .succeeded(summary)
-      guard safetyGeneration == ptSafeGeneration else { return }
+      guard !isSuperseded(summary, for: id),
+        !isActiveServer || safetyGeneration == ptSafeGeneration
+      else {
+        serverTestStatesByID[id] = .idle
+        return
+      }
+      serverTestStatesByID[id] = .succeeded(summary)
+      guard isActiveServer else { return }
       lastSessionConfig = nil
       ptSafeAssessment = summary.ptSafeAssessment
       lastErrorCategory = .none
     case .failure(let diagnosis):
-      serverTestState = .failed(diagnosis)
-      guard safetyGeneration == ptSafeGeneration else { return }
+      serverTestStatesByID[id] = .failed(diagnosis)
+      guard isActiveServer, safetyGeneration == ptSafeGeneration else { return }
       lastSessionConfig = nil
       lastErrorCategory = DiagnosticErrorCategory.classify(errorMessage: diagnosis.detail)
       ptSafeAssessment = PTSafeModeEvaluator.evaluate(
@@ -701,8 +921,11 @@ final class MobileShellModel {
   ) throws(SingleServerSaveError) -> ServerProfile? {
     let changed = SingleServerSaveError.persistenceFailed(
       L10n.string("The server configuration changed while testing. Please try again."))
-    guard expected == savedServer?.profile else { throw changed }
-    guard recoverPassword, let warning = savedServer?.credentialLoadWarning, var expected else {
+    guard let expected else { return nil }
+    guard let saved = savedServers.first(where: { $0.id == expected.id }),
+      saved.profile == expected
+    else { throw changed }
+    guard recoverPassword, let warning = saved.credentialLoadWarning else {
       return expected
     }
     // A previously unreadable password may now belong to a different endpoint under the same ID.
@@ -712,8 +935,9 @@ final class MobileShellModel {
     } catch {
       throw .persistenceFailed(warning)
     }
-    expected.password = current.password
-    guard expected == current else { throw changed }
+    var updated = expected
+    updated.password = current.password
+    guard updated == current else { throw changed }
     return current
   }
 
@@ -723,10 +947,8 @@ final class MobileShellModel {
     mode: SingleServerSaveMode,
     expectedProfile: ServerProfile?
   ) async -> Result<ServerConnectionTestSummary, SingleServerSaveError> {
-    // A new draft has its own credentials even when another profile is active.
-    if mode == .add && expectedProfile == nil {
-      return await serverController.testConnection(
-        draft: draft, mode: .add, existingProfile: nil, usedStubBackend: usesStubBackend)
+    if mode == .add && !savedServers.isEmpty && !hasProAccess {
+      return .failure(.proRequired)
     }
     let snapshot: ServerProfile?
     do {
@@ -743,135 +965,160 @@ final class MobileShellModel {
     )
   }
 
-  /// Saves a new, edited, or replacement server while preserving the working profile on failure.
+  /// Saves a new, edited, or replacement server while preserving other profiles on failure.
   func saveServer(
     draft: ServerEndpointDraft,
     mode: SingleServerSaveMode,
     expectedProfile: ServerProfile? = nil,
     verifyConnection: Bool = true
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
-    let snapshot = savedServer?.profile
+    let targetExpected: ServerProfile?
+    switch mode {
+    case .add:
+      targetExpected = nil
+    case .edit, .replace:
+      targetExpected = expectedProfile ?? savedServer?.profile
+    }
     let expected: ServerProfile?
     do {
-      expected = try editorProfile(matching: expectedProfile ?? snapshot, recoverPassword: true)
+      expected = try editorProfile(matching: targetExpected, recoverPassword: true)
     } catch {
       return .failure(error)
     }
+    let snapshotBefore = savedServers
+    let initialScope = scopeGeneration
     let safetyGeneration = ptSafeGeneration
     let result = await serverController.saveServer(
       draft: draft,
       mode: mode,
       existingProfile: expected,
       verifyConnection: verifyConnection,
-      usedStubBackend: usesStubBackend
+      usedStubBackend: usesStubBackend,
+      allowMultipleProfiles: hasProAccess,
+      selectAddedProfile: scopeGeneration == initialScope
     )
     if case .success(let savedResult) = result {
-      guard savedServer?.profile == snapshot else {
+      guard savedServers == snapshotBefore else {
         reloadSavedServer()
         return result
       }
-      serverTestGeneration &+= 1
-      savedServer = savedResult.state
-      if let index = savedProfiles.firstIndex(where: {
-        $0.profile.id == savedResult.state.profile.id
-      }) {
-        savedProfiles[index] = savedResult.state
-      } else if case .replace(let replacedID) = mode {
-        savedProfiles.removeAll { $0.profile.id == replacedID }
-        savedProfiles.append(savedResult.state)
-      } else {
-        savedProfiles.append(savedResult.state)
-      }
       storeLoadError = nil
       lastActionError = nil
-      // Persist a successful save even if backgrounding invalidated its safety check.
-      if let summary = savedResult.summary, safetyGeneration == ptSafeGeneration {
-        _ = advancePTSafeGeneration()
-        lastSessionConfig = nil
-        serverTestState = .succeeded(summary)
-        ptSafeAssessment = summary.ptSafeAssessment
-        lastErrorCategory = .none
-        syncTransferBrowserServer(resetPTSafeToUnchecked: false)
+      let newState = savedResult.state
+      var updatedList = savedServers
+      let affectedActive: Bool
+      switch mode {
+      case .add:
+        updatedList.append(newState)
+        affectedActive = savedServers.isEmpty || scopeGeneration == initialScope
+        if affectedActive {
+          activeServerID = newState.id
+          if transferScope != .combined {
+            transferScope = .singleServer(newState.id)
+          }
+        }
+      case .edit(let id), .replace(let id):
+        if let index = updatedList.firstIndex(where: { $0.id == id }) {
+          updatedList[index] = newState
+        } else {
+          updatedList.append(newState)
+        }
+        serverTestStatesByID.removeValue(forKey: id)
+        if activeServerID == id || updatedList.count == 1 {
+          activeServerID = newState.id
+          affectedActive = true
+          if transferScope == .singleServer(id) {
+            transferScope = .singleServer(newState.id)
+          }
+        } else {
+          affectedActive = false
+        }
+      }
+      if !hasProAccess, case .replace(let id) = mode, freeServerID == id {
+        freeServerID = newState.id
+      }
+      savedServers = updatedList
+      serverTestTokens.removeValue(forKey: newState.id)
+
+      let currentSummary = savedResult.summary.flatMap { summary in
+        safetyGeneration == ptSafeGeneration && !isSuperseded(summary, for: newState.id)
+          ? summary : nil
+      }
+      if let summary = currentSummary {
+        serverTestStatesByID[newState.id] = .succeeded(summary)
+        if affectedActive {
+          _ = advancePTSafeGeneration()
+          lastSessionConfig = nil
+          ptSafeAssessment = summary.ptSafeAssessment
+          lastErrorCategory = .none
+        }
       } else {
-        serverTestState = .idle
-        syncTransferBrowserServer(resetPTSafeToUnchecked: true)
+        serverTestStatesByID[newState.id] = .idle
+      }
+
+      if isCombinedViewActive {
+        if affectedActive && currentSummary == nil {
+          syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+        }
+        switch mode {
+        case .edit(let id), .replace(let id):
+          if inspectedTask?.serverID == id {
+            resetInspector()
+          }
+        case .add:
+          break
+        }
+        fleetCoordinator.updateServers(updatedList)
+        Task { @MainActor [weak self] in
+          await self?.fleetCoordinator.refreshServer(id: newState.id, forceSessionFetch: true)
+        }
+      } else if affectedActive {
+        syncTransferBrowserServer(resetPTSafeToUnchecked: currentSummary == nil)
       }
     }
     return result
   }
 
-  /// Appends an additional server profile when Mobile Pro is unlocked.
-  func saveAdditionalServer(
-    draft: ServerEndpointDraft,
-    verifyConnection: Bool = true
-  ) async -> Result<SavedServerResult, SingleServerSaveError> {
-    let proRequiredError = SingleServerSaveError.persistenceFailed(
-      L10n.string(
-        "Saving multiple servers requires PurePT Mobile Pro. Existing profiles are preserved."
-      )
-    )
-    guard isProUnlocked else {
-      return .failure(proRequiredError)
-    }
-    let safetyGeneration = ptSafeGeneration
-    let verifiedSummary: ServerConnectionTestSummary?
-    if verifyConnection {
-      switch await serverController.testConnection(
-        draft: draft,
-        mode: .add,
-        existingProfile: nil,
-        usedStubBackend: usesStubBackend
-      ) {
-      case .success(let summary):
-        verifiedSummary = summary
-      case .failure(let error):
-        return .failure(error)
-      }
-    } else {
-      verifiedSummary = nil
-    }
-    // Re-check entitlement after async verification so a mid-flight revocation never appends.
-    guard isProUnlocked else {
-      return .failure(proRequiredError)
-    }
-    let result = await serverController.saveAdditionalServer(
-      draft: draft,
-      verifyConnection: false,
-      usedStubBackend: usesStubBackend
-    )
-    if case .success(let savedResult) = result {
-      serverTestGeneration &+= 1
-      savedProfiles.append(savedResult.state)
-      savedServer = savedResult.state
-      storeLoadError = nil
-      lastActionError = nil
-      if let summary = verifiedSummary, safetyGeneration == ptSafeGeneration {
-        _ = advancePTSafeGeneration()
-        lastSessionConfig = nil
-        serverTestState = .succeeded(summary)
-        ptSafeAssessment = summary.ptSafeAssessment
-        lastErrorCategory = .none
-        syncTransferBrowserServer(resetPTSafeToUnchecked: false)
-      } else {
-        serverTestState = .idle
-        syncTransferBrowserServer(resetPTSafeToUnchecked: true)
-      }
-      return .success(SavedServerResult(state: savedResult.state, summary: verifiedSummary))
-    }
-    return result
-  }
-
-  /// Removes a saved server profile and only its associated Keychain credentials.
+  /// Removes only the specified server profile and its associated Keychain credential.
   @discardableResult
-  func removeSavedServer(confirmedID: UUID) -> Bool {
-    guard let current = savedServer, current.profile.id == confirmedID else {
+  func removeSavedServer(confirmedID: UUID, expectedActiveID: UUID? = nil) -> Bool {
+    guard expectedActiveID == nil || expectedActiveID == activeServerID,
+      let current = savedServers.first(where: { $0.id == confirmedID })
+    else {
       lastActionError = L10n.string("Server Changed")
       return false
     }
     do {
       try serverController.removeServer(id: current.profile.id)
-      reloadSavedServer()
+      serverTestTokens.removeValue(forKey: current.id)
+      serverTestStatesByID.removeValue(forKey: current.id)
+      savedServers.removeAll { $0.id == current.id }
+      storeLoadError = nil
       lastActionError = nil
+      if inspectedTask?.serverID == current.id {
+        resetInspector()
+      }
+      let removedActiveServer = activeServerID == current.id
+      if removedActiveServer {
+        freeServerID = nil
+        activeServerID = savedServers.first?.id
+        if let nextID = activeServerID {
+          try? serverController.selectActiveServer(id: nextID)
+        }
+      }
+      if savedServers.isEmpty {
+        transferScope = nil
+        fleetCoordinator.deactivate()
+        syncTransferBrowserServer()
+      } else if isCombinedViewActive {
+        if removedActiveServer {
+          syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+        }
+        fleetCoordinator.updateServers(savedServers)
+      } else if removedActiveServer {
+        transferScope = activeServerID.map(MobileTransferScope.singleServer)
+        syncTransferBrowserServer()
+      }
       return true
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -881,6 +1128,11 @@ final class MobileShellModel {
       )
       return false
     }
+  }
+
+  /// Surfaces a redacted action error alert message.
+  func reportActionError(_ message: String) {
+    lastActionError = SensitiveTextRedactor.redactSensitiveText(message)
   }
 
   /// Clears any transient action error alert message.
@@ -903,6 +1155,12 @@ final class MobileShellModel {
       }
       if navigation.columnVisibility == .detailOnly {
         navigation.columnVisibility = .all
+      }
+      if isCombinedViewActive {
+        guard !taskController.isCommandPending, let activeID = savedServer?.id else {
+          return .transfers
+        }
+        _ = switchToServer(id: activeID)
       }
       transferBrowser.setSearchQuery("")
       transferBrowser.setFilter(.errors)

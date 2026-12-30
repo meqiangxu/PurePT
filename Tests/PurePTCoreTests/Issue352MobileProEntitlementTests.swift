@@ -242,7 +242,7 @@ struct Issue352MobileProEntitlementTests {
 
     // Only shipped benefits appear on the upgrade screen.
     let shipped = MobileProProductCatalog.shippedBenefits
-    #expect(shipped == [.multipleServers])
+    #expect(shipped == [.multipleServers, .combinedTransferView])
     #expect(shipped.allSatisfy { $0.isShippedInCurrentRelease })
     #expect(shipped.allSatisfy { $0.releasePhase == .phase2 })
 
@@ -476,8 +476,9 @@ struct Issue352MobileProEntitlementTests {
       [original.id.uuidString, abandoned.uuidString],
       forKey: "PurePT.pendingReplacementCredential"
     )
-    let added = try await controller.saveAdditionalServer(
-      draft: ServerEndpointDraft(name: "Other", host: "192.168.1.11"), verifyConnection: false
+    let added = try await controller.saveServer(
+      draft: ServerEndpointDraft(name: "Other", host: "192.168.1.11"),
+      mode: .add, verifyConnection: false, allowMultipleProfiles: true
     ).get().state.profile
     #expect(credentials.snapshot()[abandoned] == nil)
     #expect(defaults.object(forKey: "PurePT.pendingReplacementCredential") == nil)
@@ -1032,19 +1033,26 @@ struct Issue352MobileProEntitlementTests {
       username: "seed",
       password: "second-password"
     )
-    let second = try await controller.saveAdditionalServer(draft: secondDraft).get().state.profile
+    let second = try await controller.saveServer(
+      draft: secondDraft, mode: .add, allowMultipleProfiles: true
+    ).get().state.profile
 
-    guard case .loaded(let active, let allProfiles) = controller.loadAllSavedServers() else {
+    guard case .loaded(let both) = controller.loadAllServers(), let active = both.activeServer
+    else {
       Issue.record("Expected both saved servers to load")
       return
     }
-    #expect(allProfiles.count == 2)
+    #expect(both.servers.count == 2)
     #expect(active.profile.id == second.id)
     #expect(credentials.snapshot()[first.id] == "first-password")
     #expect(credentials.snapshot()[second.id] == "second-password")
 
     // Switch back to first server and edit it; second server and password must remain untouched.
-    let switched = try controller.selectActiveServer(id: first.id)
+    try controller.selectActiveServer(id: first.id)
+    guard case .loaded(let switched) = controller.loadSavedServer() else {
+      Issue.record("Expected selected server to load")
+      return
+    }
     #expect(switched.profile.id == first.id)
 
     var editedDraft = ServerEndpointDraft(editing: switched.profile, hasStoredPassword: true)
@@ -1058,13 +1066,14 @@ struct Issue352MobileProEntitlementTests {
     ).get().state.profile
     #expect(edited.name == "Home NAS Renamed")
 
-    guard case .loaded(let activeAfterEdit, let allAfterEdit) = controller.loadAllSavedServers()
+    guard case .loaded(let afterEdit) = controller.loadAllServers(),
+      let activeAfterEdit = afterEdit.activeServer
     else {
       Issue.record("Expected both profiles after editing active server")
       return
     }
     #expect(activeAfterEdit.profile.id == first.id)
-    #expect(allAfterEdit.count == 2)
+    #expect(afterEdit.servers.count == 2)
     #expect(credentials.snapshot()[first.id] == "first-updated")
     #expect(credentials.snapshot()[second.id] == "second-password")
 
@@ -1184,23 +1193,27 @@ struct Issue352MobileProEntitlementTests {
       draft: ServerEndpointDraft(name: "One", host: "192.168.1.1", password: "p1"),
       mode: .add
     ).get().state.profile
-    let second = try await controller.saveAdditionalServer(
-      draft: ServerEndpointDraft(name: "Two", host: "192.168.1.2", password: "p2")
+    let second = try await controller.saveServer(
+      draft: ServerEndpointDraft(name: "Two", host: "192.168.1.2", password: "p2"),
+      mode: .add, allowMultipleProfiles: true
     ).get().state.profile
 
     try controller.removeServer(id: second.id)
-    guard case .loaded(let active, let remaining) = controller.loadAllSavedServers() else {
+    guard case .loaded(let afterRemoval) = controller.loadAllServers(),
+      let active = afterRemoval.activeServer
+    else {
       Issue.record("Expected remaining profile after removing second server")
       return
     }
-    #expect(remaining.count == 1)
+    #expect(afterRemoval.servers.count == 1)
     #expect(active.profile.id == first.id)
     #expect(credentials.snapshot()[first.id] == "p1")
     #expect(credentials.snapshot()[second.id] == nil)
 
     // Simulate an interrupted multi-server removal (credential deleted before metadata save).
-    let third = try await controller.saveAdditionalServer(
-      draft: ServerEndpointDraft(name: "Three", host: "192.168.1.3", password: "p3")
+    let third = try await controller.saveServer(
+      draft: ServerEndpointDraft(name: "Three", host: "192.168.1.3", password: "p3"),
+      mode: .add, allowMultipleProfiles: true
     ).get().state.profile
     try credentials.deletePassword(for: third.id)
     defaults.set(
@@ -1208,13 +1221,13 @@ struct Issue352MobileProEntitlementTests {
       forKey: "PurePT.pendingServerMembership"
     )
     guard
-      case .loaded(let recoveredActive, let recoveredProfiles) =
-        controller.loadAllSavedServers()
+      case .loaded(let recovered) = controller.loadAllServers(),
+      let recoveredActive = recovered.activeServer
     else {
       Issue.record("Expected recovery to preserve first profile")
       return
     }
-    #expect(recoveredProfiles.count == 1)
+    #expect(recovered.servers.count == 1)
     #expect(recoveredActive.profile.id == first.id)
     #expect(credentials.snapshot()[first.id] == "p1")
     #expect(credentials.snapshot()[third.id] == nil)

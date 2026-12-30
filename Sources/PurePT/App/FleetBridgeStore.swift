@@ -26,11 +26,24 @@ final class FleetBridgeStore {
   var isFleetBatchRunning: Bool = false
   var isFleetBatchReconciling: Bool = false
   var fleetBatchRetryBlockedMessage: String?
+  var isMultiServerImportSheetPresented: Bool = false
+  var multiServerImportSource: MultiServerImportSource?
+  var multiServerImportDrafts: [MultiServerImportTargetDraft] = []
+  var multiServerImportProbes: [UUID: MultiServerImportServerProbe] = [:]
+  var multiServerImportPlan: MultiServerImportReviewPlan?
+  var multiServerImportResult: MultiServerImportExecutionResult?
+  var multiServerImportConfig: MultiServerImportConfig = MultiServerImportConfig()
+  var isMultiServerImportProbing: Bool = false
+  var isMultiServerImportExecuting: Bool = false
 
   @ObservationIgnored let fleetMonitor: FleetMonitor
   @ObservationIgnored var fleetControlTask: Task<Void, Never>?
   @ObservationIgnored var fleetBatchExecutionTask: Task<FleetBatchExecutionResult, Never>?
   @ObservationIgnored var fleetBatchPrepareGeneration: UInt64 = 0
+  @ObservationIgnored var multiServerImportProbeGeneration: UInt64 = 0
+  @ObservationIgnored var multiServerImportProbeTask: Task<Void, Never>?
+  @ObservationIgnored var multiServerImportExecutionTask:
+    Task<MultiServerImportExecutionResult, Never>?
   @ObservationIgnored var hasConfiguredFleetMonitorCallback: Bool = false
   @ObservationIgnored var cachedActiveFleetSummaries: [FleetTorrentSummary]?
   @ObservationIgnored var activeFleetSummariesGeneration: UInt64 = 0

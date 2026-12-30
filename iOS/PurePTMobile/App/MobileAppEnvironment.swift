@@ -80,6 +80,23 @@ struct MobileAppEnvironment: Sendable {
     )
   }
 
+  /// Builds a `FleetMonitor` wired to this environment's backend factory or live transport.
+  func makeFleetMonitor(
+    requestTimeout: TimeInterval = FleetMonitor.defaultRequestTimeout
+  ) -> FleetMonitor {
+    if usesStubBackendByDefault {
+      let customBackendFactory = backendFactory
+      return FleetMonitor(
+        requestTimeout: requestTimeout,
+        backendFactory: { profile, _ in customBackendFactory(profile) }
+      )
+    }
+    return FleetMonitor(
+      transport: FleetMonitor.defaultSession,
+      requestTimeout: requestTimeout
+    )
+  }
+
   /// Builds the live environment, or switches to stub mode when launch flags request it.
   static func live(
     processArguments: [String] = ProcessInfo.processInfo.arguments,

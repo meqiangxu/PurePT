@@ -101,9 +101,9 @@ public enum MobileProFeature: String, CaseIterable, Codable, Identifiable, Hasha
   /// Whether this feature is shipped in the current build and allowed on the upgrade screen.
   public var isShippedInCurrentRelease: Bool {
     switch self {
-    case .multipleServers:
+    case .multipleServers, .combinedTransferView:
       return true
-    case .combinedTransferView, .shareExtension, .directoryPresetsAndBatchActions,
+    case .shareExtension, .directoryPresetsAndBatchActions,
       .liveActivitiesAndWidgets, .iCloudConfigurationSync, .advancedStatistics:
       return false
     }

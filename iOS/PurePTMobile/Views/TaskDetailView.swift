@@ -225,6 +225,16 @@ struct TaskDetailView: View {
 
       Section(L10n.string("Transfer")) {
         LabeledContent(L10n.string("Server"), value: detail.serverName)
+        LabeledContent(L10n.string("Engine"), value: detail.engine.displayName)
+        if !detail.redactedEndpoint.isEmpty {
+          LabeledContent(L10n.string("Endpoint")) {
+            Text(detail.redactedEndpoint)
+              .font(.caption.monospaced())
+              .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
         LabeledContent(L10n.string("Status")) {
           Label(detail.stateLabel, systemImage: detail.stateSymbolName)
             .foregroundStyle(
@@ -555,6 +565,14 @@ private struct TaskRemovalConfirmationSheet: View {
         Section(L10n.string("Target")) {
           LabeledContent(L10n.string("Server"), value: confirmation.serverName)
           LabeledContent(L10n.string("Engine"), value: confirmation.engine.displayName)
+          if !confirmation.redactedEndpoint.isEmpty {
+            LabeledContent(L10n.string("Endpoint")) {
+              Text(confirmation.redactedEndpoint)
+                .font(.caption.monospaced())
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
           LabeledContent(L10n.string("Task")) {
             Text(confirmation.redactedTaskName)
               .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
@@ -690,6 +708,15 @@ private struct TaskPauseConfirmationSheet: View {
       Form {
         Section(L10n.string("Target")) {
           LabeledContent(L10n.string("Server"), value: confirmation.serverName)
+          LabeledContent(L10n.string("Engine"), value: confirmation.engine.displayName)
+          if !confirmation.redactedEndpoint.isEmpty {
+            LabeledContent(L10n.string("Endpoint")) {
+              Text(confirmation.redactedEndpoint)
+                .font(.caption.monospaced())
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
           LabeledContent(L10n.string("Task")) {
             Text(confirmation.redactedTaskName)
               .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)

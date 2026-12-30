@@ -174,7 +174,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
       self.primaryTrackerHost = cleanedHosts.first
       self.allTrackerHosts = cleanedHosts
     }
-    self.labels = Self.deduplicateNonEmpty(labels)
+    self.labels = Self.deduplicateNonEmpty(labels.map(SensitiveTextRedactor.redactSensitiveText))
     self.transmissionID = transmissionID
     let normalizedCategory = TorrentCategoryUtility.normalizeName(category)
     self.category = hasCategoryEvidence || normalizedCategory != nil ? normalizedCategory : nil
@@ -460,13 +460,18 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
   /// Updated server telemetry snapshot.
   public let snapshot: FleetServerSnapshot
 
+  /// Time of the session check or connection failure, independent of telemetry-only polls.
+  public let safetyUpdatedAt: Date?
+
   /// Creates a `FleetSnapshotUpdate`.
   public init(
     sequence: UInt64,
     connectionToken: String,
     connectionGeneration: UInt64 = 0,
-    snapshot: FleetServerSnapshot
+    snapshot: FleetServerSnapshot,
+    safetyUpdatedAt: Date? = nil
   ) {
+    self.safetyUpdatedAt = safetyUpdatedAt
     self.sequence = sequence
     self.connectionToken = connectionToken
     self.connectionGeneration = connectionGeneration

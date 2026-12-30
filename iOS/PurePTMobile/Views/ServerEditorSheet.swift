@@ -4,7 +4,6 @@ import SwiftUI
 /// Presentation mode for `ServerEditorSheet`.
 enum ServerEditorPresentation: Identifiable, Equatable {
   case add
-  case addAdditional
   case edit(SavedServerState)
   case replace(SavedServerState)
 
@@ -12,8 +11,6 @@ enum ServerEditorPresentation: Identifiable, Equatable {
     switch self {
     case .add:
       return "add"
-    case .addAdditional:
-      return "add-additional"
     case .edit(let state):
       return "edit-\(state.profile.id.uuidString)"
     case .replace(let state):
@@ -24,7 +21,6 @@ enum ServerEditorPresentation: Identifiable, Equatable {
   var title: String {
     switch self {
     case .add: return L10n.string("Add Server")
-    case .addAdditional: return L10n.string("Add Another Server")
     case .edit: return L10n.string("Edit Server")
     case .replace: return L10n.string("Replace Server")
     }
@@ -38,7 +34,7 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var saveButtonTitle: String {
     switch self {
-    case .add, .addAdditional: return L10n.string("Add Server")
+    case .add: return L10n.string("Add Server")
     case .edit: return L10n.string("Save")
     case .replace: return L10n.string("Replace")
     }
@@ -46,7 +42,7 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var saveMode: SingleServerSaveMode {
     switch self {
-    case .add, .addAdditional:
+    case .add:
       return .add
     case .edit(let state):
       return .edit(existingID: state.profile.id)
@@ -57,14 +53,14 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var expectedProfile: ServerProfile? {
     switch self {
-    case .add, .addAdditional: return nil
+    case .add: return nil
     case .edit(let state), .replace(let state): return state.profile
     }
   }
 
   var initialDraft: ServerEndpointDraft {
     switch self {
-    case .add, .addAdditional, .replace:
+    case .add, .replace:
       return ServerEndpointDraft()
     case .edit(let state):
       return ServerEndpointDraft(
@@ -96,13 +92,20 @@ struct ServerEditorSheet: View {
   @State private var validationMessage: String?
   @State private var persistenceMessage: String?
   @State private var diagnosis: ServerConnectionDiagnosis?
+  @State private var showProRequired = false
 
   let presentation: ServerEditorPresentation
   let model: MobileShellModel
+  let onOpenProOptions: (() -> Void)?
 
-  init(presentation: ServerEditorPresentation, model: MobileShellModel) {
+  init(
+    presentation: ServerEditorPresentation,
+    model: MobileShellModel,
+    onOpenProOptions: (() -> Void)? = nil
+  ) {
     self.presentation = presentation
     self.model = model
+    self.onOpenProOptions = onOpenProOptions
     self._draft = State(initialValue: presentation.initialDraft)
   }
 
@@ -330,6 +333,16 @@ struct ServerEditorSheet: View {
           .fixedSize(horizontal: false, vertical: true)
       }
 
+      if showProRequired, let onOpenProOptions {
+        Button {
+          dismiss()
+          onOpenProOptions()
+        } label: {
+          Label(L10n.string("View Mobile Pro Options"), systemImage: "star.circle.fill")
+        }
+        .buttonStyle(.borderedProminent)
+      }
+
       if let testSummary {
         VStack(alignment: .leading, spacing: 6) {
           Label(L10n.string("Connection Verified"), systemImage: "checkmark.circle.fill")
@@ -386,6 +399,7 @@ struct ServerEditorSheet: View {
     validationMessage = nil
     persistenceMessage = nil
     diagnosis = nil
+    showProRequired = false
   }
 
   private func runTest() async {
@@ -410,17 +424,12 @@ struct ServerEditorSheet: View {
     isSaving = true
     defer { isSaving = false }
 
-    let result: Result<SavedServerResult, SingleServerSaveError>
-    if presentation == .addAdditional {
-      result = await model.saveAdditionalServer(draft: draft, verifyConnection: true)
-    } else {
-      result = await model.saveServer(
-        draft: draft,
-        mode: presentation.saveMode,
-        expectedProfile: presentation.expectedProfile,
-        verifyConnection: true
-      )
-    }
+    let result = await model.saveServer(
+      draft: draft,
+      mode: presentation.saveMode,
+      expectedProfile: presentation.expectedProfile,
+      verifyConnection: true
+    )
     switch result {
     case .success:
       dismiss()
@@ -437,6 +446,9 @@ struct ServerEditorSheet: View {
       diagnosis = failureDiagnosis
     case .persistenceFailed(let detail):
       persistenceMessage = detail
+    case .proRequired:
+      validationMessage = SingleServerSaveError.proRequired.localizedDescription
+      showProRequired = true
     }
   }
 }

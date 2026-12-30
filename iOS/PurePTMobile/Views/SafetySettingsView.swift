@@ -76,6 +76,27 @@ struct SafetySettingsView: View {
           }
         }
 
+        if let active = model.savedServer {
+          HStack(spacing: 6) {
+            Image(systemName: "server.rack")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .accessibilityHidden(true)
+            Text(active.profile.redactedDisplayName)
+              .font(.caption.weight(.medium))
+            Text(active.profile.engine.shortBadge)
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1)
+              .background(Color.secondary.opacity(0.15), in: Capsule())
+            Spacer()
+            Text(active.redactedEndpoint)
+              .font(.caption2.monospaced())
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+        }
+
         PTSafeModeStatusCard(
           assessment: model.ptSafeAssessment,
           isChecking: model.isCheckingPTSafeMode,

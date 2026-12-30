@@ -308,6 +308,8 @@ actor StubMobileProStoreClient: MobileProStoreClient {
     }
   }
 
+  var hasUpdateSubscriber: Bool { !continuations.isEmpty }
+
   func emitUpdate(_ update: MobileProTransactionUpdate) {
     for continuation in continuations.values {
       continuation.yield(update)

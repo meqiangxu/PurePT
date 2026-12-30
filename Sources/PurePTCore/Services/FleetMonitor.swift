@@ -45,6 +45,7 @@ public actor FleetMonitor {
     var pendingEndpointConfirmation: ServerEndpointSwitchConfirmationRequest?
     var needsSessionRefresh: Bool = true
     var lastSequence: UInt64 = 0
+    var safetyUpdatedAt: Date?
     var snapshot: FleetServerSnapshot
 
     var lastUpdate: FleetSnapshotUpdate {
@@ -52,7 +53,8 @@ public actor FleetMonitor {
         sequence: lastSequence,
         connectionToken: profile.fleetConnectionToken,
         connectionGeneration: pollGeneration,
-        snapshot: snapshot
+        snapshot: snapshot,
+        safetyUpdatedAt: safetyUpdatedAt
       )
     }
   }
@@ -70,10 +72,12 @@ public actor FleetMonitor {
     let identity: ServerIdentitySnapshot?
     let needsSessionRefresh: Bool
     let succeeded: Bool
+    let refreshedSafety: Bool
     let failureClassification: EndpointFailureClassification?
   }
 
   private let transport: any RPCTransport
+  private let backendFactory: @Sendable (ServerProfile, any RPCTransport) -> any TorrentBackend
   private let requestTimeout: TimeInterval
   private let sleepHandler: @Sendable (TimeInterval) async throws -> Void
   private let onPollingLoopExit: (@Sendable (UUID, UInt64) -> Void)?
@@ -100,6 +104,21 @@ public actor FleetMonitor {
     self.init(
       transport: transport,
       requestTimeout: requestTimeout,
+      backendFactory: nil,
+      sleepHandler: { try await Task.sleep(for: .seconds($0)) }
+    )
+  }
+
+  /// Creates a `FleetMonitor` with an optional custom backend factory for isolated testing.
+  public init(
+    transport: (any RPCTransport)? = nil,
+    requestTimeout: TimeInterval = defaultRequestTimeout,
+    backendFactory: (@Sendable (ServerProfile, any RPCTransport) -> any TorrentBackend)?
+  ) {
+    self.init(
+      transport: transport,
+      requestTimeout: requestTimeout,
+      backendFactory: backendFactory,
       sleepHandler: { try await Task.sleep(for: .seconds($0)) }
     )
   }
@@ -107,10 +126,16 @@ public actor FleetMonitor {
   init(
     transport: (any RPCTransport)? = nil,
     requestTimeout: TimeInterval = defaultRequestTimeout,
+    backendFactory: (@Sendable (ServerProfile, any RPCTransport) -> any TorrentBackend)? = nil,
     sleepHandler: @escaping @Sendable (TimeInterval) async throws -> Void,
     onPollingLoopExit: (@Sendable (UUID, UInt64) -> Void)? = nil
   ) {
     self.transport = transport ?? Self.defaultSession
+    self.backendFactory =
+      backendFactory
+      ?? { profile, transport in
+        TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      }
     self.requestTimeout =
       requestTimeout.isFinite && requestTimeout > 0
       ? requestTimeout
@@ -164,10 +189,27 @@ public actor FleetMonitor {
     isRunning: Bool,
     resetProfileIDs: Set<UUID> = []
   ) {
-    self.isRunning = isRunning
     let monitoredProfiles = profiles.filter {
       $0.id != selectedProfileID && $0.fleetMonitoringEnabled
     }
+    reconcile(
+      targetProfiles: monitoredProfiles, isRunning: isRunning, resetProfileIDs: resetProfileIDs)
+  }
+
+  /// Reconciles active per-profile polling tasks for all supplied profiles (combined view).
+  public func reconcileAll(
+    profiles: [ServerProfile],
+    isRunning: Bool
+  ) {
+    reconcile(targetProfiles: profiles, isRunning: isRunning)
+  }
+
+  private func reconcile(
+    targetProfiles monitoredProfiles: [ServerProfile],
+    isRunning: Bool,
+    resetProfileIDs: Set<UUID> = []
+  ) {
+    self.isRunning = isRunning
     let targetIDs = Set(monitoredProfiles.map(\.id))
 
     for existingID in Array(states.keys) where !targetIDs.contains(existingID) {
@@ -190,7 +232,7 @@ public actor FleetMonitor {
           existing.taskID = 0
           let initialEndpoint = profile.activeEndpoint
           existing.activeEndpoint = initialEndpoint
-          existing.client = Self.makeEndpointBackend(
+          existing.client = makeEndpointBackend(
             profile: profile,
             endpoint: initialEndpoint,
             transport: transport
@@ -199,6 +241,7 @@ public actor FleetMonitor {
           existing.foregroundAttemptID = nil
           existing.tickCount = 0
           existing.lastSessionConfig = nil
+          existing.safetyUpdatedAt = nil
           existing.lastIdentity = nil
           existing.endpointRecords.removeAll()
           existing.pendingEndpointConfirmation = nil
@@ -248,7 +291,7 @@ public actor FleetMonitor {
           isSelected: false,
           connectionGeneration: generation
         )
-        let client = Self.makeEndpointBackend(
+        let client = makeEndpointBackend(
           profile: profile,
           endpoint: initialEndpoint,
           transport: transport
@@ -310,7 +353,7 @@ public actor FleetMonitor {
       trackedUnmonitored = true
       inFlightUnmonitoredPollsByProfile[profile.id, default: 0] += 1
       let newAttemptID = advanceAttemptID(for: profile.id)
-      client = Self.makeEndpointBackend(
+      client = makeEndpointBackend(
         profile: profile,
         endpoint: profile.activeEndpoint,
         transport: transport
@@ -389,7 +432,8 @@ public actor FleetMonitor {
     return FleetSnapshotUpdate(
       sequence: nextCallbackSequence,
       connectionToken: profile.fleetConnectionToken,
-      snapshot: outcome.snapshot
+      snapshot: outcome.snapshot,
+      safetyUpdatedAt: outcome.snapshot.lastUpdatedAt ?? Date()
     )
   }
 
@@ -412,6 +456,21 @@ public actor FleetMonitor {
     forceSessionFetch: Bool = true
   ) async -> [UUID: FleetSnapshotUpdate] {
     let targets = profiles.filter { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
+    return await pollUpdatesOnce(targets: targets, forceSessionFetch: forceSessionFetch)
+  }
+
+  /// Concurrently polls all supplied profiles once and returns sequenced updates.
+  public func pollAllUpdatesOnce(
+    profiles: [ServerProfile],
+    forceSessionFetch: Bool = true
+  ) async -> [UUID: FleetSnapshotUpdate] {
+    await pollUpdatesOnce(targets: profiles, forceSessionFetch: forceSessionFetch)
+  }
+
+  private func pollUpdatesOnce(
+    targets: [ServerProfile],
+    forceSessionFetch: Bool
+  ) async -> [UUID: FleetSnapshotUpdate] {
     guard !targets.isEmpty else { return [:] }
 
     var results: [UUID: FleetSnapshotUpdate] = [:]
@@ -470,7 +529,7 @@ public actor FleetMonitor {
         _ = advanceAttemptID(for: profile.id)
         pruneAttemptTrackingIfIdle(for: profile.id)
       }
-      client = Self.makeEndpointBackend(
+      client = makeEndpointBackend(
         profile: profile,
         endpoint: profile.activeEndpoint,
         transport: transport
@@ -542,6 +601,7 @@ public actor FleetMonitor {
         connectionGeneration: state.pollGeneration,
         torrentSummaries: previous.torrentSummaries
       )
+      state.safetyUpdatedAt = state.snapshot.lastUpdatedAt
       _ = emitUpdate(for: &state)
       states[profile.id] = state
     }
@@ -794,13 +854,14 @@ public actor FleetMonitor {
     state.task = nil
     state.taskID = 0
     state.activeEndpoint = request.candidateEndpoint
-    state.client = Self.makeEndpointBackend(
+    state.client = makeEndpointBackend(
       profile: state.profile,
       endpoint: request.candidateEndpoint,
       transport: transport
     )
     state.lastIdentity = request.candidateIdentity
     state.lastSessionConfig = nil
+    state.safetyUpdatedAt = nil
     state.needsSessionRefresh = true
     state.consecutiveFailures = 0
     state.pollGeneration = allocatePollGeneration()
@@ -843,7 +904,7 @@ public actor FleetMonitor {
     return true
   }
 
-  private static func makeEndpointBackend(
+  private func makeEndpointBackend(
     profile: ServerProfile,
     endpoint: ServerEndpoint,
     transport: any RPCTransport
@@ -856,7 +917,7 @@ public actor FleetMonitor {
       using: endpoint,
       includeStoredCredentials: sendCredentials
     )
-    return TorrentBackendFactory.makeBackend(profile: targetProfile, transport: transport)
+    return backendFactory(targetProfile, transport)
   }
 
   private func attemptFailoverIfEligible(
@@ -897,8 +958,8 @@ public actor FleetMonitor {
           requireRunningLoop: requireRunningLoop
         )
       },
-      backendFactory: { probeProfile in
-        TorrentBackendFactory.makeBackend(profile: probeProfile, transport: activeTransport)
+      backendFactory: { [backendFactory] probeProfile in
+        backendFactory(probeProfile, activeTransport)
       }
     )
 
@@ -917,7 +978,7 @@ public actor FleetMonitor {
         latest.endpointRecords[record.endpointID] = record
       }
       latest.activeEndpoint = endpoint
-      latest.client = Self.makeEndpointBackend(
+      latest.client = makeEndpointBackend(
         profile: latest.profile,
         endpoint: endpoint,
         transport: activeTransport
@@ -957,6 +1018,7 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: summaries
       )
+      latest.safetyUpdatedAt = latest.snapshot.lastUpdatedAt
       let update = emitUpdate(for: &latest)
       states[profileID] = latest
       return update
@@ -990,6 +1052,7 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: []
       )
+      latest.safetyUpdatedAt = latest.snapshot.lastUpdatedAt
       let update = emitUpdate(for: &latest)
       states[profileID] = latest
       return update
@@ -1021,6 +1084,7 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: []
       )
+      latest.safetyUpdatedAt = latest.snapshot.lastUpdatedAt
       let update = emitUpdate(for: &latest)
       states[profileID] = latest
       return update
@@ -1062,6 +1126,9 @@ public actor FleetMonitor {
       state.consecutiveFailures += 1
       state.lastSessionConfig = nil
       state.needsSessionRefresh = true
+    }
+    if outcome.refreshedSafety {
+      state.safetyUpdatedAt = outcome.snapshot.lastUpdatedAt ?? Date()
     }
     let raw = outcome.snapshot
     let preservedUpdatedAt = outcome.succeeded ? raw.lastUpdatedAt : state.snapshot.lastUpdatedAt
@@ -1196,6 +1263,7 @@ public actor FleetMonitor {
         identity: identity,
         needsSessionRefresh: needsSessionRefresh,
         succeeded: true,
+        refreshedSafety: fetchSession,
         failureClassification: nil
       )
     } catch {
@@ -1206,7 +1274,7 @@ public actor FleetMonitor {
         error: error,
         observedURLErrorCode: errorBox.lastURLErrorCode
       )
-      let redactedError = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      let redactedError = SafetyRedactor.redactError(error, secrets: [profile.password])
       let health = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
         isConnected: false,
@@ -1240,6 +1308,7 @@ public actor FleetMonitor {
         identity: nil,
         needsSessionRefresh: true,
         succeeded: false,
+        refreshedSafety: true,
         failureClassification: failureClassification
       )
     }

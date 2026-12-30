@@ -3,77 +3,6 @@ import Testing
 
 @testable import PurePTCore
 
-private final class BatchTestGate: @unchecked Sendable {
-  private let lock = NSLock()
-  private var waiters: [CheckedContinuation<Void, Never>] = []
-  private var isOpen = false
-
-  func wait() async {
-    await withCheckedContinuation { continuation in
-      let resumeNow = lock.withLock { () -> Bool in
-        if isOpen { return true }
-        waiters.append(continuation)
-        return false
-      }
-      if resumeNow { continuation.resume() }
-    }
-  }
-
-  func open() {
-    let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-      guard !isOpen else { return [] }
-      isOpen = true
-      let copy = waiters
-      waiters.removeAll()
-      return copy
-    }
-    for continuation in pending {
-      continuation.resume()
-    }
-  }
-}
-
-private final class BatchTestSignal: @unchecked Sendable {
-  private let lock = NSLock()
-  private var fired = false
-  private var waiters: [CheckedContinuation<Void, Never>] = []
-
-  func fire() {
-    let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-      guard !fired else { return [] }
-      fired = true
-      let copy = waiters
-      waiters.removeAll()
-      return copy
-    }
-    for continuation in pending {
-      continuation.resume()
-    }
-  }
-
-  func wait(timeoutSeconds: Double = 5.0) async throws {
-    if lock.withLock({ fired }) { return }
-    try await withThrowingTaskGroup(of: Void.self) { group in
-      group.addTask {
-        await withCheckedContinuation { continuation in
-          let resumeNow = self.lock.withLock { () -> Bool in
-            if self.fired { return true }
-            self.waiters.append(continuation)
-            return false
-          }
-          if resumeNow { continuation.resume() }
-        }
-      }
-      group.addTask {
-        try await Task.sleep(for: .seconds(timeoutSeconds))
-        throw URLError(.timedOut)
-      }
-      _ = try await group.next()
-      group.cancelAll()
-    }
-  }
-}
-
 private actor BatchConcurrencyTracker {
   private(set) var current = 0
   private(set) var peak = 0
@@ -692,12 +621,12 @@ struct Issue339FleetBatchActionTests {
     let backendB = BatchMockBackend(profile: serverB, torrents: [tB1, tB2])
     let backendC = BatchMockBackend(profile: serverC, torrents: [tC])
 
-    let enteredB = BatchTestSignal()
-    let releaseB = BatchTestGate()
+    let enteredB = AsyncStream<Void>.makeStream()
+    let releaseB = AsyncStream<Void>.makeStream()
     await backendB.setVerifyHandler { _ in
-      enteredB.fire()
-      await releaseB.wait()
-      throw CancellationError()
+      enteredB.continuation.yield()
+      for await _ in releaseB.stream { break }
+      try Task.checkCancellation()
     }
 
     let preview = FleetBatchExecutor.buildPreview(
@@ -722,7 +651,9 @@ struct Issue339FleetBatchActionTests {
     let tracker = BatchConcurrencyTracker()
 
     let task = Task {
-      await FleetBatchExecutor.execute(
+      // Wake the test even if execution finishes without dispatching to B.
+      defer { enteredB.continuation.finish() }
+      return await FleetBatchExecutor.execute(
         preview: preview,
         config: FleetBatchExecutionConfig(maxConcurrentServers: 1, maxChunkSizePerRequest: 1),
         dependencies: FleetBatchDependencies(
@@ -751,9 +682,11 @@ struct Issue339FleetBatchActionTests {
       )
     }
 
-    try await enteredB.wait()
+    var requests = enteredB.stream.makeAsyncIterator()
+    let didEnterB = await requests.next() != nil
     task.cancel()
-    releaseB.open()
+    releaseB.continuation.finish()
+    try #require(didEnterB, "Expected an in-flight verify request on server B")
     let result = await task.value
 
     // Peak concurrent mutations on B is strictly 1; C never received a call.
