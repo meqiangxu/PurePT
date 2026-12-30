@@ -707,231 +707,46 @@ public enum FleetBatchExecutor: Sendable {
       )
     }
 
-    // Read-only live torrent inventory fetch.
-    let candidateIDs = Array(Set(candidateItems.map(\.target.torrentID)))
-    let liveTorrents: [Torrent]
-    do {
-      liveTorrents = try await fetchLiveTorrents(ids: candidateIDs, using: backend)
-    } catch {
-      if Task.isCancelled || error is CancellationError {
-        for item in candidateItems {
-          decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
+    // Read-only live torrent inventory fetch, identity check, and per-task safety checks.
+    let initialRevalidation = await revalidateItems(
+      items: candidateItems,
+      action: action,
+      config: config,
+      backend: backend
+    )
+    for (rowID, outcome) in initialRevalidation.decided {
+      decidedOutcomes[rowID] = outcome
+    }
+    if initialRevalidation.shouldStopServer {
+      if let abort = initialRevalidation.abortReason {
+        for item in candidateItems where decidedOutcomes[item.id] == nil {
+          decidedOutcomes[item.id] = abort
         }
-        return persistSummaryOnlyResult(
-          group: group,
-          action: action,
-          decidedOutcomes: decidedOutcomes,
-          parentBatchID: parentBatchID,
-          wasCancelled: true,
-          dependencies: dependencies
-        )
-      }
-      let classified = BatchFailureCategory.classify(error: error)
-      let reason: FleetBatchSkipReason
-      let status: BatchOutcomeStatus
-      if classified == .profileChanged {
-        reason = .serverConnectionChanged
-        status = .skipped
-      } else if classified == .network || classified == .timeout {
-        // Read-only fetch failed before any mutation was sent.
-        reason = .serverDisconnected
-        status = .failed
-      } else if classified == .cancelled {
-        reason = .cancelledBeforeSend
-        status = .skipped
-      } else {
-        reason = .rpcError(category: classified)
-        status = .failed
-      }
-      for item in candidateItems {
-        decidedOutcomes[item.id] = (status, reason)
       }
       return persistSummaryOnlyResult(
         group: group,
         action: action,
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
-        wasCancelled: reason == .cancelledBeforeSend,
+        wasCancelled: initialRevalidation.wasCancelled,
         dependencies: dependencies
       )
     }
 
-    guard !Task.isCancelled else {
-      for item in candidateItems {
-        decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
-      }
-      return persistSummaryOnlyResult(
-        group: group,
-        action: action,
-        decidedOutcomes: decidedOutcomes,
-        parentBatchID: parentBatchID,
-        wasCancelled: true,
-        dependencies: dependencies
-      )
-    }
-
-    // Resolve unique live torrent matches (fail closed on duplicates or reassigned fallback IDs).
-    let groupedLive = Dictionary(grouping: liveTorrents, by: \.id)
-    var resolvedPairs: [(item: FleetBatchPreviewItem, torrent: Torrent)] = []
-    resolvedPairs.reserveCapacity(candidateItems.count)
-
-    for item in candidateItems {
-      let matches = groupedLive[item.target.torrentID] ?? []
-      if matches.isEmpty {
-        decidedOutcomes[item.id] = (.skipped, .torrentMissing)
-        continue
-      }
-      if matches.count > 1 {
-        decidedOutcomes[item.id] = (.skipped, .unverifiedTarget)
-        continue
-      }
-      let live = matches[0]
-      if item.target.torrentID.isFallbackTransmissionID {
-        guard let expectedName = item.target.fallbackExpectedName, live.name == expectedName else {
-          decidedOutcomes[item.id] = (.skipped, .torrentIdentityChanged)
-          continue
-        }
-      }
-      resolvedPairs.append((item, live))
-    }
-
-    // For qBittorrent + pause with linked H&R tracker overrides, load full tracker lists.
-    let needsLinkedTrackerFetch =
-      action == .pause
-      && backend.engineKind == .qbittorrent
-      && config.hitAndRunPolicy.isEnabled
-      && (config.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
-        || (config.trackerProfilesUnreadable && !config.hitAndRunPolicy.trackerOverrides.isEmpty))
-
-    if needsLinkedTrackerFetch && !resolvedPairs.isEmpty {
-      do {
-        let targetsToInspect = resolvedPairs.map(\.torrent)
-        let detailed = try await DaemonSafetyOperations.withProfileBinding(for: backend) {
-          try await DaemonSafetyOperations.loadTargetsWithTrackers(
-            targetsToInspect,
-            using: backend,
-            includePaused: true
-          )
-        }
-        let detailByID = Dictionary(grouping: detailed, by: \.id)
-        var verifiedPairs: [(item: FleetBatchPreviewItem, torrent: Torrent)] = []
-        for pair in resolvedPairs {
-          guard let matches = detailByID[pair.torrent.id], matches.count == 1 else {
-            decidedOutcomes[pair.item.id] = (.skipped, .hitAndRunUnverified)
-            continue
-          }
-          verifiedPairs.append((pair.item, matches[0]))
-        }
-        resolvedPairs = verifiedPairs
-      } catch {
-        let reason: FleetBatchSkipReason =
-          (Task.isCancelled || error is CancellationError)
-          ? .cancelledBeforeSend
-          : .hitAndRunUnverified
-        for pair in resolvedPairs {
-          decidedOutcomes[pair.item.id] = (.skipped, reason)
-        }
-        return persistSummaryOnlyResult(
-          group: group,
-          action: action,
-          decidedOutcomes: decidedOutcomes,
-          parentBatchID: parentBatchID,
-          wasCancelled: reason == .cancelledBeforeSend,
-          dependencies: dependencies
-        )
-      }
-    }
-
-    // Per-task fresh safety checks.
-    var readyItems: [FleetBatchPreviewItem] = []
-    readyItems.reserveCapacity(resolvedPairs.count)
-    let hasActiveTrackerOverrides =
-      !config.hitAndRunPolicy.trackerOverrides.isEmpty
-      || config.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
-
-    for pair in resolvedPairs {
-      let live = pair.torrent
-      switch action {
-      case .pause:
-        if live.status.isPaused {
-          decidedOutcomes[pair.item.id] = (.skipped, .alreadyInDesiredState)
-          continue
-        }
-        if config.hitAndRunPolicy.isEnabled {
-          if config.trackerProfilesUnreadable && hasActiveTrackerOverrides
-            && (live.allTrackerHosts.isEmpty
-              || !live.hasTrackerStatsTelemetry
-              || config.hitAndRunPolicy.matchedOverride(for: live.allTrackerHosts) == nil)
-          {
-            decidedOutcomes[pair.item.id] = (.skipped, .hitAndRunUnverified)
-            continue
-          }
-          let evaluation = config.hitAndRunPolicy.evaluate(
-            for: live,
-            trackerProfiles: config.trackerProfiles
-          )
-          if evaluation.isProtected {
-            decidedOutcomes[pair.item.id] = (
-              .skipped,
-              .hitAndRunProtected(remainingSummary: evaluation.shortRemainingSummary)
-            )
-            continue
-          }
-        }
-        readyItems.append(pair.item)
-
-      case .resume:
-        if !live.status.isPaused {
-          decidedOutcomes[pair.item.id] = (.skipped, .alreadyInDesiredState)
-          continue
-        }
-        readyItems.append(pair.item)
-
-      case .verify:
-        if live.status == .check || live.status == .checkWait {
-          decidedOutcomes[pair.item.id] = (.skipped, .alreadyInDesiredState)
-          continue
-        }
-        readyItems.append(pair.item)
-
-      case .reannounce:
-        readyItems.append(pair.item)
-      }
-    }
+    var readyItems = initialRevalidation.readyItems
 
     // Verify/enforce PT Safe Mode before resuming on this server.
     if action.requiresPTSafeMode && config.ptSafeModeEnabled && !readyItems.isEmpty {
-      guard !Task.isCancelled else {
-        for item in readyItems {
-          decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
-        }
-        return persistSummaryOnlyResult(
-          group: group,
-          action: action,
-          decidedOutcomes: decidedOutcomes,
-          parentBatchID: parentBatchID,
-          wasCancelled: true,
-          dependencies: dependencies
-        )
-      }
-
-      let safetyResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
-        using: backend,
-        policyEnabled: true,
-        enforceIfUnsafe: config.enforcePTSafeModeIfUnsafe,
-        timeout: config.requestTimeout,
-        now: dependencies.nowProvider(),
-        authorizeEnforcement: {
-          guard !Task.isCancelled else { return false }
-          guard let fresh = await dependencies.resolveServer(group.serverID) else { return false }
-          return fresh.isAvailable
-            && fresh.profile.engine == group.serverEngine
-            && fresh.connectionToken == group.connectionToken
-            && fresh.connectionGeneration == group.connectionGeneration
-        }
+      let safetyOutcome = await verifyPTSafeModeForDispatch(
+        group: group,
+        config: config,
+        backend: backend,
+        dependencies: dependencies
       )
-
-      if Task.isCancelled {
+      switch safetyOutcome {
+      case .verified:
+        break
+      case .cancelled:
         for item in readyItems {
           decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
         }
@@ -943,17 +758,7 @@ public enum FleetBatchExecutor: Sendable {
           wasCancelled: true,
           dependencies: dependencies
         )
-      }
-
-      if safetyResult.assessment.state != .verified {
-        let blockReason: FleetBatchSkipReason
-        if case .unsafe(let enabledProtocols, let unknownProtocols) = safetyResult.assessment.state
-        {
-          let labels = (enabledProtocols + unknownProtocols).map(\.shortName)
-          blockReason = .ptSafeModeBlocked(unsafeProtocols: labels)
-        } else {
-          blockReason = .ptSafeModeUnverified
-        }
+      case .blocked(let blockReason):
         for item in readyItems {
           decidedOutcomes[item.id] = (.failed, blockReason)
         }
@@ -1152,14 +957,113 @@ public enum FleetBatchExecutor: Sendable {
         break
       }
 
-      // Reserve reannounce cooldown atomically immediately before RPC dispatch.
+      var currentDispatchBackend = dispatchBackend
       var dispatchItems = chunk
+
+      // Refresh live target safety evidence and PT Safe Mode for every chunk after the first.
+      if chunkStart > 0 {
+        let revalidation = await revalidateItems(
+          items: chunk,
+          action: action,
+          config: config,
+          backend: currentDispatchBackend
+        )
+        if !revalidation.decided.isEmpty {
+          markPerItemOutcomes(
+            items: chunk,
+            outcomesByRowID: revalidation.decided,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
+        if revalidation.shouldStopServer {
+          if let abort = revalidation.abortReason {
+            let undecidedInChunk = chunk.filter { revalidation.decided[$0.id] == nil }
+            markUnsent(
+              items: undecidedInChunk + remaining,
+              status: abort.status,
+              reason: abort.reason,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+          }
+          if revalidation.wasCancelled {
+            wasCancelled = true
+          }
+          break
+        }
+        dispatchItems = revalidation.readyItems
+        guard !dispatchItems.isEmpty else {
+          chunkStart = chunkEnd
+          continue
+        }
+
+        if action.requiresPTSafeMode && config.ptSafeModeEnabled {
+          let safetyOutcome = await verifyPTSafeModeForDispatch(
+            group: group,
+            config: config,
+            backend: currentDispatchBackend,
+            dependencies: dependencies
+          )
+          if Task.isCancelled || safetyOutcome == .cancelled {
+            wasCancelled = true
+            markUnsent(
+              items: dispatchItems + remaining,
+              reason: .cancelledBeforeSend,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+            break
+          }
+
+          let postSafetyServer = await dependencies.resolveServer(group.serverID)
+          guard let postSafetyServer,
+            postSafetyServer.profile.engine == group.serverEngine,
+            postSafetyServer.connectionToken == group.connectionToken,
+            postSafetyServer.connectionGeneration == group.connectionGeneration,
+            postSafetyServer.isAvailable,
+            let postSafetyBackend = postSafetyServer.backend
+          else {
+            let reason = resolveUnavailableReason(postSafetyServer)
+            markUnsent(
+              items: dispatchItems + remaining,
+              reason: reason,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+            break
+          }
+
+          if case .blocked(let blockReason) = safetyOutcome {
+            markUnsent(
+              items: dispatchItems + remaining,
+              reason: blockReason,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+            break
+          }
+          currentDispatchBackend = postSafetyBackend
+        }
+      }
+
+      // Reserve reannounce cooldown atomically immediately before RPC dispatch.
       var activeReservation: ReannounceBatchReservation?
       if action.checksCooldown {
         do {
           let reservation = try await dependencies.rateLimiter.reserveBatch(
             profileID: group.serverID,
-            torrentIDs: chunk.map(\.target.torrentID),
+            torrentIDs: dispatchItems.map(\.target.torrentID),
             now: dependencies.nowProvider()
           )
           activeReservation = reservation
@@ -1170,7 +1074,7 @@ public enum FleetBatchExecutor: Sendable {
             )
             var skippedUpdates: [UUID: BatchOperationItemUpdate] = [:]
             var allowedChunk: [FleetBatchPreviewItem] = []
-            for item in chunk {
+            for item in dispatchItems {
               if let retryAfter = skippedMap[item.target.torrentID] {
                 let reason = FleetBatchSkipReason.reannounceCooldown(retryAfterSeconds: retryAfter)
                 finalByRowID[item.id] = (.skipped, reason.failureCategory, reason)
@@ -1208,7 +1112,7 @@ public enum FleetBatchExecutor: Sendable {
           }
         } catch {
           markUnsent(
-            items: chunk,
+            items: dispatchItems,
             reason: .unverifiedTarget,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
@@ -1249,7 +1153,7 @@ public enum FleetBatchExecutor: Sendable {
       }
 
       do {
-        try await dispatchAction(action, ids: dispatchIDs, using: dispatchBackend)
+        try await dispatchAction(action, ids: dispatchIDs, using: currentDispatchBackend)
         if let activeReservation {
           await dependencies.rateLimiter.commitReservation(
             activeReservation,
@@ -1371,6 +1275,324 @@ public enum FleetBatchExecutor: Sendable {
     )
   }
 
+  private struct TargetRevalidationResult {
+    let readyItems: [FleetBatchPreviewItem]
+    let decided: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)]
+    let abortReason: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)?
+    let wasCancelled: Bool
+    let shouldStopServer: Bool
+  }
+
+  private enum PTSafeModeCheckOutcome: Equatable {
+    case verified
+    case cancelled
+    case blocked(FleetBatchSkipReason)
+  }
+
+  private static func resolveUnavailableReason(
+    _ server: FleetBatchResolvedServer?
+  ) -> FleetBatchSkipReason {
+    guard let server else { return .serverMissing }
+    if !server.isAvailable {
+      return server.unavailableReason ?? .serverDisconnected
+    }
+    return .serverConnectionChanged
+  }
+
+  private static func revalidateItems(
+    items: [FleetBatchPreviewItem],
+    action: FleetBatchActionKind,
+    config: FleetBatchExecutionConfig,
+    backend: any TorrentBackend
+  ) async -> TargetRevalidationResult {
+    var decided: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)] = [:]
+    let itemIDs = Array(Set(items.map(\.target.torrentID)))
+    let needsCompleteTrackerFetch =
+      action == .pause
+      && backend.engineKind == .qbittorrent
+      && config.hitAndRunPolicy.isEnabled
+      && (!config.hitAndRunPolicy.trackerOverrides.isEmpty
+        || config.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil })
+    let fetchedCompleteTrackersInline = needsCompleteTrackerFetch && backend is QBittorrentBackend
+
+    let liveTorrents: [Torrent]
+    do {
+      liveTorrents = try await fetchLiveTorrents(
+        ids: itemIDs,
+        using: backend,
+        forceRefresh: true,
+        requireCompleteTrackers: fetchedCompleteTrackersInline
+      )
+    } catch {
+      if Task.isCancelled || error is CancellationError {
+        return TargetRevalidationResult(
+          readyItems: [],
+          decided: [:],
+          abortReason: (.skipped, .cancelledBeforeSend),
+          wasCancelled: true,
+          shouldStopServer: true
+        )
+      }
+      let classified = BatchFailureCategory.classify(error: error)
+      if classified == .profileChanged {
+        return TargetRevalidationResult(
+          readyItems: [],
+          decided: [:],
+          abortReason: (.skipped, .serverConnectionChanged),
+          wasCancelled: false,
+          shouldStopServer: true
+        )
+      }
+      if classified == .cancelled {
+        return TargetRevalidationResult(
+          readyItems: [],
+          decided: [:],
+          abortReason: (.skipped, .cancelledBeforeSend),
+          wasCancelled: true,
+          shouldStopServer: true
+        )
+      }
+      if fetchedCompleteTrackersInline {
+        for item in items {
+          decided[item.id] = (.skipped, .hitAndRunUnverified)
+        }
+        return TargetRevalidationResult(
+          readyItems: [],
+          decided: decided,
+          abortReason: nil,
+          wasCancelled: false,
+          shouldStopServer: false
+        )
+      }
+      let reason: FleetBatchSkipReason
+      let status: BatchOutcomeStatus
+      if classified == .network || classified == .timeout {
+        // Read-only fetch failed before any mutation was sent.
+        reason = .serverDisconnected
+        status = .failed
+      } else {
+        reason = .rpcError(category: classified)
+        status = .failed
+      }
+      return TargetRevalidationResult(
+        readyItems: [],
+        decided: [:],
+        abortReason: (status, reason),
+        wasCancelled: false,
+        shouldStopServer: true
+      )
+    }
+
+    guard !Task.isCancelled else {
+      return TargetRevalidationResult(
+        readyItems: [],
+        decided: [:],
+        abortReason: (.skipped, .cancelledBeforeSend),
+        wasCancelled: true,
+        shouldStopServer: true
+      )
+    }
+
+    // Resolve unique live torrent matches (fail closed on duplicates or reassigned fallback IDs).
+    let groupedLive = Dictionary(grouping: liveTorrents, by: \.id)
+    var resolvedPairs: [(item: FleetBatchPreviewItem, torrent: Torrent)] = []
+    resolvedPairs.reserveCapacity(items.count)
+
+    for item in items {
+      let matches = groupedLive[item.target.torrentID] ?? []
+      if matches.isEmpty {
+        decided[item.id] = (.skipped, .torrentMissing)
+        continue
+      }
+      if matches.count > 1 {
+        decided[item.id] = (.skipped, .unverifiedTarget)
+        continue
+      }
+      let live = matches[0]
+      if item.target.torrentID.isFallbackTransmissionID {
+        guard let expectedName = item.target.fallbackExpectedName, live.name == expectedName else {
+          decided[item.id] = (.skipped, .torrentIdentityChanged)
+          continue
+        }
+      }
+      if fetchedCompleteTrackersInline {
+        guard live.telemetry.trackerStats,
+          live.trackerStats.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
+        else {
+          decided[item.id] = (.skipped, .hitAndRunUnverified)
+          continue
+        }
+      }
+      resolvedPairs.append((item, live))
+    }
+
+    // Non-QBittorrentBackend mocks reporting `.qbittorrent` still load full trackers separately.
+    if needsCompleteTrackerFetch && !fetchedCompleteTrackersInline && !resolvedPairs.isEmpty {
+      do {
+        let targetsToInspect = resolvedPairs.map(\.torrent)
+        let detailed = try await DaemonSafetyOperations.withProfileBinding(for: backend) {
+          try await DaemonSafetyOperations.loadTargetsWithTrackers(
+            targetsToInspect,
+            using: backend,
+            includePaused: true
+          )
+        }
+        guard !Task.isCancelled else {
+          return TargetRevalidationResult(
+            readyItems: [],
+            decided: decided,
+            abortReason: (.skipped, .cancelledBeforeSend),
+            wasCancelled: true,
+            shouldStopServer: true
+          )
+        }
+        let detailByID = Dictionary(grouping: detailed, by: \.id)
+        var verifiedPairs: [(item: FleetBatchPreviewItem, torrent: Torrent)] = []
+        for pair in resolvedPairs {
+          guard let matches = detailByID[pair.torrent.id], matches.count == 1 else {
+            decided[pair.item.id] = (.skipped, .hitAndRunUnverified)
+            continue
+          }
+          verifiedPairs.append((pair.item, matches[0]))
+        }
+        resolvedPairs = verifiedPairs
+      } catch {
+        let classified = BatchFailureCategory.classify(error: error)
+        if Task.isCancelled || error is CancellationError || classified == .cancelled {
+          return TargetRevalidationResult(
+            readyItems: [],
+            decided: decided,
+            abortReason: (.skipped, .cancelledBeforeSend),
+            wasCancelled: true,
+            shouldStopServer: true
+          )
+        }
+        if classified == .profileChanged {
+          return TargetRevalidationResult(
+            readyItems: [],
+            decided: decided,
+            abortReason: (.skipped, .serverConnectionChanged),
+            wasCancelled: false,
+            shouldStopServer: true
+          )
+        }
+        for pair in resolvedPairs {
+          decided[pair.item.id] = (.skipped, .hitAndRunUnverified)
+        }
+        return TargetRevalidationResult(
+          readyItems: [],
+          decided: decided,
+          abortReason: nil,
+          wasCancelled: false,
+          shouldStopServer: false
+        )
+      }
+    }
+
+    // Per-task fresh safety checks.
+    var readyItems: [FleetBatchPreviewItem] = []
+    readyItems.reserveCapacity(resolvedPairs.count)
+    let hasActiveTrackerOverrides =
+      !config.hitAndRunPolicy.trackerOverrides.isEmpty
+      || config.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil }
+
+    for pair in resolvedPairs {
+      let live = pair.torrent
+      switch action {
+      case .pause:
+        if live.status.isPaused {
+          decided[pair.item.id] = (.skipped, .alreadyInDesiredState)
+          continue
+        }
+        if config.hitAndRunPolicy.isEnabled {
+          if config.trackerProfilesUnreadable && hasActiveTrackerOverrides
+            && (live.allTrackerHosts.isEmpty
+              || !live.hasTrackerStatsTelemetry
+              || config.hitAndRunPolicy.matchedOverride(for: live.allTrackerHosts) == nil)
+          {
+            decided[pair.item.id] = (.skipped, .hitAndRunUnverified)
+            continue
+          }
+          let evaluation = config.hitAndRunPolicy.evaluate(
+            for: live,
+            trackerProfiles: config.trackerProfiles
+          )
+          if evaluation.isProtected {
+            decided[pair.item.id] = (
+              .skipped,
+              .hitAndRunProtected(remainingSummary: evaluation.shortRemainingSummary)
+            )
+            continue
+          }
+        }
+        readyItems.append(pair.item)
+
+      case .resume:
+        if !live.status.isPaused {
+          decided[pair.item.id] = (.skipped, .alreadyInDesiredState)
+          continue
+        }
+        readyItems.append(pair.item)
+
+      case .verify:
+        if live.status == .check || live.status == .checkWait {
+          decided[pair.item.id] = (.skipped, .alreadyInDesiredState)
+          continue
+        }
+        readyItems.append(pair.item)
+
+      case .reannounce:
+        readyItems.append(pair.item)
+      }
+    }
+
+    return TargetRevalidationResult(
+      readyItems: readyItems,
+      decided: decided,
+      abortReason: nil,
+      wasCancelled: false,
+      shouldStopServer: false
+    )
+  }
+
+  private static func verifyPTSafeModeForDispatch(
+    group: FleetBatchServerPreview,
+    config: FleetBatchExecutionConfig,
+    backend: any TorrentBackend,
+    dependencies: FleetBatchDependencies
+  ) async -> PTSafeModeCheckOutcome {
+    guard !Task.isCancelled else { return .cancelled }
+
+    let safetyResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+      using: backend,
+      policyEnabled: true,
+      enforceIfUnsafe: config.enforcePTSafeModeIfUnsafe,
+      timeout: config.requestTimeout,
+      now: dependencies.nowProvider(),
+      authorizeEnforcement: {
+        guard !Task.isCancelled else { return false }
+        guard let fresh = await dependencies.resolveServer(group.serverID) else { return false }
+        return fresh.isAvailable
+          && fresh.profile.engine == group.serverEngine
+          && fresh.connectionToken == group.connectionToken
+          && fresh.connectionGeneration == group.connectionGeneration
+      }
+    )
+
+    if Task.isCancelled {
+      return .cancelled
+    }
+
+    if safetyResult.assessment.state != .verified {
+      if case .unsafe(let enabledProtocols, let unknownProtocols) = safetyResult.assessment.state {
+        let labels = (enabledProtocols + unknownProtocols).map(\.shortName)
+        return .blocked(.ptSafeModeBlocked(unsafeProtocols: labels))
+      }
+      return .blocked(.ptSafeModeUnverified)
+    }
+    return .verified
+  }
+
   private static func dispatchAction(
     _ action: FleetBatchActionKind,
     ids: [TorrentID],
@@ -1393,17 +1615,30 @@ public enum FleetBatchExecutor: Sendable {
 
   private static func fetchLiveTorrents(
     ids: [TorrentID],
-    using backend: any TorrentBackend
+    using backend: any TorrentBackend,
+    forceRefresh: Bool = false,
+    requireCompleteTrackers: Bool = false
   ) async throws -> [Torrent] {
     guard !ids.isEmpty else { return [] }
     return try await DaemonSafetyOperations.withProfileBinding(for: backend) {
-      try await backend.getTorrents(ids: ids)
+      if forceRefresh || requireCompleteTrackers, let qb = backend as? QBittorrentBackend {
+        return try await qb.fetchInspectorTorrents(
+          ids: ids,
+          includeFiles: false,
+          includeFileStats: false,
+          includePeers: false,
+          includePieces: false,
+          forceRefresh: forceRefresh,
+          requireCompleteTrackers: requireCompleteTrackers
+        ).torrents
+      }
+      return try await backend.getTorrents(ids: ids)
     }
   }
 
-  private static func markUnsent(
+  private static func markPerItemOutcomes(
     items: [FleetBatchPreviewItem],
-    reason: FleetBatchSkipReason,
+    outcomesByRowID: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)],
     recordID: UUID,
     recordItemIDByRowID: [FleetRowID: UUID],
     finalByRowID:
@@ -1414,11 +1649,15 @@ public enum FleetBatchExecutor: Sendable {
       )],
     dependencies: FleetBatchDependencies
   ) {
-    guard !items.isEmpty else { return }
-    let status = reason.preSendOutcomeStatus
+    let decidedItems = items.compactMap {
+      item -> (FleetBatchPreviewItem, BatchOutcomeStatus, FleetBatchSkipReason)? in
+      guard let outcome = outcomesByRowID[item.id] else { return nil }
+      return (item, outcome.status, outcome.reason)
+    }
+    guard !decidedItems.isEmpty else { return }
     var updates: [UUID: BatchOperationItemUpdate] = [:]
-    updates.reserveCapacity(items.count)
-    for item in items {
+    updates.reserveCapacity(decidedItems.count)
+    for (item, status, reason) in decidedItems {
       if let recItemID = recordItemIDByRowID[item.id] {
         updates[recItemID] = BatchOperationItemUpdate(
           status: status,
@@ -1432,8 +1671,50 @@ public enum FleetBatchExecutor: Sendable {
         updates: updates,
         now: dependencies.nowProvider()
       )
-      for item in items {
+      for (item, status, reason) in decidedItems {
         finalByRowID[item.id] = (status, reason.failureCategory, reason)
+      }
+    } catch {
+      for (item, _, _) in decidedItems {
+        finalByRowID[item.id] = (.unknown, .loggingFailed, .loggingFailed)
+      }
+    }
+  }
+
+  private static func markUnsent(
+    items: [FleetBatchPreviewItem],
+    status: BatchOutcomeStatus? = nil,
+    reason: FleetBatchSkipReason,
+    recordID: UUID,
+    recordItemIDByRowID: [FleetRowID: UUID],
+    finalByRowID:
+      inout [FleetRowID: (
+        status: BatchOutcomeStatus,
+        failureCategory: BatchFailureCategory?,
+        skipReason: FleetBatchSkipReason?
+      )],
+    dependencies: FleetBatchDependencies
+  ) {
+    guard !items.isEmpty else { return }
+    let resolvedStatus = status ?? reason.preSendOutcomeStatus
+    var updates: [UUID: BatchOperationItemUpdate] = [:]
+    updates.reserveCapacity(items.count)
+    for item in items {
+      if let recItemID = recordItemIDByRowID[item.id] {
+        updates[recItemID] = BatchOperationItemUpdate(
+          status: resolvedStatus,
+          failureCategory: reason.failureCategory
+        )
+      }
+    }
+    do {
+      try dependencies.logStore.updateItemStatuses(
+        recordID: recordID,
+        updates: updates,
+        now: dependencies.nowProvider()
+      )
+      for item in items {
+        finalByRowID[item.id] = (resolvedStatus, reason.failureCategory, reason)
       }
     } catch {
       for item in items {

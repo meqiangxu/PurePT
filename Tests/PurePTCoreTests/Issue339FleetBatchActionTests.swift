@@ -31,6 +31,7 @@ private actor BatchMockBackend: TorrentBackend {
   private(set) var reannounceCalls: [[TorrentID]] = []
   private(set) var removeCalls: [([TorrentID], Bool)] = []
   private(set) var enforceCalls = 0
+  private(set) var getSessionCalls = 0
   private(set) var currentInFlightMutations = 0
   private(set) var peakInFlightMutations = 0
 
@@ -90,8 +91,14 @@ private actor BatchMockBackend: TorrentBackend {
   func updateProfile(_ newProfile: ServerProfile) { profile = newProfile }
   func clearSession() {}
 
-  func getSession() async throws -> SessionConfig { sessionConfig }
-  func getSession(timeout: TimeInterval) async throws -> SessionConfig { sessionConfig }
+  func getSession() async throws -> SessionConfig {
+    getSessionCalls += 1
+    return sessionConfig
+  }
+  func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+    getSessionCalls += 1
+    return sessionConfig
+  }
   func setSession(_ updates: SessionUpdate) async throws {}
   func enforcePTSafeMode() async throws {
     enforceCalls += 1
@@ -1326,8 +1333,8 @@ struct Issue339FleetBatchActionTests {
         == BatchFailureCategory.hitAndRunProtected
     )
 
-    // Case 2: loadTargetsWithTrackers tracker fetch fails -> fails closed as unverifiedTarget.
-    await transport.setFailTrackers(true, after: baselineFetches + 1)
+    // Case 2: complete tracker verification fetch fails -> fails closed as unverifiedTarget.
+    await transport.setFailTrackers(true, after: baselineFetches)
     let failedResult = await FleetBatchExecutor.execute(
       preview: preview, config: config, dependencies: deps
     )
@@ -1336,5 +1343,945 @@ struct Issue339FleetBatchActionTests {
       failedResult.serverResults.first?.outcomes.first?.failureCategory
         == BatchFailureCategory.unverifiedTarget
     )
+  }
+
+  @Test("Pause revalidates H&R protection for later chunks when a torrent finishes mid-batch")
+  func pauseRevalidatesLaterChunkHitAndRun() async {
+    let server = Self.makeProfile(name: "Seedbox", host: "10.0.0.60")
+    let t1 = Self.makeTorrent(
+      id: Self.hashShared,
+      name: "Already.Safe",
+      status: .seed,
+      isPrivate: true,
+      secondsSeeding: 100_000,
+      uploadRatio: 2.0
+    )
+    let t2Incomplete = Torrent(
+      id: Self.hashTwo,
+      name: "Finishing.Soon",
+      status: .download,
+      percentDone: 0.9,
+      totalSize: 1_024,
+      leftUntilDone: 102,
+      rateDownload: 50,
+      rateUpload: 0,
+      uploadRatio: 0.1,
+      uploadedEver: 100,
+      downloadedEver: 922,
+      eta: 2,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 1_700_000_000,
+      trackerStats: t1.trackerStats,
+      isPrivate: true,
+      secondsSeeding: 0
+    )
+    let t2CompletedProtected = Self.makeTorrent(
+      id: Self.hashTwo,
+      name: "Finishing.Soon",
+      status: .seed,
+      isPrivate: true,
+      secondsSeeding: 60,
+      uploadRatio: 0.1
+    )
+
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2Incomplete])
+    await backend.setStopHandler { ids in
+      if ids == [Self.hashShared] {
+        await backend.setTorrents([t1, t2CompletedProtected])
+      }
+    }
+
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(minimumSeedHours: 72, targetRatio: 1.0, conditionMode: .either),
+      privateTorrentsOnly: true
+    )
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2Incomplete),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ],
+      hitAndRunPolicy: policy
+    )
+
+    let logStore = InMemoryBatchOperationLogStore()
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 1, hitAndRunPolicy: policy),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.stopCalls == [[Self.hashShared]])
+    #expect(result.totalCounts.confirmed == 1)
+    #expect(result.totalCounts.skipped == 1)
+    let outcomes = result.serverResults.first?.outcomes ?? []
+    let outcome2 = outcomes.first { $0.torrentID == Self.hashTwo }
+    #expect(outcome2?.status == .skipped)
+    #expect(outcome2?.failureCategory == .hitAndRunProtected)
+
+    let persisted = logStore.loadAll().first
+    let persistedT2 = persisted?.items.first { $0.torrentID == Self.hashTwo }
+    #expect(persistedT2?.status == .skipped)
+    #expect(persistedT2?.failureCategory == .hitAndRunProtected)
+  }
+
+  @Test("Pause skips a chunk that became paused mid-batch and continues to later chunks")
+  func pauseSkipsChangedMiddleChunkAndContinues() async {
+    let server = Self.makeProfile(name: "Seedbox2", host: "10.0.0.61")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .seed, isPrivate: false)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .seed, isPrivate: false)
+    let t2Paused = Self.makeTorrent(
+      id: Self.hashTwo, name: "T2", status: .stopped, isPrivate: false
+    )
+    let t3 = Self.makeTorrent(id: Self.hashThree, name: "T3", status: .seed, isPrivate: false)
+
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2, t3])
+    await backend.setStopHandler { ids in
+      if ids == [Self.hashShared] {
+        await backend.setTorrents([t1, t2Paused, t3])
+      }
+    }
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+        Self.makeTarget(profile: server, torrent: t3),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ]
+    )
+
+    let logStore = InMemoryBatchOperationLogStore()
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 1),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.stopCalls == [[Self.hashShared], [Self.hashThree]])
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.skipped == 1)
+    let outcome2 = result.serverResults.first?.outcomes.first { $0.torrentID == Self.hashTwo }
+    #expect(outcome2?.skipReason == .alreadyInDesiredState)
+    #expect(outcome2?.failureCategory == .noChange)
+  }
+
+  @Test("Resume re-verifies PT Safe Mode before later chunks when DHT changes mid-batch")
+  func resumeReverifiesPTSafeModeForLaterChunks() async {
+    let server = Self.makeProfile(name: "ResumeBox", host: "10.0.0.62")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .stopped)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .stopped)
+    let t3 = Self.makeTorrent(id: Self.hashThree, name: "T3", status: .stopped)
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .resume,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+        Self.makeTarget(profile: server, torrent: t3),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ],
+      ptSafeModeEnabled: true,
+      enforcePTSafeModeIfUnsafe: true
+    )
+
+    // Case 1: enforcePTSafeMode succeeds -> re-enforces before chunk 2 and starts all 3.
+    let fixableBackend = BatchMockBackend(
+      profile: server,
+      torrents: [t1, t2, t3],
+      enforceSucceeds: true,
+      enforceMakesSafe: true
+    )
+    await fixableBackend.setStartHandler { ids in
+      if ids == [Self.hashShared] {
+        await fixableBackend.setSessionConfig(
+          SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+        )
+      }
+    }
+    let fixableResult = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(
+        maxChunkSizePerRequest: 1,
+        ptSafeModeEnabled: true,
+        enforcePTSafeModeIfUnsafe: true
+      ),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: fixableBackend)
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+    #expect(await fixableBackend.enforceCalls == 1)
+    #expect(await fixableBackend.getSessionCalls >= 4)
+    #expect(
+      await fixableBackend.startCalls == [
+        [Self.hashShared], [Self.hashTwo], [Self.hashThree],
+      ]
+    )
+    #expect(fixableResult.totalCounts.confirmed == 3)
+
+    // Case 2: enforcePTSafeMode fails -> blocks chunk 2 and remaining chunk 3.
+    let unfixableBackend = BatchMockBackend(
+      profile: server,
+      torrents: [t1, t2, t3],
+      enforceSucceeds: false,
+      enforceMakesSafe: false
+    )
+    await unfixableBackend.setStartHandler { ids in
+      if ids == [Self.hashShared] {
+        await unfixableBackend.setSessionConfig(
+          SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+        )
+      }
+    }
+    let unfixableStore = InMemoryBatchOperationLogStore()
+    let unfixableResult = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(
+        maxChunkSizePerRequest: 1,
+        ptSafeModeEnabled: true,
+        enforcePTSafeModeIfUnsafe: true
+      ),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: unfixableBackend)
+        },
+        logStore: unfixableStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+    #expect(await unfixableBackend.enforceCalls == 1)
+    #expect(await unfixableBackend.startCalls == [[Self.hashShared]])
+    #expect(unfixableResult.totalCounts.confirmed == 1)
+    #expect(unfixableResult.totalCounts.failed == 2)
+    let unfixableOutcomes = unfixableResult.serverResults.first?.outcomes ?? []
+    #expect(
+      unfixableOutcomes.first { $0.torrentID == Self.hashTwo }?.failureCategory == .ptSafeBlocked
+    )
+    #expect(
+      unfixableOutcomes.first { $0.torrentID == Self.hashThree }?.failureCategory == .ptSafeBlocked
+    )
+    let unfixableRecord = unfixableStore.loadAll().first
+    #expect(
+      unfixableRecord?.items.first { $0.torrentID == Self.hashTwo }?.failureCategory
+        == .ptSafeBlocked
+    )
+
+    // Case 3: enforcePTSafeModeIfUnsafe == false -> does not enforce, blocks chunk 2 & 3.
+    let observeOnlyBackend = BatchMockBackend(
+      profile: server,
+      torrents: [t1, t2, t3],
+      enforceSucceeds: true,
+      enforceMakesSafe: true
+    )
+    await observeOnlyBackend.setStartHandler { ids in
+      if ids == [Self.hashShared] {
+        await observeOnlyBackend.setSessionConfig(
+          SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+        )
+      }
+    }
+    let observeOnlyResult = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(
+        maxChunkSizePerRequest: 1,
+        ptSafeModeEnabled: true,
+        enforcePTSafeModeIfUnsafe: false
+      ),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true,
+            backend: observeOnlyBackend)
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+    #expect(await observeOnlyBackend.enforceCalls == 0)
+    #expect(await observeOnlyBackend.startCalls == [[Self.hashShared]])
+    #expect(observeOnlyResult.totalCounts.confirmed == 1)
+    #expect(observeOnlyResult.totalCounts.failed == 2)
+  }
+
+  @Test("Resume blocks later chunk if server rotates during PT Safe Mode re-verification")
+  func resumeStopsIfServerRotatesDuringChunkSafetyCheck() async {
+    actor GenerationState {
+      var current: UInt64 = 1
+      func bump() { current = 2 }
+      func read() -> UInt64 { current }
+    }
+
+    let server = Self.makeProfile(name: "RotatingResume", host: "10.0.0.63")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .stopped)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .stopped)
+    let genState = GenerationState()
+    let backend = BatchMockBackend(
+      profile: server,
+      torrents: [t1, t2],
+      enforceSucceeds: true,
+      enforceMakesSafe: true
+    )
+    await backend.setStartHandler { ids in
+      if ids == [Self.hashShared] {
+        await backend.setSessionConfig(
+          SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+        )
+      }
+    }
+    let resolveCount = BatchConcurrencyTracker()
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .resume,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ],
+      ptSafeModeEnabled: true,
+      enforcePTSafeModeIfUnsafe: true
+    )
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(
+        maxChunkSizePerRequest: 1,
+        ptSafeModeEnabled: true,
+        enforcePTSafeModeIfUnsafe: true
+      ),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          await resolveCount.enter()
+          let callNumber = await resolveCount.current
+          // Call 1: initial resolve; call 2: chunk 0 resolve; call 3: chunk 1 resolve;
+          // call 4: authorizeEnforcement inside chunk 1 PT Safe Mode check -> bump generation.
+          if callNumber == 4 {
+            await genState.bump()
+          }
+          return FleetBatchResolvedServer(
+            profile: server,
+            connectionGeneration: await genState.read(),
+            isAvailable: true,
+            backend: backend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.enforceCalls == 0)
+    #expect(await backend.startCalls == [[Self.hashShared]])
+    let outcome2 = result.serverResults.first?.outcomes.first { $0.torrentID == Self.hashTwo }
+    #expect(outcome2?.status == .skipped)
+    #expect(outcome2?.skipReason == .serverConnectionChanged)
+  }
+
+  @Test("qBittorrent pause refreshes linked trackers for later chunks and fails closed")
+  func qbittorrentPauseRevalidatesLaterChunkTrackers() async {
+    let profile = Self.makeProfile(
+      name: "qBitLaterChunk",
+      host: "10.0.0.64",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let overrideID = UUID()
+    let linkedProfile = TrackerProfile(
+      displayName: "LinkedHR",
+      hostRules: [TrackerHostRule(host: "secondary.hr.example", matchKind: .exact)],
+      linkedHitAndRunOverrideID: overrideID
+    )
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(minimumSeedHours: 0, targetRatio: nil, conditionMode: .either),
+      privateTorrentsOnly: true,
+      trackerOverrides: [
+        TrackerHitAndRunOverride(
+          id: overrideID,
+          trackerHost: "override-alias.example",
+          rule: HitAndRunRule(minimumSeedHours: 72, targetRatio: 1.0, conditionMode: .either)
+        )
+      ]
+    )
+
+    actor QBitLaterChunkTransport: RPCTransport {
+      var secondCompleted = false
+      var failSecondTrackerFetch = false
+      private(set) var trackerFetchesForSecond = 0
+      private(set) var trackerFetchesAfterSecondCompleted = 0
+      private(set) var stoppedHashes: [String] = []
+
+      func setFailSecondTrackerFetch(_ fail: Bool) {
+        failSecondTrackerFetch = fail
+      }
+
+      func reset() {
+        secondCompleted = false
+        trackerFetchesForSecond = 0
+        trackerFetchesAfterSecondCompleted = 0
+        stoppedHashes = []
+      }
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        guard let url = request.url else { throw URLError(.badURL) }
+        let path = url.path
+        var bodyData = Data()
+        var statusCode = 200
+        var headers: [String: String] = ["Content-Type": "application/json"]
+
+        if path.hasSuffix("/auth/login") {
+          bodyData = Data("Ok.".utf8)
+          headers["Set-Cookie"] = "SID=mock-qbit-later; Path=/; HttpOnly"
+        } else if path.hasSuffix("/app/webapiVersion") {
+          bodyData = Data("2.11.4".utf8)
+        } else if path.hasSuffix("/torrents/info") {
+          let row1: [String: Any] = [
+            "hash": Issue339FleetBatchActionTests.hashShared.rawValue,
+            "name": "FirstRelease",
+            "size": 1024,
+            "total_size": 1024,
+            "amount_left": 0,
+            "progress": 1.0,
+            "dlspeed": 0,
+            "upspeed": 0,
+            "ratio": 2.0,
+            "uploaded": 2048,
+            "downloaded": 1024,
+            "eta": 8_640_000,
+            "state": "uploading",
+            "save_path": "/downloads",
+            "added_on": 1_700_000_000,
+            "seeding_time": 400_000,
+            "tracker": "https://free.example/announce",
+            "trackers_count": 1,
+            "private": true,
+          ]
+          let row2: [String: Any] = [
+            "hash": Issue339FleetBatchActionTests.hashTwo.rawValue,
+            "name": "SecondRelease",
+            "size": 1024,
+            "total_size": 1024,
+            "amount_left": secondCompleted ? 0 : 100,
+            "progress": secondCompleted ? 1.0 : 0.9,
+            "dlspeed": secondCompleted ? 0 : 50,
+            "upspeed": 0,
+            "ratio": 0.1,
+            "uploaded": 100,
+            "downloaded": secondCompleted ? 1024 : 924,
+            "eta": secondCompleted ? 8_640_000 : 2,
+            "state": secondCompleted ? "uploading" : "downloading",
+            "save_path": "/downloads",
+            "added_on": 1_700_000_000,
+            "seeding_time": secondCompleted ? 60 : 0,
+            "tracker": "https://free.example/announce",
+            "trackers_count": 2,
+            "private": true,
+          ]
+          let query = url.query ?? ""
+          let allRows = [row1, row2]
+          let filtered = allRows.filter { row in
+            guard let hash = row["hash"] as? String else { return false }
+            return !query.contains("hashes=") || query.contains(hash)
+          }
+          bodyData = try JSONSerialization.data(withJSONObject: filtered)
+        } else if path.hasSuffix("/torrents/properties") {
+          let isFirst = (url.query ?? "").contains(
+            Issue339FleetBatchActionTests.hashShared.rawValue)
+          let props: [String: Any] = [
+            "save_path": "/downloads",
+            "creation_date": 1_700_000_000,
+            "comment": "",
+            "total_wasted": 0,
+            "total_uploaded": isFirst ? 2048 : 100,
+            "total_uploaded_session": 0,
+            "total_downloaded": 1024,
+            "total_downloaded_session": 0,
+            "up_limit": 0,
+            "dl_limit": 0,
+            "time_elapsed": isFirst ? 400_000 : 100,
+            "seeding_time": isFirst ? 400_000 : (secondCompleted ? 60 : 0),
+            "nb_connections": 0,
+            "nb_connections_limit": 100,
+            "share_ratio": isFirst ? 2.0 : 0.1,
+            "addition_date": 1_700_000_000,
+            "completion_date": 1_700_000_000,
+            "created_by": "",
+            "dl_speed_avg": 0,
+            "dl_speed": 0,
+            "eta": 8_640_000,
+            "last_seen": 0,
+            "peers": 0,
+            "peers_total": 0,
+            "pieces_have": 1,
+            "pieces_num": 1,
+            "reannounce": 0,
+            "seeds": 1,
+            "seeds_total": 1,
+            "total_size": 1024,
+            "up_speed_avg": 0,
+            "up_speed": 0,
+            "is_private": true,
+          ]
+          bodyData = try JSONSerialization.data(withJSONObject: props)
+        } else if path.hasSuffix("/torrents/trackers") {
+          let query = url.query ?? ""
+          let isSecond = query.contains(Issue339FleetBatchActionTests.hashTwo.rawValue)
+          if isSecond {
+            trackerFetchesForSecond += 1
+            if secondCompleted {
+              trackerFetchesAfterSecondCompleted += 1
+            }
+            if failSecondTrackerFetch && trackerFetchesAfterSecondCompleted >= 1 {
+              statusCode = 500
+            } else {
+              let trackers: [[String: Any]] = [
+                ["url": "https://free.example/announce", "status": 2, "tier": 0, "num_seeds": 5],
+                [
+                  "url": "https://secondary.hr.example/announce",
+                  "status": 2,
+                  "tier": 1,
+                  "num_seeds": 2,
+                ],
+              ]
+              bodyData = try JSONSerialization.data(withJSONObject: trackers)
+            }
+          } else {
+            let trackers: [[String: Any]] = [
+              ["url": "https://free.example/announce", "status": 2, "tier": 0, "num_seeds": 5]
+            ]
+            bodyData = try JSONSerialization.data(withJSONObject: trackers)
+          }
+        } else if path.hasSuffix("/torrents/stop") || path.hasSuffix("/torrents/pause") {
+          let bodyString = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+          if bodyString.contains(Issue339FleetBatchActionTests.hashShared.rawValue) {
+            stoppedHashes.append(Issue339FleetBatchActionTests.hashShared.rawValue)
+            secondCompleted = true
+          }
+          if bodyString.contains(Issue339FleetBatchActionTests.hashTwo.rawValue) {
+            stoppedHashes.append(Issue339FleetBatchActionTests.hashTwo.rawValue)
+          }
+        }
+
+        guard
+          let response = HTTPURLResponse(
+            url: url,
+            statusCode: statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+          )
+        else {
+          throw URLError(.badServerResponse)
+        }
+        return (bodyData, response)
+      }
+    }
+
+    let transport = QBitLaterChunkTransport()
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let target1 = FleetBatchTarget(
+      rowID: FleetRowID(
+        serverID: profile.id, connectionGeneration: 1, torrentID: Self.hashShared),
+      serverID: profile.id,
+      connectionToken: profile.fleetConnectionToken,
+      connectionGeneration: 1,
+      torrentID: Self.hashShared,
+      displayName: "FirstRelease",
+      observedStatus: .seed,
+      observedHitAndRunState: .notApplicable,
+      observedAvailability: .live
+    )
+    let target2 = FleetBatchTarget(
+      rowID: FleetRowID(
+        serverID: profile.id, connectionGeneration: 1, torrentID: Self.hashTwo),
+      serverID: profile.id,
+      connectionToken: profile.fleetConnectionToken,
+      connectionGeneration: 1,
+      torrentID: Self.hashTwo,
+      displayName: "SecondRelease",
+      observedStatus: .download,
+      observedHitAndRunState: .notApplicable,
+      observedAvailability: .live
+    )
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [target1, target2],
+      servers: [
+        profile.id: FleetBatchServerPreviewContext(
+          profile: profile, connectionGeneration: 1, availability: .live)
+      ],
+      hitAndRunPolicy: policy
+    )
+    let config = FleetBatchExecutionConfig(
+      maxChunkSizePerRequest: 1,
+      hitAndRunPolicy: policy,
+      trackerProfiles: [linkedProfile]
+    )
+    let deps = FleetBatchDependencies(
+      resolveServer: { _ in
+        FleetBatchResolvedServer(
+          profile: profile, connectionGeneration: 1, isAvailable: true, backend: backend)
+      },
+      logStore: InMemoryBatchOperationLogStore(),
+      rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+    )
+
+    // Case 1: second completes during chunk 1 stop -> linked tracker re-fetched & blocked.
+    let protectedResult = await FleetBatchExecutor.execute(
+      preview: preview, config: config, dependencies: deps
+    )
+    #expect(await transport.trackerFetchesAfterSecondCompleted >= 1)
+    #expect(await transport.stoppedHashes == [Self.hashShared.rawValue])
+    let outcome2 = protectedResult.serverResults.first?.outcomes.first {
+      $0.torrentID == Self.hashTwo
+    }
+    #expect(outcome2?.status == .skipped)
+    #expect(outcome2?.failureCategory == .hitAndRunProtected)
+
+    // Case 2: tracker fetch fails during chunk 2 -> fails closed as unverifiedTarget.
+    await transport.reset()
+    await transport.setFailSecondTrackerFetch(true)
+    let failedResult = await FleetBatchExecutor.execute(
+      preview: preview, config: config, dependencies: deps
+    )
+    #expect(await transport.stoppedHashes == [Self.hashShared.rawValue])
+    let failedOutcome2 = failedResult.serverResults.first?.outcomes.first {
+      $0.torrentID == Self.hashTwo
+    }
+    #expect(failedOutcome2?.status == .skipped)
+    #expect(failedOutcome2?.failureCategory == .unverifiedTarget)
+  }
+
+  @Test("Decoding error during later chunk revalidation records failed instead of unknown")
+  func decodingErrorDuringLaterChunkRecordsFailedNotUnknown() async {
+    let server = Self.makeProfile(name: "DecodeErrBox", host: "10.0.0.65")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .seed, isPrivate: false)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .seed, isPrivate: false)
+    let t3 = Self.makeTorrent(id: Self.hashThree, name: "T3", status: .seed, isPrivate: false)
+
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2, t3])
+    await backend.setGetTorrentsHandler { ids in
+      let requested = Set(ids ?? [])
+      if requested == [Self.hashTwo] {
+        throw TransmissionRPCError.decodingError("corrupt chunk payload")
+      }
+      return [t1, t2, t3].filter { requested.contains($0.id) }
+    }
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+        Self.makeTarget(profile: server, torrent: t3),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ]
+    )
+
+    let logStore = InMemoryBatchOperationLogStore()
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 1),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.stopCalls == [[Self.hashShared]])
+    #expect(result.totalCounts.confirmed == 1)
+    #expect(result.totalCounts.failed == 2)
+    #expect(result.totalCounts.unknown == 0)
+
+    let outcomes = result.serverResults.first?.outcomes ?? []
+    let outcome2 = outcomes.first { $0.torrentID == Self.hashTwo }
+    let outcome3 = outcomes.first { $0.torrentID == Self.hashThree }
+    #expect(outcome2?.status == .failed)
+    #expect(outcome2?.skipReason == .rpcError(category: .unknown))
+    #expect(outcome3?.status == .failed)
+    #expect(outcome3?.skipReason == .rpcError(category: .unknown))
+
+    let record = logStore.loadAll().first
+    #expect(record?.needsReconciliation == false)
+    #expect(record?.items.first { $0.torrentID == Self.hashTwo }?.status == .failed)
+    #expect(record?.items.first { $0.torrentID == Self.hashThree }?.status == .failed)
+  }
+
+  @Test("qBittorrent direct trackerOverrides fail closed on truncated chunk 2 tracker list")
+  func qbittorrentDirectTrackerOverrideRejectsTruncatedChunk2Trackers() async {
+    let profile = Self.makeProfile(
+      name: "qBitDirectOverride",
+      host: "10.0.0.66",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(minimumSeedHours: 0, targetRatio: nil, conditionMode: .either),
+      privateTorrentsOnly: true,
+      trackerOverrides: [
+        TrackerHitAndRunOverride(
+          trackerHost: "secondary.hr.example",
+          rule: HitAndRunRule(minimumSeedHours: 72, targetRatio: 1.0, conditionMode: .either)
+        )
+      ]
+    )
+
+    actor QBitTruncatedTrackerTransport: RPCTransport {
+      var secondCompleted = false
+      private(set) var trackerFetchesAfterSecondCompleted = 0
+      private(set) var stoppedHashes: [String] = []
+
+      func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        guard let url = request.url else { throw URLError(.badURL) }
+        let path = url.path
+        var bodyData = Data()
+        var headers: [String: String] = ["Content-Type": "application/json"]
+
+        if path.hasSuffix("/auth/login") {
+          bodyData = Data("Ok.".utf8)
+          headers["Set-Cookie"] = "SID=mock-qbit-trunc; Path=/; HttpOnly"
+        } else if path.hasSuffix("/app/webapiVersion") {
+          bodyData = Data("2.11.4".utf8)
+        } else if path.hasSuffix("/torrents/info") {
+          let row1: [String: Any] = [
+            "hash": Issue339FleetBatchActionTests.hashShared.rawValue,
+            "name": "FirstRelease",
+            "size": 1024,
+            "total_size": 1024,
+            "amount_left": 0,
+            "progress": 1.0,
+            "dlspeed": 0,
+            "upspeed": 0,
+            "ratio": 2.0,
+            "uploaded": 2048,
+            "downloaded": 1024,
+            "eta": 8_640_000,
+            "state": "uploading",
+            "save_path": "/downloads",
+            "added_on": 1_700_000_000,
+            "seeding_time": 400_000,
+            "tracker": "https://free.example/announce",
+            "trackers_count": 1,
+            "private": true,
+          ]
+          let row2: [String: Any] = [
+            "hash": Issue339FleetBatchActionTests.hashTwo.rawValue,
+            "name": "SecondRelease",
+            "size": 1024,
+            "total_size": 1024,
+            "amount_left": secondCompleted ? 0 : 100,
+            "progress": secondCompleted ? 1.0 : 0.9,
+            "dlspeed": secondCompleted ? 0 : 50,
+            "upspeed": 0,
+            "ratio": 0.1,
+            "uploaded": 100,
+            "downloaded": secondCompleted ? 1024 : 924,
+            "eta": secondCompleted ? 8_640_000 : 2,
+            "state": secondCompleted ? "uploading" : "downloading",
+            "save_path": "/downloads",
+            "added_on": 1_700_000_000,
+            "seeding_time": secondCompleted ? 60 : 0,
+            "tracker": "https://free.example/announce",
+            "trackers_count": 2,
+            "private": true,
+          ]
+          let query = url.query ?? ""
+          let filtered = [row1, row2].filter { row in
+            guard let hash = row["hash"] as? String else { return false }
+            return !query.contains("hashes=") || query.contains(hash)
+          }
+          bodyData = try JSONSerialization.data(withJSONObject: filtered)
+        } else if path.hasSuffix("/torrents/properties") {
+          let isFirst = (url.query ?? "").contains(
+            Issue339FleetBatchActionTests.hashShared.rawValue)
+          let props: [String: Any] = [
+            "save_path": "/downloads",
+            "creation_date": 1_700_000_000,
+            "comment": "",
+            "total_wasted": 0,
+            "total_uploaded": isFirst ? 2048 : 100,
+            "total_uploaded_session": 0,
+            "total_downloaded": 1024,
+            "total_downloaded_session": 0,
+            "up_limit": 0,
+            "dl_limit": 0,
+            "time_elapsed": isFirst ? 400_000 : 100,
+            "seeding_time": isFirst ? 400_000 : (secondCompleted ? 60 : 0),
+            "nb_connections": 0,
+            "nb_connections_limit": 100,
+            "share_ratio": isFirst ? 2.0 : 0.1,
+            "addition_date": 1_700_000_000,
+            "completion_date": 1_700_000_000,
+            "created_by": "",
+            "dl_speed_avg": 0,
+            "dl_speed": 0,
+            "eta": 8_640_000,
+            "last_seen": 0,
+            "peers": 0,
+            "peers_total": 0,
+            "pieces_have": 1,
+            "pieces_num": 1,
+            "reannounce": 0,
+            "seeds": 1,
+            "seeds_total": 1,
+            "total_size": 1024,
+            "up_speed_avg": 0,
+            "up_speed": 0,
+            "is_private": true,
+          ]
+          bodyData = try JSONSerialization.data(withJSONObject: props)
+        } else if path.hasSuffix("/torrents/trackers") {
+          let isSecond = (url.query ?? "").contains(Issue339FleetBatchActionTests.hashTwo.rawValue)
+          if isSecond {
+            if secondCompleted {
+              trackerFetchesAfterSecondCompleted += 1
+              // Omit the secondary H&R tracker even though trackers_count == 2.
+              let truncated: [[String: Any]] = [
+                ["url": "https://free.example/announce", "status": 2, "tier": 0, "num_seeds": 5]
+              ]
+              bodyData = try JSONSerialization.data(withJSONObject: truncated)
+            } else {
+              let trackers: [[String: Any]] = [
+                ["url": "https://free.example/announce", "status": 2, "tier": 0, "num_seeds": 5],
+                [
+                  "url": "https://secondary.hr.example/announce",
+                  "status": 2,
+                  "tier": 1,
+                  "num_seeds": 2,
+                ],
+              ]
+              bodyData = try JSONSerialization.data(withJSONObject: trackers)
+            }
+          } else {
+            let trackers: [[String: Any]] = [
+              ["url": "https://free.example/announce", "status": 2, "tier": 0, "num_seeds": 5]
+            ]
+            bodyData = try JSONSerialization.data(withJSONObject: trackers)
+          }
+        } else if path.hasSuffix("/torrents/stop") || path.hasSuffix("/torrents/pause") {
+          let bodyString = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+          if bodyString.contains(Issue339FleetBatchActionTests.hashShared.rawValue) {
+            stoppedHashes.append(Issue339FleetBatchActionTests.hashShared.rawValue)
+            secondCompleted = true
+          }
+          if bodyString.contains(Issue339FleetBatchActionTests.hashTwo.rawValue) {
+            stoppedHashes.append(Issue339FleetBatchActionTests.hashTwo.rawValue)
+          }
+        }
+
+        guard
+          let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+          )
+        else {
+          throw URLError(.badServerResponse)
+        }
+        return (bodyData, response)
+      }
+    }
+
+    let transport = QBitTruncatedTrackerTransport()
+    let backend = QBittorrentBackend(profile: profile, transport: transport)
+    let target1 = FleetBatchTarget(
+      rowID: FleetRowID(
+        serverID: profile.id, connectionGeneration: 1, torrentID: Self.hashShared),
+      serverID: profile.id,
+      connectionToken: profile.fleetConnectionToken,
+      connectionGeneration: 1,
+      torrentID: Self.hashShared,
+      displayName: "FirstRelease",
+      observedStatus: .seed,
+      observedHitAndRunState: .notApplicable,
+      observedAvailability: .live
+    )
+    let target2 = FleetBatchTarget(
+      rowID: FleetRowID(
+        serverID: profile.id, connectionGeneration: 1, torrentID: Self.hashTwo),
+      serverID: profile.id,
+      connectionToken: profile.fleetConnectionToken,
+      connectionGeneration: 1,
+      torrentID: Self.hashTwo,
+      displayName: "SecondRelease",
+      observedStatus: .download,
+      observedHitAndRunState: .notApplicable,
+      observedAvailability: .live
+    )
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [target1, target2],
+      servers: [
+        profile.id: FleetBatchServerPreviewContext(
+          profile: profile, connectionGeneration: 1, availability: .live)
+      ],
+      hitAndRunPolicy: policy
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(
+        maxChunkSizePerRequest: 1,
+        hitAndRunPolicy: policy,
+        trackerProfiles: []
+      ),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: profile, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await transport.trackerFetchesAfterSecondCompleted == 1)
+    #expect(await transport.stoppedHashes == [Self.hashShared.rawValue])
+    let outcome2 = result.serverResults.first?.outcomes.first { $0.torrentID == Self.hashTwo }
+    #expect(outcome2?.status == .skipped)
+    #expect(outcome2?.skipReason == .hitAndRunUnverified)
+    #expect(outcome2?.failureCategory == .unverifiedTarget)
   }
 }
