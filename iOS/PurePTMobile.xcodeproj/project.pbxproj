@@ -32,6 +32,8 @@
 		A10000040000000000000023 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000027 /* AppShortcuts.xcstrings */; };
 		A10000040000000000000024 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000028 /* Localizable.xcstrings */; };
 		A10000040000000000000025 /* MobileReadOnlyIntentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */; };
+		A10000040000000000000026 /* CombinedTransferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000030 /* CombinedTransferBrowserView.swift */; };
+		A10000040000000000000027 /* MobileEntitlementSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000031 /* MobileEntitlementSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,6 +76,8 @@
 		A10000030000000000000027 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = AppShortcuts.xcstrings; sourceTree = "<group>"; };
 		A10000030000000000000028 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileReadOnlyIntentsTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000030 /* CombinedTransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CombinedTransferBrowserView.swift; sourceTree = "<group>"; };
+		A10000030000000000000031 /* MobileEntitlementSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileEntitlementSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -164,7 +168,9 @@
 			isa = PBXGroup;
 			children = (
 				A10000030000000000000021 /* AddTorrentSheet.swift */,
+				A10000030000000000000030 /* CombinedTransferBrowserView.swift */,
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
+				A10000030000000000000031 /* MobileEntitlementSheet.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
 				A10000030000000000000023 /* MobileTheme.swift */,
 				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
@@ -325,6 +331,8 @@
 				A10000040000000000000020 /* MobileReadOnlyIntentEntities.swift in Sources */,
 				A10000040000000000000021 /* MobileIntentSnippetViews.swift in Sources */,
 				A10000040000000000000022 /* MobileReadOnlyIntents.swift in Sources */,
+				A10000040000000000000026 /* CombinedTransferBrowserView.swift in Sources */,
+				A10000040000000000000027 /* MobileEntitlementSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -207,6 +207,8 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
   public let serverName: String
   /// Daemon engine kind.
   public let engine: EngineKind
+  /// Passkey-redacted RPC/API endpoint for this server.
+  public let redactedEndpoint: String
   /// Current torrent lifecycle status.
   public let status: TorrentStatus
   /// Localized status label.
@@ -270,6 +272,7 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
     serverID: UUID,
     serverName: String,
     engine: EngineKind,
+    redactedEndpoint: String = "",
     capabilities: BackendCapabilities,
     hitAndRunPolicy: HitAndRunPolicy = HitAndRunPolicy(),
     errorDictionary: TrackerErrorDictionary = .shared,
@@ -289,6 +292,7 @@ public struct TaskDetailPresentation: Equatable, Identifiable, Sendable {
     self.serverID = serverID
     self.serverName = SafetyRedactor.redactText(serverName, secrets: secrets)
     self.engine = engine
+    self.redactedEndpoint = SafetyRedactor.redactText(redactedEndpoint, secrets: secrets)
     self.status = torrent.status
     self.hasError = torrent.hasError
     self.stateLabel = torrent.telemetry.status ? torrent.status.label : "—"
@@ -421,6 +425,8 @@ public struct TaskRemovalConfirmationState: Equatable, Sendable {
   public let serverName: String
   /// Daemon engine kind.
   public let engine: EngineKind
+  /// Passkey-redacted RPC/API endpoint for the destination server.
+  public let redactedEndpoint: String
   /// Target task canonical identifier.
   public let torrentID: TorrentID
   /// Passkey-redacted task name.
@@ -503,6 +509,10 @@ public struct TaskPauseConfirmationState: Equatable, Sendable {
   public let serverID: UUID
   /// Redacted server display name.
   public let serverName: String
+  /// Daemon engine kind.
+  public let engine: EngineKind
+  /// Passkey-redacted RPC/API endpoint for the destination server.
+  public let redactedEndpoint: String
   /// Target task canonical identifier.
   public let torrentID: TorrentID
   /// Passkey-redacted task name.
@@ -827,6 +837,8 @@ public final class RemoteTaskController {
       pauseConfirmation = TaskPauseConfirmationState(
         serverID: context.server.id,
         serverName: report.serverName,
+        engine: context.server.engine,
+        redactedEndpoint: context.server.redactedRPCEndpoint,
         torrentID: context.torrentID,
         safetyReport: report,
         isConfirming: false,
@@ -920,6 +932,8 @@ public final class RemoteTaskController {
         pauseConfirmation = TaskPauseConfirmationState(
           serverID: context.server.id,
           serverName: freshReport.serverName,
+          engine: context.server.engine,
+          redactedEndpoint: context.server.redactedRPCEndpoint,
           torrentID: context.torrentID,
           safetyReport: freshReport,
           isConfirming: false,
@@ -1203,6 +1217,7 @@ public final class RemoteTaskController {
         serverID: context.server.id,
         serverName: report.serverName,
         engine: context.server.engine,
+        redactedEndpoint: context.server.redactedRPCEndpoint,
         torrentID: context.torrentID,
         deleteLocalData: effectiveDeleteLocalData,
         safetyReport: report,
@@ -1544,6 +1559,7 @@ public final class RemoteTaskController {
       serverID: server.id,
       serverName: server.name,
       engine: server.engine,
+      redactedEndpoint: server.redactedRPCEndpoint,
       capabilities: capabilities,
       hitAndRunPolicy: policy,
       errorDictionary: errorDictionary,

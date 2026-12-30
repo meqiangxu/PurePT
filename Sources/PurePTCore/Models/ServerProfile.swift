@@ -573,14 +573,24 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     engine == other.engine && normalizedEndpointKey == other.normalizedEndpointKey
   }
 
+  // A legacy literal percent and an encoded delimiter can share the same stored path
+  // but route to different daemons. Keep comparison and fleet cache identity in sync.
+  private var connectionEndpointKey: String {
+    rpcPathIsPercentEncoded ? "encoded:\(normalizedEndpointKey)" : normalizedEndpointKey
+  }
+
   /// Returns `true` when both profiles match in engine, endpoint, username, and password.
   public func matchesConnection(of other: ServerProfile) -> Bool {
-    matchesEndpoint(of: other) && username == other.username && password == other.password
+    // RPC authentication and the fleet token use bytes, unlike Unicode String equality.
+    engine == other.engine
+      && connectionEndpointKey.utf8.elementsEqual(other.connectionEndpointKey.utf8)
+      && username.utf8.elementsEqual(other.username.utf8)
+      && password.utf8.elementsEqual(other.password.utf8)
   }
 
   /// Deterministic SHA-256 token identifying engine, endpoint, and credentials without secrets.
   public var fleetConnectionToken: String {
-    var payload = "\(engine.rawValue)\0\(normalizedEndpointKey)\0\(username)\0\(password)"
+    var payload = "\(engine.rawValue)\0\(connectionEndpointKey)\0\(username)\0\(password)"
     if !alternativeEndpoints.isEmpty {
       let alternativesSignature = alternativeEndpoints.map { endpoint in
         let flags =

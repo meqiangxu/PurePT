@@ -144,7 +144,7 @@ actor StubTorrentBackend: TorrentBackend {
     if let forcedError {
       throw forcedError
     }
-    return []
+    return torrents.map(FleetTorrentSummary.init(torrent:))
   }
 
   func portTest() async throws -> Bool {

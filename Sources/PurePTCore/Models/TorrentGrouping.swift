@@ -28,6 +28,16 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
     .errors,
   ]
 
+  /// Status filters supported across combined multi-server fleet summaries.
+  public static let mobileCombinedCases: [TorrentFilter] = [
+    .all,
+    .active,
+    .downloading,
+    .seeding,
+    .paused,
+    .errors,
+  ]
+
   /// Stable identifier matching the raw localization key.
   public var id: String { rawValue }
 
@@ -70,6 +80,26 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
       return torrent.status.isPaused
     case .errors:
       return torrent.hasError
+    }
+  }
+
+  /// Returns true when a compact `FleetTorrentSummary` satisfies this filter.
+  public func matches(_ summary: FleetTorrentSummary) -> Bool {
+    switch self {
+    case .all:
+      return true
+    case .active:
+      return summary.isActive
+    case .downloading:
+      return summary.status.isDownloadingGroup
+    case .seeding:
+      return summary.status.isSeedingGroup
+    case .hitAndRun:
+      return false
+    case .paused:
+      return summary.status.isPaused
+    case .errors:
+      return summary.hasError
     }
   }
 }
