@@ -34,6 +34,8 @@ struct MobileAppEnvironment: Sendable {
   let transportFactory: @Sendable (ServerProfile) -> any RPCTransport
   let localNetworkProber: any LocalNetworkPermissionProbing
   let resourceChecker: @Sendable () -> MobileCoreResourceStatus
+  let proStoreClient: any MobileProStoreClient
+  let sharedEntitlementMirror: MobileProEntitlementMirror
   let usesStubBackendByDefault: Bool
   let syncGlobalLanguageMode: Bool
 
@@ -44,6 +46,8 @@ struct MobileAppEnvironment: Sendable {
       SingleServerProfileController.defaultTransport(for:),
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus,
+    proStoreClient: any MobileProStoreClient = StoreKitMobileProClient(),
+    sharedEntitlementMirror: MobileProEntitlementMirror = .disabled,
     usesStubBackendByDefault: Bool,
     syncGlobalLanguageMode: Bool = false
   ) {
@@ -52,6 +56,8 @@ struct MobileAppEnvironment: Sendable {
     self.transportFactory = transportFactory
     self.localNetworkProber = localNetworkProber
     self.resourceChecker = resourceChecker
+    self.proStoreClient = proStoreClient
+    self.sharedEntitlementMirror = sharedEntitlementMirror
     self.usesStubBackendByDefault = usesStubBackendByDefault
     self.syncGlobalLanguageMode = syncGlobalLanguageMode
   }
@@ -90,6 +96,8 @@ struct MobileAppEnvironment: Sendable {
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: SystemLocalNetworkPermissionProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
+      proStoreClient: StoreKitMobileProClient(),
+      sharedEntitlementMirror: MobileProEntitlementMirror.liveAppGroup(),
       usesStubBackendByDefault: false,
       syncGlobalLanguageMode: true
     )
@@ -104,7 +112,9 @@ struct MobileAppEnvironment: Sendable {
     ),
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus =
-      MobileCoreResourceStatus.checkLive
+      MobileCoreResourceStatus.checkLive,
+    proStoreClient: any MobileProStoreClient = StubMobileProStoreClient(),
+    sharedEntitlementMirror: MobileProEntitlementMirror = .disabled
   ) -> MobileAppEnvironment {
     MobileAppEnvironment(
       store: store,
@@ -112,6 +122,8 @@ struct MobileAppEnvironment: Sendable {
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: localNetworkProber,
       resourceChecker: resourceChecker,
+      proStoreClient: proStoreClient,
+      sharedEntitlementMirror: sharedEntitlementMirror,
       usesStubBackendByDefault: true,
       syncGlobalLanguageMode: false
     )

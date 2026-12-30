@@ -37,6 +37,7 @@ final class MobileShellModel {
   let usesStubBackend: Bool
   let transferBrowser: RemoteTransferBrowser
   let taskController: RemoteTaskController
+  let proEntitlement: MobileProEntitlementController
   // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
   final class InspectorOwner {}
   private(set) weak var inspectorOwner: InspectorOwner?
@@ -53,8 +54,11 @@ final class MobileShellModel {
 
   private(set) var resourceStatus: MobileCoreResourceStatus
   private(set) var probeState: BackendProbeState = .idle
+  private(set) var isPaywallPresented: Bool = false
+  private(set) var paywallTriggerFeature: MobileProFeature?
 
   private var importServerGeneration: UInt64 = 0
+  private(set) var savedProfiles: [SavedServerState] = []
   private(set) var savedServer: SavedServerState? {
     didSet {
       if oldValue != savedServer { importServerGeneration &+= 1 }
@@ -66,6 +70,7 @@ final class MobileShellModel {
 
   private let environment: MobileAppEnvironment
   private let serverController: SingleServerProfileController
+  private let enableAutomaticEntitlementRefresh: Bool
   private var needsInitialServerLoad = true
   private var serverTestGeneration: UInt64 = 0
   private var ptSafeGeneration: UInt64 = 0
@@ -95,8 +100,13 @@ final class MobileShellModel {
   }
 
   /// Initializes the shell model against the supplied environment.
-  init(environment: MobileAppEnvironment = .live(), deferServerLoadUntilActive: Bool = false) {
+  init(
+    environment: MobileAppEnvironment = .live(),
+    deferServerLoadUntilActive: Bool = false,
+    enableAutomaticEntitlementRefresh: Bool = true
+  ) {
     self.environment = environment
+    self.enableAutomaticEntitlementRefresh = enableAutomaticEntitlementRefresh
     self.serverController = environment.makeServerController()
     let loadedPTSafe = environment.store.isPTSafeModeEnabled()
     let loadedHRPolicy = environment.store.loadHitAndRunPolicy()
@@ -118,6 +128,11 @@ final class MobileShellModel {
       hitAndRunPolicy: loadedHRPolicy
     )
     self.taskController = RemoteTaskController()
+    self.proEntitlement = MobileProEntitlementController(
+      store: environment.store,
+      storeClient: environment.proStoreClient,
+      sharedMirror: environment.sharedEntitlementMirror
+    )
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
@@ -145,7 +160,52 @@ final class MobileShellModel {
     if activity == .background {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
     }
+    if activity == .active && enableAutomaticEntitlementRefresh {
+      Task {
+        await proEntitlement.refreshEntitlements()
+      }
+    }
     transferBrowser.setSceneActivity(activity)
+  }
+
+  /// True when Mobile Pro is unlocked by a verified StoreKit 2 transaction.
+  var isProUnlocked: Bool {
+    proEntitlement.isProUnlocked
+  }
+
+  /// True when multiple saved profiles exist on Free or revoked Pro and the user can pick one.
+  var needsFreeServerSelection: Bool {
+    !isProUnlocked && savedProfiles.count > 1
+  }
+
+  /// Starts StoreKit transaction monitoring, loads localized product pricing, and checks status.
+  func startProEntitlementMonitoring() async {
+    proEntitlement.startObservingTransactions()
+    async let productLoad: Void = proEntitlement.loadProduct()
+    async let statusCheck: Void = proEntitlement.refreshEntitlements()
+    _ = await (productLoad, statusCheck)
+  }
+
+  /// Opens the Mobile Pro upgrade sheet, optionally highlighting the triggering feature.
+  func presentProUpgrade(for feature: MobileProFeature? = nil) {
+    paywallTriggerFeature = feature
+    isPaywallPresented = true
+  }
+
+  /// Dismisses the Mobile Pro upgrade sheet.
+  func dismissProUpgrade() {
+    isPaywallPresented = false
+    paywallTriggerFeature = nil
+  }
+
+  /// Checks whether `feature` is unlocked, opening the upgrade sheet when locked.
+  @discardableResult
+  func requestProFeature(_ feature: MobileProFeature) -> Bool {
+    if proEntitlement.snapshot.hasAccess(to: feature) {
+      return true
+    }
+    presentProUpgrade(for: feature)
+    return false
   }
 
   /// Returns whether `owner` may currently open or switch the inspected transfer.
@@ -223,6 +283,7 @@ final class MobileShellModel {
     resourceStatus = environment.resourceChecker()
     transferBrowser.refreshLocalization()
     taskController.refreshLocalization()
+    proEntitlement.refreshLocalization()
     if case .failed(let previous) = serverTestState, let profile = savedServer?.profile {
       let localized = ServerConnectionErrorClassifier.relocalized(previous, for: profile)
       serverTestState = .failed(localized)
@@ -240,11 +301,11 @@ final class MobileShellModel {
   }
 
   /// Builds a purchase-state-independent `MobileSafetyGuard` from the current local policies.
-  func makeSafetyGuard(purchaseState: MobilePurchaseState = .free) -> MobileSafetyGuard {
+  func makeSafetyGuard(purchaseState: MobilePurchaseState? = nil) -> MobileSafetyGuard {
     MobileSafetyGuard(
       ptSafeModeEnabled: ptSafeModeEnabled,
       hitAndRunPolicy: hitAndRunPolicy,
-      purchaseState: purchaseState
+      purchaseState: purchaseState ?? proEntitlement.snapshot.purchaseState
     )
   }
 
@@ -547,23 +608,50 @@ final class MobileShellModel {
     syncPTSafeAssessmentForCurrentServer(resetToUnchecked: resetPTSafeToUnchecked)
   }
 
-  /// Reloads the single persisted server profile and its local Keychain credential status.
+  /// Reloads all persisted server profiles and the active Keychain credential status.
   func reloadSavedServer() {
     needsInitialServerLoad = false
     serverTestGeneration &+= 1
     serverTestState = .idle
-    switch serverController.loadSavedServer() {
+    switch serverController.loadAllSavedServers() {
     case .empty:
+      savedProfiles = []
       savedServer = nil
       storeLoadError = nil
-    case .loaded(let state):
-      savedServer = state
+    case .loaded(let active, let allProfiles):
+      savedProfiles = allProfiles
+      savedServer = active
       storeLoadError = nil
     case .corruptStore(let detail):
+      savedProfiles = []
       savedServer = nil
       storeLoadError = detail
     }
     syncTransferBrowserServer()
+  }
+
+  /// Switches the active server without removing any preserved profile (works on Free and Pro).
+  @discardableResult
+  func selectSavedServer(id: UUID) -> Bool {
+    guard savedProfiles.contains(where: { $0.profile.id == id }) else {
+      return false
+    }
+    do {
+      let selected = try serverController.selectActiveServer(id: id)
+      serverTestGeneration &+= 1
+      serverTestState = .idle
+      savedServer = selected
+      storeLoadError = nil
+      lastActionError = nil
+      if let index = savedProfiles.firstIndex(where: { $0.profile.id == selected.profile.id }) {
+        savedProfiles[index] = selected
+      }
+      syncTransferBrowserServer()
+      return true
+    } catch {
+      lastActionError = SafetyRedactor.redactError(error)
+      return false
+    }
   }
 
   /// Re-evaluates `PurePTCore` localization and tracker error dictionary lookup.
@@ -687,6 +775,16 @@ final class MobileShellModel {
       }
       serverTestGeneration &+= 1
       savedServer = savedResult.state
+      if let index = savedProfiles.firstIndex(where: {
+        $0.profile.id == savedResult.state.profile.id
+      }) {
+        savedProfiles[index] = savedResult.state
+      } else if case .replace(let replacedID) = mode {
+        savedProfiles.removeAll { $0.profile.id == replacedID }
+        savedProfiles.append(savedResult.state)
+      } else {
+        savedProfiles.append(savedResult.state)
+      }
       storeLoadError = nil
       lastActionError = nil
       // Persist a successful save even if backgrounding invalidated its safety check.
@@ -705,21 +803,80 @@ final class MobileShellModel {
     return result
   }
 
-  /// Removes the saved server profile and only its associated Keychain credentials.
+  /// Appends an additional server profile when Mobile Pro is unlocked.
+  func saveAdditionalServer(
+    draft: ServerEndpointDraft,
+    verifyConnection: Bool = true
+  ) async -> Result<SavedServerResult, SingleServerSaveError> {
+    let proRequiredError = SingleServerSaveError.persistenceFailed(
+      L10n.string(
+        "Saving multiple servers requires PurePT Mobile Pro. Existing profiles are preserved."
+      )
+    )
+    guard isProUnlocked else {
+      presentProUpgrade(for: .multipleServers)
+      return .failure(proRequiredError)
+    }
+    let safetyGeneration = ptSafeGeneration
+    let verifiedSummary: ServerConnectionTestSummary?
+    if verifyConnection {
+      switch await serverController.testConnection(
+        draft: draft,
+        mode: .add,
+        existingProfile: nil,
+        usedStubBackend: usesStubBackend
+      ) {
+      case .success(let summary):
+        verifiedSummary = summary
+      case .failure(let error):
+        return .failure(error)
+      }
+    } else {
+      verifiedSummary = nil
+    }
+    // Re-check entitlement after async verification so a mid-flight revocation never appends.
+    guard isProUnlocked else {
+      presentProUpgrade(for: .multipleServers)
+      return .failure(proRequiredError)
+    }
+    let result = await serverController.saveAdditionalServer(
+      draft: draft,
+      verifyConnection: false,
+      usedStubBackend: usesStubBackend
+    )
+    if case .success(let savedResult) = result {
+      serverTestGeneration &+= 1
+      savedProfiles.append(savedResult.state)
+      savedServer = savedResult.state
+      storeLoadError = nil
+      lastActionError = nil
+      if let summary = verifiedSummary, safetyGeneration == ptSafeGeneration {
+        _ = advancePTSafeGeneration()
+        lastSessionConfig = nil
+        serverTestState = .succeeded(summary)
+        ptSafeAssessment = summary.ptSafeAssessment
+        lastErrorCategory = .none
+        syncTransferBrowserServer(resetPTSafeToUnchecked: false)
+      } else {
+        serverTestState = .idle
+        syncTransferBrowserServer(resetPTSafeToUnchecked: true)
+      }
+      return .success(SavedServerResult(state: savedResult.state, summary: verifiedSummary))
+    }
+    return result
+  }
+
+  /// Removes a saved server profile and only its associated Keychain credentials.
   @discardableResult
   func removeSavedServer(confirmedID: UUID) -> Bool {
-    guard let current = savedServer, current.profile.id == confirmedID else {
+    guard let current = savedProfiles.first(where: { $0.profile.id == confirmedID }) else {
       lastActionError = L10n.string("Server Changed")
       return false
     }
     do {
       try serverController.removeServer(id: current.profile.id)
-      serverTestGeneration &+= 1
-      savedServer = nil
-      storeLoadError = nil
+      reloadSavedServer()
       lastActionError = nil
-      serverTestState = .idle
-      syncTransferBrowserServer()
       return true
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

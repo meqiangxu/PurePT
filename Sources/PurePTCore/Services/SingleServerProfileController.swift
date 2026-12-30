@@ -81,6 +81,16 @@ public enum SingleServerLoadOutcome: Equatable, Sendable {
   case corruptStore(String)
 }
 
+/// Outcome of loading all saved server profiles alongside the currently selected server.
+public enum SavedServerInventoryOutcome: Equatable, Sendable {
+  /// No server has been configured yet.
+  case empty
+  /// One or more persisted server profiles were loaded.
+  case loaded(active: SavedServerState, allProfiles: [SavedServerState])
+  /// Persisted profile JSON was corrupt; store was left untouched (fail-closed).
+  case corruptStore(String)
+}
+
 /// Manages single-server CRUD, connectivity verification, and Keychain-separated persistence.
 public struct SingleServerProfileController: Sendable {
   /// Shared `PurePTStore` persisting metadata in `UserDefaults` and passwords in Keychain.
@@ -125,6 +135,18 @@ public struct SingleServerProfileController: Sendable {
 
   /// Loads the persisted server profile and hydrates its Keychain credential without defaults.
   public func loadSavedServer() -> SingleServerLoadOutcome {
+    switch loadAllSavedServers() {
+    case .empty:
+      return .empty
+    case .loaded(let active, _):
+      return .loaded(active)
+    case .corruptStore(let detail):
+      return .corruptStore(detail)
+    }
+  }
+
+  /// Loads every persisted server profile and hydrates local Keychain status without defaults.
+  public func loadAllSavedServers() -> SavedServerInventoryOutcome {
     store.retryReplacementCleanup()
     let result: ProfileLoadResult
     do {
@@ -140,8 +162,80 @@ public struct SingleServerProfileController: Sendable {
       return .empty
     }
 
+    let states = result.profiles.map { buildSavedServerState(for: $0, in: result) }
     let activeID = store.activeProfileID(in: result.profiles)
-    let profile = result.profiles.first(where: { $0.id == activeID }) ?? result.profiles[0]
+    let active = states.first(where: { $0.profile.id == activeID }) ?? states[0]
+    return .loaded(active: active, allProfiles: states)
+  }
+
+  /// Switches the active server profile without deleting or modifying other saved profiles.
+  public func selectActiveServer(id: UUID) throws -> SavedServerState {
+    let matched = try store.selectStoredProfile(id: id)
+    let result = try store.loadPersistedProfilesWithCredentials()
+    let hydrated = result.profiles.first(where: { $0.id == matched.id }) ?? matched
+    return buildSavedServerState(for: hydrated, in: result)
+  }
+
+  /// Validates, optionally verifies, and appends an additional server profile (Pro).
+  public func saveAdditionalServer(
+    draft: ServerEndpointDraft,
+    verifyConnection: Bool = true,
+    usedStubBackend: Bool = false
+  ) async -> Result<SavedServerResult, SingleServerSaveError> {
+    let candidate: ServerProfile
+    do {
+      var addDraft = draft
+      addDraft.credentialMode = .replace
+      candidate = try addDraft.buildProfile(id: UUID(), preservedPassword: nil)
+    } catch let error as ServerEndpointValidationError {
+      return .failure(.validation(error))
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      return .failure(.persistenceFailed(SensitiveTextRedactor.redactSensitiveText(rawDetail)))
+    }
+
+    let summary: ServerConnectionTestSummary?
+    if verifyConnection {
+      switch await testConnection(profile: candidate, usedStubBackend: usedStubBackend) {
+      case .success(let probeSummary):
+        summary = probeSummary
+      case .failure(let diagnosis):
+        return .failure(.connectionFailed(diagnosis))
+      }
+    } else {
+      summary = nil
+    }
+
+    do {
+      try store.appendServerProfile(candidate)
+    } catch {
+      let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      return .failure(
+        .persistenceFailed(
+          ServerConnectionErrorClassifier.redact(rawDetail, secrets: [candidate.password])
+        )
+      )
+    }
+
+    let hasStoredPassword: Bool
+    if !candidate.password.isEmpty {
+      hasStoredPassword = true
+    } else {
+      hasStoredPassword = (try? store.hasStoredCredential(for: candidate.id)) ?? false
+    }
+
+    return .success(
+      SavedServerResult(
+        state: SavedServerState(profile: candidate, hasStoredPassword: hasStoredPassword),
+        summary: summary
+      )
+    )
+  }
+
+  private func buildSavedServerState(
+    for profile: ServerProfile,
+    in result: ProfileLoadResult
+  ) -> SavedServerState {
     let failedCredentialLoad = result.failedLoadIDs.contains(profile.id)
     let hasStoredPassword: Bool
     if !profile.password.isEmpty {
@@ -165,12 +259,10 @@ public struct SingleServerProfileController: Sendable {
       warning = nil
     }
 
-    return .loaded(
-      SavedServerState(
-        profile: profile,
-        hasStoredPassword: hasStoredPassword,
-        credentialLoadWarning: warning
-      )
+    return SavedServerState(
+      profile: profile,
+      hasStoredPassword: hasStoredPassword,
+      credentialLoadWarning: warning
     )
   }
 

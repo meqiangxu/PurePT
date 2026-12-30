@@ -67,6 +67,18 @@ struct MobileShellView: View {
     .sheet(item: $editorPresentation) { presentation in
       ServerEditorSheet(presentation: presentation, model: model)
     }
+    .sheet(
+      isPresented: Binding(
+        get: { model.isPaywallPresented },
+        set: { presented in
+          if !presented {
+            model.dismissProUpgrade()
+          }
+        }
+      )
+    ) {
+      MobileProUpgradeSheet(model: model)
+    }
     .sheet(isPresented: $isAddTorrentPresented) {
       if let saved = model.savedServer {
         AddTorrentSheet(
@@ -284,6 +296,7 @@ struct MobileShellView: View {
       .navigationTitle(section.title)
     case .settings:
       List {
+        mobileProSection
         appearanceSection
         languageSection
         foundationSection
@@ -313,6 +326,100 @@ struct MobileShellView: View {
       navigation.clearInspectedTask()
     }
     model.dismissInspector(owner: inspectorOwner)
+  }
+
+  private var mobileProSection: some View {
+    Section {
+      LabeledContent(L10n.string("Status")) {
+        Label(mobileProStatusLabel, systemImage: mobileProStatusSymbol)
+          .foregroundStyle(mobileProStatusColor)
+      }
+
+      if case .unavailable = model.proEntitlement.storeAvailability {
+        Text(
+          L10n.string(
+            "App Store unavailable. Any previously verified Pro access remains active offline."
+          )
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+
+      Button {
+        model.presentProUpgrade()
+      } label: {
+        Label(
+          model.isProUnlocked
+            ? L10n.string("View Pro Status") : L10n.string("Upgrade to Pro"),
+          systemImage: "sparkles"
+        )
+      }
+
+      Button {
+        Task {
+          await model.proEntitlement.restorePurchases()
+        }
+      } label: {
+        HStack(spacing: 8) {
+          if model.proEntitlement.isRestoring {
+            ProgressView()
+          }
+          Text(L10n.string("Restore Purchases"))
+        }
+      }
+      .disabled(model.proEntitlement.isRestoring || model.proEntitlement.isPurchasing)
+
+      if model.proEntitlement.feedback.message != nil {
+        MobileProFeedbackLabel(feedback: model.proEntitlement.feedback)
+      }
+    } header: {
+      Text(L10n.string("PurePT Mobile Pro"))
+    } footer: {
+      Text(
+        L10n.string(
+          "One-time purchase for iPhone and iPad. Single-server management and all PT safety "
+            + "features stay free."
+        )
+      )
+    }
+  }
+
+  private var mobileProStatusLabel: String {
+    switch model.proEntitlement.snapshot.status {
+    case .pro:
+      return L10n.string("Pro Unlocked")
+    case .pendingApproval:
+      return L10n.string("Pending Approval")
+    case .revoked:
+      return L10n.string("Access Revoked")
+    case .free:
+      return L10n.string("Free")
+    }
+  }
+
+  private var mobileProStatusSymbol: String {
+    switch model.proEntitlement.snapshot.status {
+    case .pro:
+      return "checkmark.seal.fill"
+    case .pendingApproval:
+      return "clock.badge.questionmark"
+    case .revoked:
+      return "exclamationmark.triangle.fill"
+    case .free:
+      return "person.crop.circle"
+    }
+  }
+
+  private var mobileProStatusColor: Color {
+    switch model.proEntitlement.snapshot.status {
+    case .pro:
+      return MobileTheme.successForeground.color(for: colorScheme)
+    case .pendingApproval, .revoked:
+      return MobileTheme.warningForeground.color(for: colorScheme)
+    case .free:
+      return .secondary
+    }
   }
 
   private var appearanceSection: some View {
@@ -374,6 +481,103 @@ struct MobileShellView: View {
         Button(L10n.string("Retry Loading Server")) {
           model.reloadSavedServer()
         }
+      }
+    }
+
+    if model.needsFreeServerSelection {
+      Section {
+        VStack(alignment: .leading, spacing: 6) {
+          Label(
+            L10n.format(
+              "All %lld Saved Servers Preserved",
+              model.savedProfiles.count
+            ),
+            systemImage: "server.rack"
+          )
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+          Text(
+            L10n.string(
+              "Mobile Pro is not currently active. Choose one server below to keep using on "
+                + "Free, or restore Pro to switch freely without reconfiguring."
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+
+        ForEach(model.savedProfiles, id: \.profile.id) { entry in
+          Button {
+            model.selectSavedServer(id: entry.profile.id)
+          } label: {
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(entry.profile.name)
+                  .font(.subheadline.weight(.medium))
+                  .foregroundStyle(.primary)
+                Text(entry.redactedEndpoint)
+                  .font(.caption2.monospaced())
+                  .foregroundStyle(.secondary)
+              }
+              Spacer()
+              if entry.profile.id == model.savedServer?.profile.id {
+                Image(systemName: "checkmark.circle.fill")
+                  .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
+              } else {
+                Image(systemName: "circle")
+                  .foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
+
+        Button {
+          model.presentProUpgrade(for: .multipleServers)
+        } label: {
+          Label(L10n.string("Upgrade to Pro"), systemImage: "sparkles")
+        }
+        Button {
+          Task {
+            await model.proEntitlement.restorePurchases()
+          }
+        } label: {
+          Label(L10n.string("Restore Purchases"), systemImage: "arrow.clockwise")
+        }
+        .disabled(model.proEntitlement.isRestoring || model.proEntitlement.isPurchasing)
+
+        if model.proEntitlement.feedback.message != nil {
+          MobileProFeedbackLabel(feedback: model.proEntitlement.feedback)
+        }
+      } header: {
+        Text(L10n.string("Choose Active Free Server"))
+      }
+    } else if model.isProUnlocked && model.savedProfiles.count > 1 {
+      Section {
+        ForEach(model.savedProfiles, id: \.profile.id) { entry in
+          Button {
+            model.selectSavedServer(id: entry.profile.id)
+          } label: {
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(entry.profile.name)
+                  .font(.subheadline.weight(.medium))
+                  .foregroundStyle(.primary)
+                Text(entry.redactedEndpoint)
+                  .font(.caption2.monospaced())
+                  .foregroundStyle(.secondary)
+              }
+              Spacer()
+              if entry.profile.id == model.savedServer?.profile.id {
+                Image(systemName: "checkmark.circle.fill")
+                  .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
+              }
+            }
+          }
+        }
+      } header: {
+        Text(L10n.string("Saved Servers"))
       }
     }
 
@@ -473,14 +677,23 @@ struct MobileShellView: View {
 
       Section(L10n.string("Manage Server")) {
         Button {
+          if model.requestProFeature(.multipleServers) {
+            editorPresentation = .addAdditional
+          }
+        } label: {
+          Label(L10n.string("Add Another Server"), systemImage: "plus.circle")
+        }
+        Button {
           editorPresentation = .edit(saved)
         } label: {
           Label(L10n.string("Edit Server"), systemImage: "pencil")
         }
-        Button {
-          editorPresentation = .replace(saved)
-        } label: {
-          Label(L10n.string("Replace Server"), systemImage: "arrow.triangle.2.circlepath")
+        if model.savedProfiles.count == 1 {
+          Button {
+            editorPresentation = .replace(saved)
+          } label: {
+            Label(L10n.string("Replace Server"), systemImage: "arrow.triangle.2.circlepath")
+          }
         }
         Button(role: .destructive) {
           removalTarget = saved.profile.id

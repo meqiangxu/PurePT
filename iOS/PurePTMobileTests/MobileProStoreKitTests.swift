@@ -1,0 +1,438 @@
+import Foundation
+import PurePTCore
+import StoreKit
+import StoreKitTest
+import Testing
+
+@testable import PurePTMobile
+
+@Suite("PurePTMobile StoreKit 2", .serialized)
+struct MobileProStoreKitTests {
+  private final class IsolatedDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    override func object(forKey key: String) -> Any? {
+      lock.withLock { values[key] }
+    }
+
+    override func set(_ value: Any?, forKey key: String) {
+      lock.withLock { values[key] = value }
+    }
+
+    override func removeObject(forKey key: String) {
+      lock.withLock { values[key] = nil }
+    }
+  }
+
+  private static func configURL(named name: String) throws -> URL {
+    let bundle = Bundle(for: BundleToken.self)
+    if let direct = bundle.url(forResource: name, withExtension: "storekit") {
+      return direct
+    }
+    throw CocoaError(.fileNoSuchFile)
+  }
+
+  private final class BundleToken {}
+
+  private static func makeSession(configName: String = "PurePTMobile") throws -> SKTestSession {
+    let url = try configURL(named: configName)
+    let session = try SKTestSession(contentsOf: url)
+    session.resetToDefaultState()
+    session.clearTransactions()
+    session.disableDialogs = true
+    return session
+  }
+
+  private static func makeStore() throws -> (PurePTStore, InMemoryCredentialStore) {
+    let defaults = try #require(IsolatedDefaults(suiteName: nil))
+    let credentials = InMemoryCredentialStore()
+    return (PurePTStore(userDefaults: defaults, credentialStore: credentials), credentials)
+  }
+
+  private static func makeMirror() throws -> MobileProEntitlementMirror {
+    let defaults = try #require(IsolatedDefaults(suiteName: nil))
+    return MobileProEntitlementMirror(defaultsBox: UserDefaultsBox(defaults))
+  }
+
+  @Test("StoreKit 2 loads localized pricing for US and China storefronts")
+  @MainActor
+  func testLocalizedStorefrontPricing() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    session.storefront = "USA"
+    session.locale = Locale(identifier: "en_US")
+
+    let (store, _) = try Self.makeStore()
+    let controller = MobileProEntitlementController(
+      store: store,
+      storeClient: StoreKitMobileProClient()
+    )
+    await controller.loadProduct()
+    let usProduct = try #require(controller.product)
+    #expect(usProduct.id == MobileProProductCatalog.productID)
+    #expect(usProduct.price == MobileProProductCatalog.unitedStatesPricing.launchPrice)
+    #expect(usProduct.displayPrice.contains("2.99"))
+
+    session.storefront = "CHN"
+    session.locale = Locale(identifier: "zh_CN")
+    await controller.loadProduct()
+    let cnProduct = try #require(controller.product)
+    #expect(cnProduct.id == MobileProProductCatalog.productID)
+    #expect(!cnProduct.displayPrice.isEmpty)
+  }
+
+  @Test("Purchase, reinstall restore, and standard price change honor launch purchase")
+  @MainActor
+  func testPurchaseRestoreAndPriceChange() async throws {
+    let session = try Self.makeSession(configName: "PurePTMobile")
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+
+    let (store, _) = try Self.makeStore()
+    let mirror = try Self.makeMirror()
+    let controller = MobileProEntitlementController(
+      store: store,
+      storeClient: StoreKitMobileProClient(),
+      sharedMirror: mirror
+    )
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    await controller.loadProduct()
+    #expect(controller.product?.displayPrice.contains("2.99") == true)
+
+    await controller.purchase()
+    #expect(controller.isProUnlocked)
+    #expect(controller.feedback == .purchased)
+    #expect(mirror.loadSnapshot()?.isProUnlocked == true)
+
+    // Simulate reinstall / iPad restore with fresh local store and mirror.
+    let (freshStore, _) = try Self.makeStore()
+    let freshMirror = try Self.makeMirror()
+    let restored = MobileProEntitlementController(
+      store: freshStore,
+      storeClient: StoreKitMobileProClient(),
+      sharedMirror: freshMirror
+    )
+    #expect(!restored.isProUnlocked)
+    await restored.restorePurchases()
+    #expect(restored.isProUnlocked)
+    #expect(restored.feedback == .restored)
+    #expect(freshMirror.loadSnapshot()?.isProUnlocked == true)
+
+    // Verify standard price configuration updates displayPrice while honoring the launch purchase.
+    let standardURL = try Self.configURL(named: "PurePTMobileStandardPrice")
+    let standardSession = try SKTestSession(contentsOf: standardURL)
+    standardSession.disableDialogs = true
+    defer {
+      standardSession.clearTransactions()
+      standardSession.resetToDefaultState()
+    }
+    let afterPriceChange = MobileProEntitlementController(
+      store: freshStore,
+      storeClient: StoreKitMobileProClient(),
+      sharedMirror: freshMirror
+    )
+    await afterPriceChange.loadProduct()
+    await afterPriceChange.refreshEntitlements()
+    #expect(afterPriceChange.product?.displayPrice.contains("5.99") == true)
+    #expect(afterPriceChange.isProUnlocked)
+  }
+
+  @Test("Ask to Buy pending purchase unlocks after approval and allows retry after decline")
+  @MainActor
+  func testAskToBuyPendingApproval() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    session.askToBuyEnabled = true
+
+    let (store, _) = try Self.makeStore()
+    let mirror = try Self.makeMirror()
+    let controller = MobileProEntitlementController(
+      store: store,
+      storeClient: StoreKitMobileProClient(),
+      sharedMirror: mirror
+    )
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+
+    await controller.purchase()
+    #expect(controller.snapshot.isPendingApproval)
+    #expect(!controller.isProUnlocked)
+
+    let pendingTx = try #require(session.allTransactions().first)
+    try session.approveAskToBuyTransaction(identifier: pendingTx.identifier)
+    for _ in 0..<80 where !controller.isProUnlocked {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(controller.isProUnlocked)
+    #expect(mirror.loadSnapshot()?.isProUnlocked == true)
+  }
+
+  @Test("Ask to Buy decline preserves Free and allows retrying purchase")
+  @MainActor
+  func testAskToBuyDeclineAllowsRetry() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    // Ensure any approved transaction from the prior test has drained from StoreKitTest.
+    for _ in 0..<40 {
+      var hasActive = false
+      for await result in Transaction.currentEntitlements {
+        if case .verified(let tx) = result, tx.productID == MobileProProductCatalog.productID {
+          hasActive = true
+          await tx.finish()
+        }
+      }
+      if !hasActive { break }
+      session.clearTransactions()
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    session.askToBuyEnabled = true
+
+    let (store, _) = try Self.makeStore()
+    let mirror = try Self.makeMirror()
+    let controller = MobileProEntitlementController(
+      store: store,
+      storeClient: StoreKitMobileProClient(),
+      sharedMirror: mirror
+    )
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+
+    await controller.purchase()
+    #expect(controller.snapshot.isPendingApproval)
+    #expect(!controller.isProUnlocked)
+
+    let declinedTx = try #require(session.allTransactions().first)
+    try session.declineAskToBuyTransaction(identifier: declinedTx.identifier)
+    await controller.refreshEntitlements()
+    #expect(!controller.isProUnlocked)
+    #expect(mirror.loadSnapshot()?.isProUnlocked != true)
+
+    // Remove the declined stub entry (StoreKitTest returns ASDServerErrorDomain 2010 otherwise)
+    // and retry purchasing without requiring Restore Purchases.
+    try session.deleteTransaction(identifier: declinedTx.identifier)
+    session.askToBuyEnabled = false
+    await controller.purchase()
+    #expect(controller.isProUnlocked)
+    #expect(controller.feedback == .purchased)
+    #expect(mirror.loadSnapshot()?.isProUnlocked == true)
+  }
+
+  @Test("Interrupted purchase recovers via Transaction.updates after issue resolution")
+  @MainActor
+  func testInterruptedPurchaseRecovery() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    session.interruptedPurchasesEnabled = true
+
+    let (store, _) = try Self.makeStore()
+    let controller = MobileProEntitlementController(
+      store: store,
+      storeClient: StoreKitMobileProClient()
+    )
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+
+    await controller.purchase()
+    #expect(!controller.isProUnlocked)
+
+    let tx = try #require(session.allTransactions().first)
+    try session.resolveIssueForTransaction(identifier: tx.identifier)
+    for _ in 0..<80 where !controller.isProUnlocked {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(controller.isProUnlocked)
+  }
+
+  @Test("Refund reports verified revocation separately from offline store unavailability")
+  @MainActor
+  func testRefundVsOfflineAvailability() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    let (store, _) = try Self.makeStore()
+    let mirror = try Self.makeMirror()
+    let controller = MobileProEntitlementController(
+      store: store,
+      storeClient: StoreKitMobileProClient(),
+      sharedMirror: mirror
+    )
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    await controller.purchase()
+    #expect(controller.isProUnlocked)
+
+    // Simulate offline StoreKit error: must preserve Pro and mark store unavailable.
+    try await session.setSimulatedError(
+      .generic(.networkError(URLError(.notConnectedToInternet))),
+      forAPI: .loadProducts
+    )
+    await controller.loadProduct()
+    #expect(controller.isProUnlocked)
+    #expect(!controller.snapshot.isVerifiedRevocation)
+    guard case .unavailable = controller.storeAvailability else {
+      Issue.record("Expected storeAvailability .unavailable when offline")
+      return
+    }
+
+    // Clear simulated error and refund the transaction: must transition to verified revocation.
+    try await session.setSimulatedError(nil, forAPI: .loadProducts)
+    let tx = try #require(session.allTransactions().first)
+    try session.refundTransaction(identifier: tx.identifier)
+    for _ in 0..<80 where !controller.snapshot.isVerifiedRevocation {
+      await controller.refreshEntitlements()
+      if controller.snapshot.isVerifiedRevocation {
+        break
+      }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(!controller.isProUnlocked)
+    #expect(controller.snapshot.isVerifiedRevocation)
+    #expect(controller.storeAvailability == .available)
+    #expect(mirror.loadSnapshot()?.isVerifiedRevocation == true)
+  }
+
+  @Test("Free -> Pro -> Revoked -> Restored preserves profiles and keeps safety ungated")
+  @MainActor
+  func testMobileShellModelLifecycleAcrossTiers() async throws {
+    let (store, credentials) = try Self.makeStore()
+    let mirror = try Self.makeMirror()
+    let stubClient = StubMobileProStoreClient()
+    let env = MobileAppEnvironment.stub(
+      backend: StubTorrentBackend(),
+      store: store,
+      proStoreClient: stubClient,
+      sharedEntitlementMirror: mirror
+    )
+    let model = MobileShellModel(environment: env)
+    defer { model.transferBrowser.stopPolling() }
+
+    // On Free, first server succeeds and second server gates to the paywall.
+    let firstDraft = ServerEndpointDraft(
+      name: "NAS One",
+      host: "192.168.1.11",
+      password: "secret-one"
+    )
+    let first = try await model.saveServer(draft: firstDraft, mode: .add).get().state.profile
+    let secondDraft = ServerEndpointDraft(
+      name: "NAS Two",
+      host: "192.168.1.12",
+      password: "secret-two"
+    )
+    #expect(!model.requestProFeature(.multipleServers))
+    #expect(model.isPaywallPresented)
+    model.dismissProUpgrade()
+
+    // Unlock Pro and add the second server.
+    await model.proEntitlement.purchase()
+    #expect(model.isProUnlocked)
+    let second = try await model.saveAdditionalServer(draft: secondDraft).get().state.profile
+    #expect(model.savedProfiles.count == 2)
+    #expect(credentials.snapshot()[first.id] == "secret-one")
+    #expect(credentials.snapshot()[second.id] == "secret-two")
+
+    // Revoke Pro: both profiles and credentials survive, user picks one Free server.
+    let revokedTx = MobileProTransactionRecord(
+      productID: MobileProProductCatalog.productID,
+      transactionID: 1,
+      originalTransactionID: 1,
+      purchaseDate: Date(timeIntervalSince1970: 1_750_000_000),
+      revocationDate: Date(timeIntervalSince1970: 1_750_001_000),
+      revocationReason: .other
+    )
+    model.proEntitlement.startObservingTransactions()
+    defer { model.proEntitlement.stopObservingTransactions() }
+    try await Task.sleep(for: .milliseconds(25))
+    await stubClient.emitUpdate(.verified(revokedTx))
+    for _ in 0..<40 where model.isProUnlocked {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(!model.isProUnlocked)
+    #expect(model.needsFreeServerSelection)
+    #expect(model.savedProfiles.count == 2)
+    #expect(model.selectSavedServer(id: first.id))
+    #expect(model.savedServer?.profile.id == first.id)
+    #expect(model.makeSafetyGuard().purchaseState == .revokedPro)
+    #expect(model.makeSafetyGuard().ptSafeModeEnabled == model.ptSafeModeEnabled)
+    #expect(model.proEntitlement.snapshot.hasAccess(to: .manualImport))
+    #expect(model.proEntitlement.snapshot.hasAccess(to: .ptSafeMode))
+    #expect(model.proEntitlement.snapshot.hasAccess(to: .hitAndRunProtection))
+    #expect(credentials.snapshot()[first.id] == "secret-one")
+    #expect(credentials.snapshot()[second.id] == "secret-two")
+  }
+
+  @Test("StoreKit fixtures validate pricing, localizations, and app-bundle isolation")
+  func testStoreKitConfigurationFixturesAndBundleIsolation() throws {
+    let fixtures: [(name: String, expectedPrice: String)] = [
+      ("PurePTMobile", "2.99"),
+      ("PurePTMobileStandardPrice", "5.99"),
+    ]
+    for fixture in fixtures {
+      #expect(Bundle.main.url(forResource: fixture.name, withExtension: "storekit") == nil)
+      let url = try Self.configURL(named: fixture.name)
+      let data = try Data(contentsOf: url)
+      let root = try #require(
+        JSONSerialization.jsonObject(with: data) as? [String: Any]
+      )
+      let products = try #require(root["products"] as? [[String: Any]])
+      #expect(products.count == 1)
+      let product = try #require(products.first)
+      #expect(product["productID"] as? String == MobileProProductCatalog.productID)
+      #expect(product["type"] as? String == "NonConsumable")
+      #expect(product["displayPrice"] as? String == fixture.expectedPrice)
+      let localizations = try #require(product["localizations"] as? [[String: Any]])
+      let locales = Set(localizations.compactMap { $0["locale"] as? String })
+      #expect(locales == ["en_US", "es_ES", "zh_CN"])
+    }
+  }
+
+  @Test("Mobile Pro UI and error strings localize across English, Spanish, and Chinese")
+  func testMobileProLocalization() {
+    let keys = [
+      "PurePT Mobile Pro",
+      "Upgrade to Pro",
+      "View Pro Status",
+      "Restore Purchases",
+      "Pro Unlocked",
+      "Pending Approval",
+      "Access Revoked",
+      "App Store Unavailable",
+      "Included in Mobile Pro",
+      "Always Free",
+      "Add Another Server",
+      "Choose Active Free Server",
+      "Unlock Mobile Pro — %@",
+      "All %lld Saved Servers Preserved",
+    ]
+    for mode in [AppLanguageMode.spanish, .simplifiedChinese] {
+      L10n.withLanguageMode(mode) {
+        for key in keys {
+          let translated = L10n.string(key)
+          if key != "PurePT Mobile Pro" {
+            #expect(translated != key, "Untranslated key '\(key)' for \(mode)")
+          }
+        }
+        #expect(L10n.format("Unlock Mobile Pro — %@", "$2.99").contains("$2.99"))
+        #expect(L10n.format("All %lld Saved Servers Preserved", 3).contains("3"))
+      }
+    }
+  }
+}

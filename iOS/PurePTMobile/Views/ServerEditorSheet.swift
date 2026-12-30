@@ -4,6 +4,7 @@ import SwiftUI
 /// Presentation mode for `ServerEditorSheet`.
 enum ServerEditorPresentation: Identifiable, Equatable {
   case add
+  case addAdditional
   case edit(SavedServerState)
   case replace(SavedServerState)
 
@@ -11,6 +12,8 @@ enum ServerEditorPresentation: Identifiable, Equatable {
     switch self {
     case .add:
       return "add"
+    case .addAdditional:
+      return "add-additional"
     case .edit(let state):
       return "edit-\(state.profile.id.uuidString)"
     case .replace(let state):
@@ -21,6 +24,7 @@ enum ServerEditorPresentation: Identifiable, Equatable {
   var title: String {
     switch self {
     case .add: return L10n.string("Add Server")
+    case .addAdditional: return L10n.string("Add Another Server")
     case .edit: return L10n.string("Edit Server")
     case .replace: return L10n.string("Replace Server")
     }
@@ -34,7 +38,7 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var saveButtonTitle: String {
     switch self {
-    case .add: return L10n.string("Add Server")
+    case .add, .addAdditional: return L10n.string("Add Server")
     case .edit: return L10n.string("Save")
     case .replace: return L10n.string("Replace")
     }
@@ -42,7 +46,7 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var saveMode: SingleServerSaveMode {
     switch self {
-    case .add:
+    case .add, .addAdditional:
       return .add
     case .edit(let state):
       return .edit(existingID: state.profile.id)
@@ -53,14 +57,14 @@ enum ServerEditorPresentation: Identifiable, Equatable {
 
   var expectedProfile: ServerProfile? {
     switch self {
-    case .add: return nil
+    case .add, .addAdditional: return nil
     case .edit(let state), .replace(let state): return state.profile
     }
   }
 
   var initialDraft: ServerEndpointDraft {
     switch self {
-    case .add, .replace:
+    case .add, .addAdditional, .replace:
       return ServerEndpointDraft()
     case .edit(let state):
       return ServerEndpointDraft(
@@ -406,12 +410,17 @@ struct ServerEditorSheet: View {
     isSaving = true
     defer { isSaving = false }
 
-    let result = await model.saveServer(
-      draft: draft,
-      mode: presentation.saveMode,
-      expectedProfile: presentation.expectedProfile,
-      verifyConnection: true
-    )
+    let result: Result<SavedServerResult, SingleServerSaveError>
+    if presentation == .addAdditional {
+      result = await model.saveAdditionalServer(draft: draft, verifyConnection: true)
+    } else {
+      result = await model.saveServer(
+        draft: draft,
+        mode: presentation.saveMode,
+        expectedProfile: presentation.expectedProfile,
+        verifyConnection: true
+      )
+    }
     switch result {
     case .success:
       dismiss()

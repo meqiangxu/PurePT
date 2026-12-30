@@ -63,6 +63,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let updateCheckFrequency = "PurePT.updateCheckFrequency"
   /// Persisted onboarding completion toggle.
   public static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
+  /// Persisted credential-free Mobile Pro entitlement snapshot.
+  public static let mobileProEntitlementSnapshot = "PurePT.mobileProEntitlementSnapshot"
 }
 
 /// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
@@ -639,9 +641,22 @@ public struct PurePTStore: Sendable {
         try credentialStore.deletePassword(for: id)
       }
     case .remove(let id):
-      if profiles.count == 1, profiles.first?.id == id, try !hasStoredCredential(for: id) {
-        defaults.removeObject(forKey: AppPersistenceKeys.profiles)
-        defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+      if let removeIndex = profiles.firstIndex(where: { $0.id == id }),
+        try !hasStoredCredential(for: id)
+      {
+        var updated = profiles
+        updated.remove(at: removeIndex)
+        if updated.isEmpty {
+          defaults.removeObject(forKey: AppPersistenceKeys.profiles)
+          defaults.removeObject(forKey: AppPersistenceKeys.selectedProfileID)
+        } else {
+          let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(
+            in: updated, excluding: id)
+          try saveProfiles(updated, pendingMigrationIDs: pendingMigrationIDs)
+          if selectedProfileID() == id, let next = updated.first {
+            setSelectedProfileID(next.id)
+          }
+        }
       }
     }
     finishMembershipChange()
@@ -663,8 +678,8 @@ public struct PurePTStore: Sendable {
     let defaults = defaultsBox.defaults
     guard let data = defaults.data(forKey: Self.pendingEditKey) else { return }
     let edit = try JSONDecoder().decode(PendingEdit.self, from: data)
-    let profiles = try loadPersistedProfilesStrict()
-    guard profiles.count == 1, profiles.first?.id == edit.profile.id,
+    var profiles = try loadPersistedProfilesStrict()
+    guard let index = profiles.firstIndex(where: { $0.id == edit.profile.id }),
       edit.stagedPasswordID != edit.profile.id
     else { throw Self.cleanupError }
 
@@ -677,7 +692,10 @@ public struct PurePTStore: Sendable {
       applied = current.isEmpty
     }
     if applied {
-      try saveProfiles([edit.profile])
+      let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(
+        in: profiles, excluding: edit.profile.id)
+      profiles[index] = edit.profile
+      try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)
     }
     // A committed profile remains usable while cleanup is retried. Never overwrite a live journal.
     do {
@@ -698,20 +716,27 @@ public struct PurePTStore: Sendable {
   }
 
   private func editSingleServer(
-    _ original: ServerProfile, with candidate: ServerProfile, migratingLegacyPassword: Bool
+    _ original: ServerProfile,
+    with candidate: ServerProfile,
+    in profiles: [ServerProfile],
+    at index: Int,
+    migratingLegacyPassword: Bool
   ) throws {
+    var updatedProfiles = profiles
+    updatedProfiles[index] = candidate
+    let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(
+      in: profiles, excluding: candidate.id)
     if original.password.utf8.elementsEqual(candidate.password.utf8) {
       // A legacy plaintext password still has to migrate before metadata can be scrubbed.
       if migratingLegacyPassword {
         try credentialStore.savePassword(candidate.password, for: candidate.id)
       }
-      try saveProfiles([candidate])
+      try saveProfiles(updatedProfiles, pendingMigrationIDs: pendingMigrationIDs)
       return
     }
     let defaults = defaultsBox.defaults
     let edit = PendingEdit(
       profile: candidate, stagedPasswordID: candidate.password.isEmpty ? nil : UUID())
-    let data = try JSONEncoder().encode([candidate])
     defaults.set(try JSONEncoder().encode(edit), forKey: Self.pendingEditKey)
     guard defaults.synchronize() else {
       defaults.removeObject(forKey: Self.pendingEditKey)
@@ -733,7 +758,7 @@ public struct PurePTStore: Sendable {
       throw PurePTStoreError.credentialSaveFailed(
         profileName: original.name, detail: error.localizedDescription)
     }
-    defaults.set(data, forKey: AppPersistenceKeys.profiles)
+    try saveProfiles(updatedProfiles, pendingMigrationIDs: pendingMigrationIDs)
     // The edit is committed. Retain the journal if temporary credential cleanup needs a retry.
     try? clearPendingEdit(edit)
   }
@@ -755,21 +780,33 @@ public struct PurePTStore: Sendable {
     switch mode {
     case .add:
       guard profiles.isEmpty else { throw changed }
-    case .edit(let id), .replace(let id):
-      guard profiles.count == 1, let current = profiles.first, current.id == id,
+    case .edit(let id):
+      guard let index = profiles.firstIndex(where: { $0.id == id }),
         let expected = existingProfile
       else { throw changed }
+      let current = profiles[index]
       // Empty is a real password snapshot. A failed read must throw, never compare as empty.
       let stored = try loadingCredentialIfNeeded(for: current)
       guard stored == expected, stored.password.utf8.elementsEqual(expected.password.utf8),
         credentialUpdate != .keep || stored.password.utf8.elementsEqual(candidate.password.utf8)
       else { throw changed }
-      if case .edit = mode {
-        try editSingleServer(
-          stored, with: candidate, migratingLegacyPassword: !current.password.isEmpty)
-        setSelectedProfileID(candidate.id)
-        return
-      }
+      try editSingleServer(
+        stored,
+        with: candidate,
+        in: profiles,
+        at: index,
+        migratingLegacyPassword: !current.password.isEmpty
+      )
+      setSelectedProfileID(candidate.id)
+      return
+    case .replace(let id):
+      guard profiles.count == 1, let current = profiles.first, current.id == id,
+        let expected = existingProfile
+      else { throw changed }
+      let stored = try loadingCredentialIfNeeded(for: current)
+      guard stored == expected, stored.password.utf8.elementsEqual(expected.password.utf8),
+        credentialUpdate != .keep || stored.password.utf8.elementsEqual(candidate.password.utf8)
+      else { throw changed }
     }
 
     if case .replace = mode {
@@ -788,6 +825,43 @@ public struct PurePTStore: Sendable {
       setSelectedProfileID(candidate.id)
       if !candidate.password.isEmpty { finishMembershipChange() }
     }
+  }
+
+  /// Appends a new server profile without disturbing existing profiles or their credentials.
+  func appendServerProfile(_ candidate: ServerProfile) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    try recoverMembershipChange()
+    try recoverPendingEdit()
+    let profiles = try loadPersistedProfilesStrict()
+    guard !profiles.contains(where: { $0.id == candidate.id }) else {
+      throw SingleServerSaveError.persistenceFailed(
+        L10n.string("The server configuration changed while testing. Please try again.")
+      )
+    }
+    if !candidate.password.isEmpty {
+      try beginMembershipChange(.add(candidate.id))
+    }
+    do {
+      try upsertProfile(candidate, credentialUpdate: .set)
+    } catch let error as PurePTStoreError {
+      if case .credentialSaveFailed = error { finishMembershipChange() }
+      throw error
+    }
+    setSelectedProfileID(candidate.id)
+    if !candidate.password.isEmpty { finishMembershipChange() }
+  }
+
+  /// Selects an existing persisted server profile without mutating profiles or credentials.
+  func selectStoredProfile(id: UUID) throws -> ServerProfile {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let profiles = try loadPersistedProfilesStrict()
+    guard let matched = profiles.first(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(id.uuidString)
+    }
+    setSelectedProfileID(matched.id)
+    return matched
   }
 
   /// Flush the profile choice before deleting either password, including on rollback.
@@ -858,12 +932,12 @@ public struct PurePTStore: Sendable {
     }
     try finishPendingReplacement()
     let target = profiles[removeIndex]
-    if profiles.count == 1 { try beginMembershipChange(.remove(id)) }
+    try beginMembershipChange(.remove(id))
 
     do {
       try credentialStore.deletePassword(for: id)
     } catch {
-      if profiles.count == 1 { finishMembershipChange() }
+      finishMembershipChange()
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw PurePTStoreError.credentialDeleteFailed(
         profileName: target.name,
@@ -882,6 +956,7 @@ public struct PurePTStore: Sendable {
       if selectedProfileID() == id, let next = profiles.first {
         setSelectedProfileID(next.id)
       }
+      finishMembershipChange()
     }
   }
 
@@ -1334,6 +1409,40 @@ public struct PurePTStore: Sendable {
   /// Persists the selected appearance mode raw value.
   public func setAppearanceModeRawValue(_ rawValue: String) {
     defaultsBox.defaults.set(rawValue, forKey: AppPersistenceKeys.appearanceMode)
+  }
+
+  /// Loads the persisted credential-free Mobile Pro entitlement snapshot, if available.
+  public func loadMobileProEntitlementSnapshot() -> MobileProEntitlementSnapshot? {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard
+      let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
+    else {
+      return nil
+    }
+    return try? JSONDecoder().decode(MobileProEntitlementSnapshot.self, from: data)
+  }
+
+  /// Persists the credential-free Mobile Pro entitlement snapshot.
+  public func saveMobileProEntitlementSnapshot(_ snapshot: MobileProEntitlementSnapshot) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(snapshot)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
+  }
+
+  /// Removes any persisted Mobile Pro entitlement snapshot.
+  public func clearMobileProEntitlementSnapshot() {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
   }
 
   /// Loads all persisted server profiles strictly, throwing if the stored JSON is corrupt.
