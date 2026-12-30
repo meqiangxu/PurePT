@@ -40,6 +40,11 @@ public struct SavedServerState: Equatable, Sendable {
   public let hasStoredPassword: Bool
   /// Optional redacted warning if Keychain credentials failed to load on launch.
   public let credentialLoadWarning: String?
+  /// Redacted display name that leaves the editable profile unchanged.
+  public var redactedName: String {
+    MobileTorrentImporter.displayText(profile.name, secrets: [profile.password])
+  }
+
   /// Strictly redacted RPC/API endpoint display string.
   public let redactedEndpoint: String
 

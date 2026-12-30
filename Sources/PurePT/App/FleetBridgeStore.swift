@@ -20,9 +20,17 @@ final class FleetBridgeStore {
   var fleetBrowserRateRevision: UInt64 = 0
   var trackerProfilesRevision: UInt64 = 0
   var pendingJumpTarget: PendingFleetJumpTarget?
+  var isFleetBatchSheetPresented: Bool = false
+  var activeFleetBatchPreview: FleetBatchPreview?
+  var activeFleetBatchResult: FleetBatchExecutionResult?
+  var isFleetBatchRunning: Bool = false
+  var isFleetBatchReconciling: Bool = false
+  var fleetBatchRetryBlockedMessage: String?
 
   @ObservationIgnored let fleetMonitor: FleetMonitor
   @ObservationIgnored var fleetControlTask: Task<Void, Never>?
+  @ObservationIgnored var fleetBatchExecutionTask: Task<FleetBatchExecutionResult, Never>?
+  @ObservationIgnored var fleetBatchPrepareGeneration: UInt64 = 0
   @ObservationIgnored var hasConfiguredFleetMonitorCallback: Bool = false
   @ObservationIgnored var cachedActiveFleetSummaries: [FleetTorrentSummary]?
   @ObservationIgnored var activeFleetSummariesGeneration: UInt64 = 0

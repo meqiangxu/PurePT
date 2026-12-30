@@ -514,7 +514,7 @@ struct MobileShellView: View {
           } label: {
             HStack {
               VStack(alignment: .leading, spacing: 2) {
-                Text(entry.profile.name)
+                Text(entry.redactedName)
                   .font(.subheadline.weight(.medium))
                   .foregroundStyle(.primary)
                 Text(entry.redactedEndpoint)
@@ -561,7 +561,7 @@ struct MobileShellView: View {
           } label: {
             HStack {
               VStack(alignment: .leading, spacing: 2) {
-                Text(entry.profile.name)
+                Text(entry.redactedName)
                   .font(.subheadline.weight(.medium))
                   .foregroundStyle(.primary)
                 Text(entry.redactedEndpoint)
@@ -583,7 +583,7 @@ struct MobileShellView: View {
 
     if let saved = model.savedServer {
       Section(L10n.string("Connected Server")) {
-        LabeledContent(L10n.string("Name"), value: saved.profile.name)
+        LabeledContent(L10n.string("Name"), value: saved.redactedName)
         LabeledContent(L10n.string("Engine"), value: saved.profile.engine.displayName)
         LabeledContent(L10n.string("Endpoint")) {
           Text(saved.redactedEndpoint)

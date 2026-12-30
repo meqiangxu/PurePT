@@ -233,29 +233,36 @@ struct MobileProStoreKitTests {
     // both the session and the same entitlement query used by the app to stay empty.
     let client = StoreKitMobileProClient()
     let clock = ContinuousClock()
-    let deadline = clock.now + .seconds(4)
-    var emptySince = clock.now
-    while true {
-      let status = try await client.currentEntitlementStatus(
-        productID: MobileProProductCatalog.productID)
-      if session.allTransactions().isEmpty && status == .notEntitled {
-        if clock.now - emptySince >= .milliseconds(250) { break }
-      } else {
-        session.clearTransactions()
-        emptySince = clock.now
+    func waitForEmptyStore() async throws {
+      let deadline = clock.now + .seconds(4)
+      var emptySince = clock.now
+      while true {
+        let status = try await client.currentEntitlementStatus(
+          productID: MobileProProductCatalog.productID)
+        if session.allTransactions().isEmpty && status == .notEntitled {
+          if clock.now - emptySince >= .milliseconds(250) { break }
+        } else {
+          session.clearTransactions()
+          emptySince = clock.now
+        }
+        try #require(clock.now < deadline, "StoreKitTest did not reset the test transaction")
+        try await Task.sleep(for: .milliseconds(25))
       }
-      try #require(clock.now < deadline, "StoreKitTest did not reset the previous purchase")
-      try await Task.sleep(for: .milliseconds(25))
     }
+    try await waitForEmptyStore()
     session.askToBuyEnabled = true
 
     let (store, _) = try Self.makeStore()
     let mirror = try Self.makeMirror()
     let controller = MobileProEntitlementController(
       store: store,
-      storeClient: StoreKitMobileProClient(),
+      storeClient: client,
       sharedMirror: mirror
     )
+    var unlockedBeforeRetry = false
+    controller.onEntitlementStatusChange = { status in
+      if case .pro = status { unlockedBeforeRetry = true }
+    }
     controller.startObservingTransactions()
     defer { controller.stopObservingTransactions() }
 
@@ -267,14 +274,34 @@ struct MobileProStoreKitTests {
     try #require(requests.count == 1)
     let declinedTx = try #require(requests.first)
     #expect(declinedTx.productIdentifier == MobileProProductCatalog.productID)
+    try #require(declinedTx.pendingAskToBuyConfirmation)
+    try #require(declinedTx.state == .deferred)
     try session.declineAskToBuyTransaction(identifier: declinedTx.identifier)
-    await controller.refreshEntitlements()
+    let declineDeadline = clock.now + .seconds(10)
+    while true {
+      let request = try #require(
+        session.allTransactions().first { $0.identifier == declinedTx.identifier })
+      if !request.pendingAskToBuyConfirmation && request.state == .failed { break }
+      try #require(clock.now < declineDeadline, "StoreKitTest did not finish declining the request")
+      try await Task.sleep(for: .milliseconds(25))
+    }
     #expect(!controller.isProUnlocked)
     #expect(mirror.loadSnapshot()?.isProUnlocked != true)
 
-    // Remove the declined stub entry (StoreKitTest returns ASDServerErrorDomain 2010 otherwise)
-    // and retry purchasing without requiring Restore Purchases.
+    // StoreKitTest can expose the failed stub as a current entitlement or reject
+    // a retry with ASDServerErrorDomain 2010. Remove only that failed request.
+    // Isolate the simulator-only transaction deletion from the live observer.
+    // Resume on the same controller before refreshing or retrying the purchase.
+    controller.stopObservingTransactions()
     try session.deleteTransaction(identifier: declinedTx.identifier)
+    try #require(session.allTransactions().isEmpty)
+    try await waitForEmptyStore()
+    controller.startObservingTransactions()
+    await controller.refreshEntitlements()
+    #expect(!controller.isProUnlocked)
+    #expect(mirror.loadSnapshot()?.isProUnlocked != true)
+    #expect(!unlockedBeforeRetry)
+    controller.onEntitlementStatusChange = nil
     session.askToBuyEnabled = false
     await controller.purchase()
     #expect(controller.isProUnlocked)

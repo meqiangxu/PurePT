@@ -404,17 +404,27 @@ public struct MobileProEntitlementSnapshot: Codable, Equatable, Hashable, Sendab
   /// Timestamp of the last completed StoreKit verification, if any.
   public let lastVerifiedAt: Date?
 
+  /// The prior refunded purchase, if any, while a new Ask to Buy request is pending.
+  public let pendingRefundTransactionID: UInt64?
+
   /// Creates an entitlement snapshot.
   public init(
     schemaVersion: Int = currentSchemaVersion,
     productID: String = MobileProProductCatalog.productID,
     status: MobileProAccessStatus,
-    lastVerifiedAt: Date?
+    lastVerifiedAt: Date?,
+    pendingRefundTransactionID: UInt64? = nil
   ) {
     self.schemaVersion = schemaVersion
     self.productID = productID
     self.status = status
     self.lastVerifiedAt = lastVerifiedAt
+    self.pendingRefundTransactionID = status == .pendingApproval ? pendingRefundTransactionID : nil
+  }
+
+  fileprivate var knownRefundID: UInt64? {
+    if case .revoked(let refund) = status { return refund.transactionID }
+    return pendingRefundTransactionID
   }
 
   /// True when Mobile Pro is currently unlocked by a verified transaction.
@@ -827,6 +837,7 @@ public final class MobileProEntitlementController {
   private var actionID: UInt64 = 0
   private var purchaseRefreshStatus: MobileProAccessStatus?
   private var pendingActionID: UInt64 = 0
+  private var refreshConflict: (id: UInt64, needsConfirmation: Bool)?
   private var deferredRefresh:
     (
       result: MobileProEntitlementCheckResult, generation: EntitlementGeneration, action: UInt64
@@ -884,7 +895,7 @@ public final class MobileProEntitlementController {
     let task = Task { @MainActor [weak self] in
       for await update in stream {
         guard !Task.isCancelled, let self, self.observationID == activeID else { break }
-        self.handleTransactionUpdate(update)
+        await self.handleTransactionUpdate(update)
       }
       if let self, self.observationID == activeID {
         self.isObservingTransactions = false
@@ -922,13 +933,29 @@ public final class MobileProEntitlementController {
   /// Verifies current entitlements silently while keeping offline verified access intact.
   public func refreshEntitlements() async {
     guard !isRefreshing else { return }
+    isRefreshing = true
+    defer {
+      isRefreshing = false
+      refreshConflict = nil
+    }
+    repeat {
+      refreshConflict = nil
+      await performRefresh()
+    } while refreshConflict?.needsConfirmation == true
+      && refreshConflict?.id == snapshot.knownRefundID && !Task.isCancelled
+  }
+
+  private func performRefresh() async {
     let generation = entitlementGeneration
     let action = actionID
-    isRefreshing = true
-    defer { isRefreshing = false }
-
     do {
       let result = try await storeClient.currentEntitlementStatus(productID: productID)
+      // A read started before a possible reversal cannot confirm it. A repeated
+      // refund invalidates only a stale unlock for that same transaction.
+      if let conflict = refreshConflict {
+        if conflict.needsConfirmation && conflict.id == snapshot.knownRefundID { return }
+        if case .entitled(let record) = result, record.transactionID == conflict.id { return }
+      }
       applyCheckResult(result, source: .refresh, generation: generation, action: action)
     } catch let error as MobileProStoreError {
       guard action == actionID, generation == entitlementGeneration else { return }
@@ -1086,11 +1113,30 @@ public final class MobileProEntitlementController {
     case restore
   }
 
-  private func handleTransactionUpdate(_ update: MobileProTransactionUpdate) {
+  private func handleTransactionUpdate(_ update: MobileProTransactionUpdate) async {
     switch update {
     case .verified(let record):
       guard record.productID == productID else { return }
       guard record.isActiveEntitlement || record.revocationDate != nil else { return }
+      if record.transactionID == snapshot.knownRefundID {
+        // A previously active update may arrive after its refund. Only a fresh
+        // entitlement check can establish a reversal for that same transaction.
+        if isRefreshing {
+          refreshConflict = (record.transactionID, record.isActiveEntitlement)
+        }
+        if record.isActiveEntitlement {
+          if !isRefreshing { await refreshEntitlements() }
+          return
+        }
+        // Keep pending checkout feedback without accepting an old unlock
+        // that was deferred while a purchase or restore was in progress.
+        if case .entitled(let cached) = deferredRefresh?.result,
+          cached.transactionID == record.transactionID
+        {
+          deferredRefresh = nil
+        }
+        if snapshot.isPendingApproval || isPurchasing { return }
+      }
       if case .pro(let active) = snapshot.status,
         record.transactionID != active.transactionID, record.purchaseDate < active.purchaseDate
       {
@@ -1137,13 +1183,16 @@ public final class MobileProEntitlementController {
   }
 
   private func supersedesRefund(
-    _ record: MobileProTransactionRecord, since generation: EntitlementGeneration
+    _ record: MobileProTransactionRecord, since generation: EntitlementGeneration,
+    afterSync: Bool = false
   ) -> Bool {
     guard generation.authoritative == entitlementGeneration.authoritative,
       case .revoked(let refund) = snapshot.status
     else { return false }
+    // The newly synced account may have purchased before the old account's refund.
     return record.productID == productID && record.isActiveEntitlement
-      && record.transactionID != refund.transactionID && record.purchaseDate > refund.revocationDate
+      && record.transactionID != refund.transactionID
+      && (afterSync || record.purchaseDate > refund.revocationDate)
   }
 
   // A current check during checkout can verify a refund or a later repurchase.
@@ -1164,7 +1213,8 @@ public final class MobileProEntitlementController {
     generation: EntitlementGeneration, action: UInt64
   ) {
     if generation != entitlementGeneration {
-      guard case .entitled(let record) = result, supersedesRefund(record, since: generation)
+      guard case .entitled(let record) = result,
+        supersedesRefund(record, since: generation, afterSync: source == .restore)
       else { return }
     }
     if source == .refresh {
@@ -1192,6 +1242,12 @@ public final class MobileProEntitlementController {
         feedback = .purchased
       }
     case .revoked(let record):
+      if source == .refresh && snapshot.pendingRefundTransactionID == record.transactionID {
+        // A pending request has no new transaction yet. StoreKit.latest can
+        // still describe the refunded purchase, even after a relaunch.
+        storeAvailability = .available
+        return
+      }
       if isPurchasing {
         purchaseRefreshStatus = .revoked(record)
       }
@@ -1250,7 +1306,8 @@ public final class MobileProEntitlementController {
       schemaVersion: MobileProEntitlementSnapshot.currentSchemaVersion,
       productID: productID,
       status: status,
-      lastVerifiedAt: verifiedAt
+      lastVerifiedAt: verifiedAt,
+      pendingRefundTransactionID: snapshot.knownRefundID
     )
     snapshot = next
     do {

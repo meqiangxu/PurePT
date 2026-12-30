@@ -13,6 +13,7 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
   var restoreResult: MobileProEntitlementCheckResult
   var restoreError: MobileProStoreError?
 
+  private var nextEntitlementResult: MobileProEntitlementCheckResult?
   private var refreshGateContinuation: CheckedContinuation<Void, Never>?
   private var refreshEnteredContinuation: CheckedContinuation<Void, Never>?
   private var pauseNextRefresh = false
@@ -69,7 +70,8 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
     restoreError = error
   }
 
-  func armRefreshGate() {
+  func armRefreshGate(then next: MobileProEntitlementCheckResult? = nil) {
+    nextEntitlementResult = next
     pauseNextRefresh = true
   }
 
@@ -143,7 +145,12 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
       }
     }
     if let entitlementError { throw entitlementError }
-    return entitlementResult
+    let result = entitlementResult
+    if let nextEntitlementResult {
+      entitlementResult = nextEntitlementResult
+      self.nextEntitlementResult = nil
+    }
+    return result
   }
 
   nonisolated func transactionUpdates(
@@ -768,6 +775,163 @@ struct Issue352MobileProEntitlementTests {
     await cached.value
     #expect(controller.snapshot.status == .pendingApproval)
     #expect(controller.feedback == .pendingApproval)
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test("Server picker names are redacted without changing stored profiles")
+  func testServerPickerNames() {
+    let url = "https://tracker.invalid/announce?token=sensitive-value"
+    let profile = ServerProfile(name: url)
+    let saved = SavedServerState(profile: profile, hasStoredPassword: false)
+    #expect(!saved.redactedName.contains("sensitive-value"))
+    #expect(saved.profile.name == url)
+    let other = ServerProfile(name: "Office secret-value", password: "secret-value")
+    #expect(
+      !SavedServerState(profile: other, hasStoredPassword: true).redactedName.contains(
+        "secret-value"))
+    let plain = ServerProfile(name: "Office")
+    #expect(SavedServerState(profile: plain, hasStoredPassword: false).redactedName == "Office")
+  }
+
+  @Test("An old refund does not replace a pending repurchase after relaunch")
+  @MainActor
+  func testPendingRefundHistory() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(
+      scope: "issue352-pending-history")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let old = Self.sampleTransaction(revocationDate: Date())
+    let client = MockMobileProStoreClient(
+      purchaseOutcome: .pending, entitlementResult: .revoked(old.revocationRecord()))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await controller.refreshEntitlements()
+    await controller.purchase()
+    await controller.refreshEntitlements()
+    #expect(controller.snapshot.isPendingApproval)
+    #expect(controller.feedback == .pendingApproval)
+
+    let relaunched = MobileProEntitlementController(store: store, storeClient: client)
+    await relaunched.refreshEntitlements()
+    #expect(relaunched.snapshot.isPendingApproval)
+    relaunched.startObservingTransactions()
+    defer { relaunched.stopObservingTransactions() }
+    await client.emit(.verified(old))
+    await client.emit(.unverified("marker"))
+    try await waitForDelivery {
+      if case .failed = relaunched.feedback { return true }
+      return false
+    }
+    #expect(relaunched.snapshot.isPendingApproval)
+    let next = Self.sampleTransaction(id: 333, originalID: 333, revocationDate: Date())
+    await client.setEntitlementResult(.revoked(next.revocationRecord()))
+    await relaunched.refreshEntitlements()
+    #expect(relaunched.snapshot.status == .revoked(next.revocationRecord()))
+  }
+
+  @Test(
+    "Conflicting updates invalidate old reads and recheck a possible refund reversal",
+    arguments: [true, false])
+  @MainActor
+  func testRefundConflictDuringRefresh(reversal: Bool) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-conflict")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(revocationDate: Date())
+    let active = Self.sampleTransaction()
+    let client = MockMobileProStoreClient(
+      purchaseOutcome: .pending, entitlementResult: .revoked(refund.revocationRecord()))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await controller.refreshEntitlements()
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    var unlocked = false
+    controller.onEntitlementStatusChange = { if case .pro = $0 { unlocked = true } }
+    if reversal {
+      await client.armRefreshGate(then: .entitled(active))
+    } else {
+      await controller.purchase()
+      await client.setEntitlementResult(.entitled(active))
+      await client.armRefreshGate(then: .revoked(refund.revocationRecord()))
+    }
+    let read = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await client.emit(.verified(reversal ? active : refund))
+    await client.emit(.unverified("marker"))
+    try await waitForDelivery {
+      if case .failed = controller.feedback { return true }
+      return false
+    }
+    await client.releaseRefreshGate()
+    await read.value
+    #expect(unlocked == reversal)
+    #expect(controller.snapshot.status == (reversal ? .pro(active.unlockRecord) : .pendingApproval))
+    #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
+  }
+
+  @Test("An active replay needs current confirmation after a verified refund")
+  @MainActor
+  func testActiveReplayAfterRefund() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-replay")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let refund = Self.sampleTransaction(revocationDate: Date()).revocationRecord()
+    let active = Self.sampleTransaction()
+    let client = MockMobileProStoreClient(entitlementResult: .revoked(refund))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await controller.refreshEntitlements()
+    var unlocked = false
+    controller.onEntitlementStatusChange = { if case .pro = $0 { unlocked = true } }
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    await client.emit(.verified(active))
+    await client.emit(.unverified("marker"))
+    try await waitForDelivery {
+      if case .failed = controller.feedback { return true }
+      return false
+    }
+    #expect(!unlocked)
+    #expect(controller.snapshot.status == .revoked(refund))
+    #expect(store.loadMobileProEntitlementSnapshot()?.isVerifiedRevocation == true)
+
+    await client.setEntitlementResult(.entitled(active))
+    await controller.refreshEntitlements()
+    #expect(controller.snapshot.status == .pro(active.unlockRecord))
+  }
+
+  @Test(
+    "Restore accepts a different paid account regardless of another account's refund date",
+    arguments: [true, false])
+  @MainActor
+  func testRestoringOlderPaidAccount(sameTransaction: Bool) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-older")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let old = Self.sampleTransaction(revocationDate: Date(timeIntervalSince1970: 1_760_000_300))
+    let id: UInt64 = sameTransaction ? old.transactionID : 222
+    let active = Self.sampleTransaction(id: id, originalID: id)
+    let client = MockMobileProStoreClient(
+      entitlementResult: .revoked(old.revocationRecord()), restoreResult: .entitled(active))
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await controller.refreshEntitlements()
+    controller.startObservingTransactions()
+    defer { controller.stopObservingTransactions() }
+    await client.armPurchaseGate()
+    let restore = Task { await controller.restorePurchases() }
+    await client.waitForPurchaseEntry()
+    await client.emit(.verified(old))
+    await client.emit(.unverified("marker"))
+    try await waitForDelivery {
+      if case .failed = controller.feedback { return true }
+      return false
+    }
+    await client.releasePurchaseGate()
+    await restore.value
+    if sameTransaction {
+      #expect(controller.snapshot.status == .revoked(old.revocationRecord()))
+    } else {
+      #expect(controller.snapshot.status == .pro(active.unlockRecord))
+      #expect(controller.feedback == .restored)
+    }
     #expect(store.loadMobileProEntitlementSnapshot() == controller.snapshot)
   }
 
