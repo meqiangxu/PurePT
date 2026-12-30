@@ -162,6 +162,8 @@ struct TrackersSettingsTab: View {
   @State private var pendingHostMatchKind: TrackerHostMatchKind = .exact
   @State private var validationErrorMessage: String?
   @State private var previewInput = ""
+  @State private var isRecoveryRestoreSheetPresented = false
+  @State private var isResetUnreadableAlertPresented = false
 
   private var savedProfile: TrackerProfile? {
     guard let selectedProfileID else { return nil }
@@ -253,12 +255,27 @@ struct TrackersSettingsTab: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
           if appState.trackerProfilesUnreadable {
-            Label(
-              ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
-              systemImage: "exclamationmark.triangle.fill"
-            )
-            .font(.caption)
-            .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 8) {
+              Label(
+                ImportRoutingHoldReason.unreadableTrackerProfiles.localizedDescription,
+                systemImage: "exclamationmark.triangle.fill"
+              )
+              .font(.caption)
+              .foregroundStyle(.red)
+              HStack(spacing: 8) {
+                Button(L10n.string("Restore from Backup…")) {
+                  isRecoveryRestoreSheetPresented = true
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button(L10n.string("Preserve & Reset…"), role: .destructive) {
+                  isResetUnreadableAlertPresented = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
+            }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
@@ -306,6 +323,30 @@ struct TrackersSettingsTab: View {
         draft.routingHoldReasons = holds
         draft.unattendedRoutingEnabled = false
       }
+    }
+    .sheet(isPresented: $isRecoveryRestoreSheetPresented) {
+      SettingsRestoreSheet(
+        isFromOnboarding: false,
+        allowUnreadableTrackerProfilesRecovery: true
+      )
+    }
+    .alert(
+      L10n.string("Reset Unreadable Tracker Profiles?"),
+      isPresented: $isResetUnreadableAlertPresented
+    ) {
+      Button(L10n.string("Preserve & Reset"), role: .destructive) {
+        if appState.recoverUnreadableTrackerProfiles(replacingWith: []) == nil {
+          startNewProfile()
+        }
+      }
+      Button(L10n.string("Cancel"), role: .cancel) {}
+    } message: {
+      Text(
+        L10n.string(
+          "PurePT will preserve a copy of the unreadable data before replacing it with an empty "
+            + "tracker profile list so you can save new profiles and resume unattended imports."
+        )
+      )
     }
   }
 

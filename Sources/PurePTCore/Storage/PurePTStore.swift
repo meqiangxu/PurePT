@@ -13,6 +13,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let hitAndRunPolicy = "PurePT.hitAndRunPolicy"
   /// Encoded array of configured `TrackerProfile` values.
   public static let trackerProfiles = "PurePT.trackerProfiles"
+  /// Preserved raw value copied from an unreadable `trackerProfiles` entry during recovery.
+  public static let trackerProfilesUnreadableBackup = "PurePT.trackerProfiles.unreadableBackup"
   /// Persisted `AppLanguageMode` raw string.
   public static let languageMode = AppLanguageMode.userDefaultsKey
   /// Persisted per-torrent re-announce cooldown timestamps for CLI/MCP rate limiting.
@@ -1409,6 +1411,45 @@ public struct PurePTStore: Sendable {
       )
     }
     defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.trackerProfiles)
+  }
+
+  /// Preserves an unreadable `trackerProfiles` value and installs a validated replacement.
+  ///
+  /// Throws when the stored value is absent or already readable so ordinary writes remain strict.
+  public func replaceUnreadableTrackerProfiles(with profiles: [TrackerProfile]) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let raw = defaultsBox.defaults.object(forKey: AppPersistenceKeys.trackerProfiles) else {
+      throw PurePTStoreError.encodingFailed(
+        L10n.string("Tracker profiles are not unreadable; use ordinary save instead.")
+      )
+    }
+    do {
+      _ = try loadTrackerProfilesStrict()
+      throw PurePTStoreError.encodingFailed(
+        L10n.string("Tracker profiles are not unreadable; use ordinary save instead.")
+      )
+    } catch PurePTStoreError.decodingFailed {
+      // Expected for unreadable data or wrong-type preferences.
+    }
+    let data: Data
+    do {
+      try Self.validateStoredTrackerProfiles(profiles)
+      data = try JSONEncoder().encode(profiles)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    // Preserve the exact original raw bytes or wrong-type value before replacing the live key.
+    defaultsBox.defaults.set(raw, forKey: AppPersistenceKeys.trackerProfilesUnreadableBackup)
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.trackerProfiles)
+  }
+
+  func rawTrackerProfilesObject() -> Any? {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    return defaultsBox.defaults.object(forKey: AppPersistenceKeys.trackerProfiles)
   }
 
   /// Loads the persisted UI language mode.

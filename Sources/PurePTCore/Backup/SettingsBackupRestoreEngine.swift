@@ -211,6 +211,8 @@ public struct SettingsRestorePlan: Equatable, Sendable {
   public let finalHitAndRunPolicy: HitAndRunPolicy
   /// Restored site profiles, or `nil` to keep the local profiles.
   public let finalTrackerProfiles: [TrackerProfile]?
+  /// Whether applying `finalTrackerProfiles` replaces unreadable saved tracker profiles.
+  public let replacesUnreadableTrackerProfiles: Bool
   /// Final tracker quota alert policy.
   public let finalTrackerQuotaAlertPolicy: TrackerQuotaAlertPolicy
   /// Final disk reclaim criteria.
@@ -244,6 +246,7 @@ public struct SettingsRestorePlan: Equatable, Sendable {
     finalPTSafeModeEnabled: Bool,
     finalHitAndRunPolicy: HitAndRunPolicy,
     finalTrackerProfiles: [TrackerProfile]? = nil,
+    replacesUnreadableTrackerProfiles: Bool = false,
     finalTrackerQuotaAlertPolicy: TrackerQuotaAlertPolicy,
     finalReclaimCriteria: ReclaimCriteria,
     finalConfirmBeforeDelete: Bool,
@@ -263,6 +266,7 @@ public struct SettingsRestorePlan: Equatable, Sendable {
     self.finalPTSafeModeEnabled = finalPTSafeModeEnabled
     self.finalHitAndRunPolicy = finalHitAndRunPolicy
     self.finalTrackerProfiles = finalTrackerProfiles
+    self.replacesUnreadableTrackerProfiles = replacesUnreadableTrackerProfiles
     self.finalTrackerQuotaAlertPolicy = finalTrackerQuotaAlertPolicy
     self.finalReclaimCriteria = finalReclaimCriteria
     self.finalConfirmBeforeDelete = finalConfirmBeforeDelete
@@ -427,10 +431,20 @@ public enum SettingsBackupRestoreEngine: Sendable {
     // has the same raw profile fields as a locally approved destination.
     let incoming = try validateAndPrepareProfiles(payload)
     _ = try runIsolatedRehearsal(payload: payload)
+    let recoveringUnreadable = liveSnapshot.hasUnreadableTrackerProfiles
+    if recoveringUnreadable {
+      guard incoming != nil || payload.siteDefaults == [] else {
+        throw SettingsBackupError.incompleteOrCorruptSource(
+          L10n.string(
+            "This backup does not contain tracker profiles to replace the unreadable data."
+          )
+        )
+      }
+    }
     let localTrackers = try BackupSiteDefaultEntry.trackers(in: liveSnapshot.siteDefaults) ?? []
     // Import linked profiles and the overrides they reference as a single choice.
     // A legacy backup must not detach locally configured tracker profiles.
-    let keepLocal = incoming == nil && !localTrackers.isEmpty
+    let keepLocal = !recoveringUnreadable && incoming == nil && !localTrackers.isEmpty
     let localRules = TrackerProfilesArchiveSection(
       trackerProfiles: localTrackers, hitAndRunPolicy: liveSnapshot.hitAndRunPolicy)
     let incomingRules =
@@ -443,16 +457,18 @@ public enum SettingsBackupRestoreEngine: Sendable {
       incomingRules: incomingRules)
     let nextTrackers = incomingRules.trackerProfiles ?? []
     let linksChanged =
-      localTrackers.contains { $0.linkedHitAndRunOverrideID != nil }
-      && (localTrackers.map(\.hostRules) != nextTrackers.map(\.hostRules)
-        || localTrackers.map(\.linkedHitAndRunOverrideID)
-          != nextTrackers.map(\.linkedHitAndRunOverrideID)
-        || localTrackers.contains { profile in
-          guard let id = profile.linkedHitAndRunOverrideID else { return false }
-          let oldRule = localRules.hitAndRunPolicy?.trackerOverrides.first { $0.id == id }
-          let newRule = incomingRules.hitAndRunPolicy?.trackerOverrides.first { $0.id == id }
-          return oldRule != newRule
-        })
+      (recoveringUnreadable
+        && liveSnapshot.hitAndRunPolicy.trackerOverrides.contains { $0.rule.hasActiveTargets })
+      || (localTrackers.contains { $0.linkedHitAndRunOverrideID != nil }
+        && (localTrackers.map(\.hostRules) != nextTrackers.map(\.hostRules)
+          || localTrackers.map(\.linkedHitAndRunOverrideID)
+            != nextTrackers.map(\.linkedHitAndRunOverrideID)
+          || localTrackers.contains { profile in
+            guard let id = profile.linkedHitAndRunOverrideID else { return false }
+            let oldRule = localRules.hitAndRunPolicy?.trackerOverrides.first { $0.id == id }
+            let newRule = incomingRules.hitAndRunPolicy?.trackerOverrides.first { $0.id == id }
+            return oldRule != newRule
+          }))
     let safetyWeakenings = detectSafetyWeakenings(
       payload: payload, liveSnapshot: liveSnapshot, preserveRules: keepLocal,
       linksChanged: linksChanged)
@@ -808,9 +824,24 @@ public enum SettingsBackupRestoreEngine: Sendable {
       : live.confirmBeforeDelete
     let importRules = shouldUseBackup(id: "policy:hitAndRun")
     let finalHitAndRunPolicy = importRules ? payload.hitAndRunPolicy : live.hitAndRunPolicy
-    let finalTrackers =
-      importRules
-      ? try prepareTrackers(payload, servers: finalProfiles, remap: profileIDRemap) : nil
+    let finalTrackers: [TrackerProfile]?
+    if importRules {
+      if let prepared = try prepareTrackers(payload, servers: finalProfiles, remap: profileIDRemap)
+      {
+        finalTrackers = prepared
+      } else if live.hasUnreadableTrackerProfiles && payload.siteDefaults == [] {
+        finalTrackers = []
+      } else {
+        finalTrackers = nil
+      }
+    } else {
+      finalTrackers = nil
+    }
+    if live.hasUnreadableTrackerProfiles && finalTrackers == nil {
+      throw SettingsBackupError.validationFailed(
+        L10n.string("Cannot keep unreadable local tracker profiles during recovery restore.")
+      )
+    }
     let finalQuotaPolicy =
       shouldUseBackup(id: "policy:trackerQuota")
       ? payload.trackerQuotaAlertPolicy
@@ -912,6 +943,7 @@ public enum SettingsBackupRestoreEngine: Sendable {
       finalPTSafeModeEnabled: finalPTSafeMode,
       finalHitAndRunPolicy: finalHitAndRunPolicy,
       finalTrackerProfiles: finalTrackers,
+      replacesUnreadableTrackerProfiles: live.hasUnreadableTrackerProfiles,
       finalTrackerQuotaAlertPolicy: finalQuotaPolicy,
       finalReclaimCriteria: finalReclaimCriteria,
       finalConfirmBeforeDelete: finalConfirmBeforeDelete,
@@ -1145,21 +1177,39 @@ public enum SettingsBackupRestoreEngine: Sendable {
         defaultValue: true
       )
     )
-    appendScalarDiff(
-      items: &items,
-      id: "policy:hitAndRun",
-      category: "policy",
-      title: L10n.string("Hit & Run Policy and Tracker Profiles"),
-      local: localRules, incoming: incomingRules,
-      isClean: isSectionClean(
-        id: "policy:hitAndRun",
-        local: localRules,
-        defaultValue: TrackerProfilesArchiveSection(
-          trackerProfiles: [],
-          hitAndRunPolicy: HitAndRunPolicy()
+    if liveSnapshot.hasUnreadableTrackerProfiles {
+      let recoveryNote = L10n.string(
+        "Unreadable saved tracker profiles will be preserved before restoring the backup."
+      )
+      let changes = fieldChanges(localRules, incomingRules)
+      let detail = changes.isEmpty ? recoveryNote : "\(recoveryNote)\n\(changes)"
+      items.append(
+        RestoreDiffItem(
+          id: "policy:hitAndRun",
+          category: "policy",
+          title: L10n.string("Hit & Run Policy and Tracker Profiles"),
+          detail: detail,
+          status: .conflicting,
+          availableChoices: [.useBackup]
         )
       )
-    )
+    } else {
+      appendScalarDiff(
+        items: &items,
+        id: "policy:hitAndRun",
+        category: "policy",
+        title: L10n.string("Hit & Run Policy and Tracker Profiles"),
+        local: localRules, incoming: incomingRules,
+        isClean: isSectionClean(
+          id: "policy:hitAndRun",
+          local: localRules,
+          defaultValue: TrackerProfilesArchiveSection(
+            trackerProfiles: [],
+            hitAndRunPolicy: HitAndRunPolicy()
+          )
+        )
+      )
+    }
     appendScalarDiff(
       items: &items,
       id: "policy:trackerQuota",

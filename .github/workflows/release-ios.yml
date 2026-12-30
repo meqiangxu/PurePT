@@ -1,0 +1,286 @@
+name: Release (iOS)
+
+on:
+  push:
+    tags:
+      - "ios-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "iOS release tag (e.g. ios-v1.0.0, ios-v1.0.0-beta.1, ios-v1.0.0-rc.1)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate tag and build metadata only (skip upload and GitHub Release)"
+        required: false
+        default: true
+        type: boolean
+      promote_existing_rc:
+        description: "Skip TestFlight upload when promoting an accepted RC build"
+        required: false
+        default: false
+        type: boolean
+      rc_tag:
+        description: "Accepted RC tag to promote (required when promote_existing_rc is true)"
+        required: false
+        type: string
+      rc_build_number:
+        description: "Accepted RC build number (required when promote_existing_rc is true)"
+        required: false
+        type: string
+      app_store_url:
+        description: "Published App Store URL (required for stable GitHub Releases)"
+        required: false
+        type: string
+      publish_release:
+        description: "Create a GitHub Release (always --latest=false)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-ios:
+    name: Validate, Archive & Release PurePT (iOS / iPadOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate iOS release tag and policy
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PROMOTE_RC: ${{ inputs.promote_existing_rc }}
+          INPUT_RC_TAG: ${{ inputs.rc_tag }}
+          INPUT_RC_BUILD_NUMBER: ${{ inputs.rc_build_number }}
+          INPUT_APP_STORE_URL: ${{ inputs.app_store_url }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            target_tag="${GITHUB_REF_NAME}"
+            is_dry_run="false"
+          else
+            target_tag="${INPUT_TAG}"
+            is_dry_run="${INPUT_DRY_RUN:-true}"
+          fi
+
+          ./Scripts/validate_ios_release_tag.sh \
+            --tag "${target_tag}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+          # Guard against an existing tag pointing to a different commit.
+          if git rev-parse -q --verify "refs/tags/${target_tag}" >/dev/null; then
+            tag_commit="$(git rev-list -n 1 "refs/tags/${target_tag}")"
+            if [[ "${tag_commit}" != "${GITHUB_SHA}" ]]; then
+              echo "Error: tag '${target_tag}' points to ${tag_commit}, expected ${GITHUB_SHA}." >&2
+              exit 1
+            fi
+          fi
+
+          build_number="${GITHUB_RUN_NUMBER}"
+          promote_rc="${INPUT_PROMOTE_RC:-false}"
+          if [[ "${promote_rc}" == "true" ]]; then
+            if [[ -z "${INPUT_RC_TAG}" || -z "${INPUT_RC_BUILD_NUMBER}" ]]; then
+              echo "Error: rc_tag and rc_build_number are required when promote_existing_rc is true." >&2
+              exit 1
+            fi
+            if [[ ! "${INPUT_RC_BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Error: rc_build_number must be a positive integer." >&2
+              exit 1
+            fi
+            rc_meta="$(./Scripts/validate_ios_release_tag.sh --tag "${INPUT_RC_TAG}")"
+            rc_channel="$(printf '%s\n' "${rc_meta}" | awk -F= '$1=="channel"{print $2}')"
+            rc_mkt_ver="$(printf '%s\n' "${rc_meta}" | awk -F= '$1=="marketing_version"{print $2}')"
+            target_meta="$(./Scripts/validate_ios_release_tag.sh --tag "${target_tag}")"
+            target_mkt_ver="$(printf '%s\n' "${target_meta}" | awk -F= '$1=="marketing_version"{print $2}')"
+            if [[ "${rc_channel}" != "rc" || "${rc_mkt_ver}" != "${target_mkt_ver}" ]]; then
+              echo "Error: rc_tag '${INPUT_RC_TAG}' must be an RC tag matching marketing version ${target_mkt_ver}." >&2
+              exit 1
+            fi
+            if ! git rev-parse -q --verify "refs/tags/${INPUT_RC_TAG}" >/dev/null; then
+              echo "Error: RC tag '${INPUT_RC_TAG}' does not exist." >&2
+              exit 1
+            fi
+            rc_commit="$(git rev-list -n 1 "refs/tags/${INPUT_RC_TAG}")"
+            if [[ "${rc_commit}" != "${GITHUB_SHA}" ]]; then
+              echo "Error: RC tag '${INPUT_RC_TAG}' points to ${rc_commit}, expected ${GITHUB_SHA}." >&2
+              exit 1
+            fi
+            build_number="${INPUT_RC_BUILD_NUMBER}"
+          fi
+
+          app_store_url="${INPUT_APP_STORE_URL:-}"
+          if [[ -n "${app_store_url}" ]]; then
+            url_re='^https://apps\.apple\.com/[^[:space:]]+$'
+            if [[ ! "${app_store_url}" =~ ${url_re} ]]; then
+              echo "Error: app_store_url must be a valid https://apps.apple.com/... URL with no whitespace." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "build_number=${build_number}"
+            echo "commit_sha=${GITHUB_SHA}"
+            echo "dry_run=${is_dry_run}"
+            echo "promote_rc=${promote_rc}"
+            echo "app_store_url=${app_store_url}"
+            echo "publish_release=${INPUT_PUBLISH_RELEASE:-false}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Show release metadata
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
+          LATEST: ${{ steps.meta.outputs.latest }}
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+        run: |
+          echo "Tag: ${TAG}"
+          echo "Marketing Version: ${MARKETING_VERSION}"
+          echo "Channel: ${CHANNEL}"
+          echo "Build Number: ${BUILD_NUMBER}"
+          echo "Commit: ${COMMIT_SHA}"
+          echo "GitHub Latest: ${LATEST}"
+          echo "Dry Run: ${DRY_RUN}"
+
+      - name: Check signing and App Store Connect secrets
+        id: secrets
+        env:
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          PROMOTE_RC: ${{ steps.meta.outputs.promote_rc }}
+          IOS_CERT_BASE64: ${{ secrets.APPLE_IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          IOS_CERT_PASSWORD: ${{ secrets.APPLE_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ secrets.APPLE_IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_SHARE_EXT_PROFILE_BASE64: ${{ secrets.APPLE_IOS_SHARE_EXT_PROVISIONING_PROFILE_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          all_set=true
+          any_set=false
+          for var in \
+            IOS_CERT_BASE64 \
+            IOS_CERT_PASSWORD \
+            IOS_PROFILE_BASE64 \
+            IOS_SHARE_EXT_PROFILE_BASE64 \
+            ASC_KEY_ID \
+            ASC_ISSUER_ID \
+            ASC_KEY_BASE64; do
+            if [[ -n "${!var}" ]]; then
+              any_set=true
+            else
+              all_set=false
+            fi
+          done
+
+          if [[ "${all_set}" == "true" ]]; then
+            echo "configured=true" >>"${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >>"${GITHUB_OUTPUT}"
+            if [[ "${any_set}" == "true" ]]; then
+              echo "Error: iOS signing / App Store Connect secrets are partially configured." >&2
+              if [[ "${DRY_RUN}" != "true" && "${PROMOTE_RC}" != "true" ]]; then
+                exit 1
+              fi
+            elif [[ "${DRY_RUN}" != "true" && "${PROMOTE_RC}" != "true" ]]; then
+              echo "Error: iOS signing / App Store Connect secrets are required for non-dry-run uploads." >&2
+              exit 1
+            else
+              echo "Dry-run or RC promotion: skipping signing secrets check."
+            fi
+          fi
+
+      - name: Verify unsigned device build
+        env:
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          xcodebuild \
+            -project iOS/PurePTMobile.xcodeproj \
+            -scheme PurePTMobile \
+            -destination 'generic/platform=iOS' \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Archive, verify entitlements & upload to TestFlight
+        id: upload
+        if: >-
+          steps.meta.outputs.dry_run != 'true' &&
+          steps.meta.outputs.promote_rc != 'true' &&
+          steps.secrets.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          echo "Error: Signed archive, Share Extension entitlement verification, and TestFlight" >&2
+          echo "upload are blocked on Apple Developer Program enrollment (#50)." >&2
+          echo "Failing closed instead of reporting a no-op success. See docs/iOS-RELEASE.md." >&2
+          exit 1
+
+      - name: Publish GitHub Release (always --latest=false)
+        if: >-
+          steps.meta.outputs.dry_run != 'true' &&
+          (steps.upload.outcome == 'success' || steps.meta.outputs.promote_rc == 'true') &&
+          (
+            (github.event_name == 'push' && steps.meta.outputs.is_prerelease == 'false') ||
+            steps.meta.outputs.publish_release == 'true'
+          )
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          APP_STORE_URL: ${{ steps.meta.outputs.app_store_url }}
+        run: |
+          set -euo pipefail
+          if [[ "${IS_PRERELEASE}" == "false" && -z "${APP_STORE_URL}" ]]; then
+            echo "Error: app_store_url is required when publishing a stable iOS GitHub Release." >&2
+            exit 1
+          fi
+
+          prerelease_args=()
+          title="PurePT for iOS v${MARKETING_VERSION}"
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            prerelease_args=(--prerelease)
+            title="PurePT for iOS ${TAG#ios-}"
+          fi
+
+          notes_file="${RUNNER_TEMP}/ios-release-notes.md"
+          {
+            echo "## ${title}"
+            echo ""
+            echo "- Marketing version: \`${MARKETING_VERSION}\`"
+            echo "- Channel: \`${CHANNEL}\`"
+            echo "- Build number: \`${BUILD_NUMBER}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            if [[ -n "${APP_STORE_URL}" ]]; then
+              echo "- App Store: ${APP_STORE_URL}"
+            fi
+            echo ""
+            echo "See \`CHANGELOG-iOS.md\` for full release notes."
+          } >"${notes_file}"
+
+          # Always pass --latest=false so macOS keeps /releases/latest and appcast.xml.
+          gh release create "${TAG}" \
+            --target "${GITHUB_SHA}" \
+            --title "${title}" \
+            --notes-file "${notes_file}" \
+            --latest=false \
+            ${prerelease_args[@]+"${prerelease_args[@]}"}

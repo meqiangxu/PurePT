@@ -210,11 +210,16 @@ extension AppState {
       guard epoch == connectionEpoch, canAddressCategories(for: target) else {
         throw TransmissionRPCError.profileChanged
       }
+      let check: @Sendable () async -> Bool = { @MainActor [weak self] in
+        guard let self else { return false }
+        return self.connectionEpoch == epoch && self.canAddressCategories(for: target)
+      }
       let result = try await withBoundClient(
         for: epoch,
         isCurrent: { [weak self] in
           self?.canAddressCategories(for: target) ?? false
         },
+        canSubmit: check,
         operation: operation
       )
       guard epoch == connectionEpoch, canAddressCategories(for: target) else {
@@ -233,9 +238,14 @@ extension AppState {
     guard canAddressCategories(for: target) else {
       throw TransmissionRPCError.profileChanged
     }
+    let check: @Sendable () async -> Bool = { @MainActor [weak self] in
+      guard let self else { return false }
+      return self.canAddressCategories(for: target)
+    }
     let result = try await Self.runBound(
       binding: binding,
       client: isolatedClient,
+      canSubmit: check,
       operation: operation
     )
     guard canAddressCategories(for: target) else {

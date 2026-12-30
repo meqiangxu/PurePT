@@ -6485,6 +6485,110 @@ struct QBittorrentBackendTests {
     }
     #expect(startServerBRequests.values.isEmpty)
   }
+
+  @Test("Invalidated single-flight login waiter does not retry login after leader cancellation")
+  func invalidatedSingleFlightLoginWaiterDoesNotRetryLoginAfterLeaderCancellation() async throws {
+    let loginEntered = AsyncStream<Void>.makeStream()
+    let loginRelease = AsyncStream<Void>.makeStream()
+    let waiterQueued = AsyncStream<Void>.makeStream()
+    let recordedPaths = LockedStringList()
+    let allowed = LockedBoolBox(true)
+
+    let transport = AsyncQBitTransport { request in
+      let url = try #require(request.url)
+      recordedPaths.append(url.path)
+      if url.path.hasSuffix("/auth/login") {
+        loginEntered.continuation.yield()
+        loginEntered.continuation.finish()
+        var iterator = loginRelease.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        try Task.checkCancellation()
+        return (
+          Data("Ok.".utf8),
+          makeQBitHTTPResponse(
+            url: url,
+            statusCode: 200,
+            headers: ["Set-Cookie": "SID=test; Path=/"]
+          )
+        )
+      }
+      return (Data(), makeQBitHTTPResponse(url: url, statusCode: 200))
+    }
+
+    let profile = ServerProfile(
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8081,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let backend = QBittorrentBackend(
+      profile: profile,
+      transport: transport,
+      beforeRequestSnapshot: nil,
+      onLoginWaiterQueued: {
+        waiterQueued.continuation.yield()
+        waiterQueued.continuation.finish()
+      },
+      retrySleep: { _ in }
+    )
+
+    let leaderTask = Task {
+      try await backend.editCategory(name: "Books", savePath: "/first")
+    }
+
+    var loginEnteredIterator = loginEntered.stream.makeAsyncIterator()
+    _ = await loginEnteredIterator.next()
+
+    let waiterTask = Task {
+      try await BackendProfileBinding.withSubmissionCheck({ allowed.value }) {
+        try await backend.editCategory(name: "Books", savePath: "/second")
+      }
+    }
+
+    var waiterQueuedIterator = waiterQueued.stream.makeAsyncIterator()
+    _ = await waiterQueuedIterator.next()
+
+    allowed.set(false)
+    leaderTask.cancel()
+    loginRelease.continuation.yield()
+    loginRelease.continuation.finish()
+
+    await #expect(throws: CancellationError.self) {
+      try await leaderTask.value
+    }
+    do {
+      try await waiterTask.value
+      Issue.record("Expected TransmissionRPCError.profileChanged for invalidated waiter")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+
+    let loginCount = recordedPaths.values.filter { $0.hasSuffix("/auth/login") }.count
+    let editCount = recordedPaths.values.filter { $0.hasSuffix("/torrents/editCategory") }.count
+    #expect(loginCount == 1)
+    #expect(editCount == 0)
+  }
+}
+
+private final class LockedBoolBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: Bool
+
+  init(_ initial: Bool) {
+    self.storage = initial
+  }
+
+  var value: Bool {
+    lock.withLock { storage }
+  }
+
+  func set(_ value: Bool) {
+    lock.withLock { storage = value }
+  }
 }
 
 private final class BackendBox: @unchecked Sendable {

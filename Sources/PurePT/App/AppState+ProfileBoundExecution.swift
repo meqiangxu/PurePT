@@ -78,6 +78,7 @@ extension AppState {
   func withBoundClient<T: Sendable>(
     for epoch: Int,
     isCurrent: () -> Bool = { true },
+    canSubmit: (@Sendable () async -> Bool)? = nil,
     operation: @Sendable (any TorrentBackend) async throws -> T
   ) async throws -> T {
     guard !restoreSafetyHold.isProfileHeld(selectedProfileID) else { throw CancellationError() }
@@ -86,6 +87,7 @@ extension AppState {
       client: client,
       selectedProfileID: selectedProfile.id,
       isCurrent: isCurrent,
+      canSubmit: canSubmit,
       operation: operation
     )
   }
@@ -93,11 +95,13 @@ extension AppState {
   nonisolated static func runBound<T: Sendable>(
     binding: BackendProfileBinding,
     client: any TorrentBackend,
+    canSubmit: (@Sendable () async -> Bool)? = nil,
     operation: @Sendable (any TorrentBackend) async throws -> T
   ) async throws -> T {
     try await ProfileBoundRPCExecutor.runBound(
       binding: binding,
       client: client,
+      canSubmit: canSubmit,
       operation: operation
     )
   }

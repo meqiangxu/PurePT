@@ -31,6 +31,8 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
   public var generalPreferences: BackupGeneralPreferences
   /// Optional forward-compatible site defaults entries.
   public var siteDefaults: [BackupSiteDefaultEntry]?
+  /// SHA-256 digest of raw unreadable tracker profiles data during recovery capture.
+  public var unreadableTrackerProfilesDigest: String?
   /// Profile IDs with stored credentials (or `nil` if Keychain check was denied).
   public var profileIDsWithCredentials: Set<UUID>
   /// RSS feed IDs with stored URLs (or `nil` if Keychain check was denied).
@@ -43,6 +45,11 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
   public var persistedSectionIDs: Set<String>?
   /// Deterministic SHA-256 fingerprint of this live settings state.
   public var stateFingerprint: String
+
+  /// Whether live tracker profiles could not be decoded during a recovery capture.
+  public var hasUnreadableTrackerProfiles: Bool {
+    unreadableTrackerProfilesDigest != nil
+  }
 
   /// Creates a live settings snapshot and computes its fingerprint when omitted.
   public init(
@@ -60,6 +67,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
     pushNotifications: PushNotificationSettings,
     generalPreferences: BackupGeneralPreferences,
     siteDefaults: [BackupSiteDefaultEntry]? = nil,
+    unreadableTrackerProfilesDigest: String? = nil,
     profileIDsWithCredentials: Set<UUID> = [],
     rssFeedIDsWithURLs: Set<UUID> = [],
     pushChannelIDsWithSecrets: Set<UUID> = [],
@@ -81,6 +89,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
     self.pushNotifications = pushNotifications
     self.generalPreferences = generalPreferences
     self.siteDefaults = siteDefaults
+    self.unreadableTrackerProfilesDigest = unreadableTrackerProfilesDigest
     self.profileIDsWithCredentials = profileIDsWithCredentials
     self.rssFeedIDsWithURLs = rssFeedIDsWithURLs
     self.pushChannelIDsWithSecrets = pushChannelIDsWithSecrets
@@ -103,7 +112,8 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
         pushNotifications: pushNotifications,
         generalPreferences: generalPreferences,
         siteDefaults: siteDefaults,
-        persistedSectionIDs: persistedSectionIDs
+        persistedSectionIDs: persistedSectionIDs,
+        unreadableTrackerProfilesDigest: unreadableTrackerProfilesDigest
       )
   }
 }
@@ -117,7 +127,8 @@ public enum SettingsBackupCaptureService: Sendable {
     userDefaults: UserDefaults,
     pushSecretStore: (any PushSecretStoring)?,
     appVersion: String,
-    capturedAt: Date = Date()
+    capturedAt: Date = Date(),
+    allowUnreadableTrackerProfiles: Bool = false
   ) throws -> (snapshot: LiveSettingsSnapshot, payload: SettingsBackupPayload) {
     PurePTStore.persistenceLock.lock()
     defer { PurePTStore.persistenceLock.unlock() }
@@ -136,8 +147,23 @@ public enum SettingsBackupCaptureService: Sendable {
     let ptSafeModeEnabled = profileStore.isPTSafeModeEnabled()
     let rawHitAndRunPolicy = try profileStore.inspectHitAndRunPolicyReadOnly()
     let hitAndRunPolicy = rawHitAndRunPolicy ?? HitAndRunPolicy()
-    let siteDefaults = try profileStore.loadTrackerProfilesStrict()?.map {
-      try BackupSiteDefaultEntry(tracker: $0)
+    let siteDefaults: [BackupSiteDefaultEntry]?
+    let unreadableTrackerProfilesDigest: String?
+    do {
+      siteDefaults = try profileStore.loadTrackerProfilesStrict()?.map {
+        try BackupSiteDefaultEntry(tracker: $0)
+      }
+      unreadableTrackerProfilesDigest = nil
+    } catch PurePTStoreError.decodingFailed {
+      guard allowUnreadableTrackerProfiles else {
+        throw PurePTStoreError.decodingFailed(
+          L10n.string("Saved tracker profiles could not be read.")
+        )
+      }
+      siteDefaults = nil
+      unreadableTrackerProfilesDigest = Self.digestRawTrackerProfiles(
+        profileStore.rawTrackerProfilesObject()
+      )
     }
     let rawTrackerQuotaAlertPolicy = try decodeOptionalJSON(
       TrackerQuotaAlertPolicy.self,
@@ -387,6 +413,7 @@ public enum SettingsBackupCaptureService: Sendable {
       pushNotifications: pushNotifications,
       generalPreferences: generalPreferences,
       siteDefaults: siteDefaults,
+      unreadableTrackerProfilesDigest: unreadableTrackerProfilesDigest,
       profileIDsWithCredentials: profileIDsWithCredentials,
       rssFeedIDsWithURLs: rssFeedIDsWithURLs,
       pushChannelIDsWithSecrets: pushChannelIDsWithSecrets,
@@ -434,7 +461,8 @@ public enum SettingsBackupCaptureService: Sendable {
       pushNotifications: snapshot.pushNotifications,
       generalPreferences: snapshot.generalPreferences,
       siteDefaults: snapshot.siteDefaults,
-      persistedSectionIDs: snapshot.persistedSectionIDs
+      persistedSectionIDs: snapshot.persistedSectionIDs,
+      unreadableTrackerProfilesDigest: snapshot.unreadableTrackerProfilesDigest
     )
   }
 
@@ -470,7 +498,8 @@ public enum SettingsBackupCaptureService: Sendable {
     pushNotifications: PushNotificationSettings,
     generalPreferences: BackupGeneralPreferences,
     siteDefaults: [BackupSiteDefaultEntry]?,
-    persistedSectionIDs: Set<String>? = nil
+    persistedSectionIDs: Set<String>? = nil,
+    unreadableTrackerProfilesDigest: String? = nil
   ) -> String {
     struct FingerprintBody: Codable {
       let serverProfiles: [ServerProfile]
@@ -489,6 +518,7 @@ public enum SettingsBackupCaptureService: Sendable {
       let generalPreferences: BackupGeneralPreferences
       let siteDefaults: [BackupSiteDefaultEntry]?
       let persistedSectionIDs: [String]?
+      let unreadableTrackerProfilesDigest: String?
     }
     var canonicalWatch = watchFolder
     canonicalWatch.discoveredDestinations = nil
@@ -513,12 +543,77 @@ public enum SettingsBackupCaptureService: Sendable {
       pushNotifications: pushNotifications,
       generalPreferences: generalPreferences,
       siteDefaults: siteDefaults,
-      persistedSectionIDs: persistedSectionIDs.map { $0.sorted() }
+      persistedSectionIDs: persistedSectionIDs.map { $0.sorted() },
+      unreadableTrackerProfilesDigest: unreadableTrackerProfilesDigest
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let data = (try? encoder.encode(body)) ?? Data()
     return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func digestRawTrackerProfiles(_ raw: Any?) -> String {
+    guard let raw else { return "absent" }
+    let tag: String
+    let payload: Data
+    if let data = raw as? Data {
+      tag = "data"
+      payload = data
+    } else if let str = raw as? String {
+      tag = "string"
+      payload = Data(str.utf8)
+    } else if let number = raw as? NSNumber {
+      if CFGetTypeID(number) == CFBooleanGetTypeID() {
+        tag = "bool"
+        payload = Data([number.boolValue ? 1 : 0])
+      } else if let plistData = try? PropertyListSerialization.data(
+        fromPropertyList: number,
+        format: .xml,
+        options: 0
+      ) {
+        tag = "number"
+        payload = plistData
+      } else {
+        tag = "number"
+        payload = Data(number.stringValue.utf8)
+      }
+    } else if let date = raw as? Date {
+      tag = "date"
+      payload = Data("\(date.timeIntervalSince1970)".utf8)
+    } else if let plistData = try? PropertyListSerialization.data(
+      fromPropertyList: canonicalizePlistValue(raw),
+      format: .xml,
+      options: 0
+    ) {
+      let kind =
+        raw is [String: Any]
+        ? "dict"
+        : raw is [Any]
+          ? "array"
+          : "plist"
+      tag = kind
+      payload = plistData
+    } else {
+      tag = "other"
+      payload = Data(String(describing: raw).utf8)
+    }
+    var hasher = SHA256()
+    hasher.update(data: Data(tag.utf8))
+    hasher.update(data: Data([0]))
+    hasher.update(data: payload)
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func canonicalizePlistValue(_ value: Any) -> Any {
+    if let dict = value as? [String: Any] {
+      return dict.keys.sorted().map { key -> [String: Any] in
+        ["k": key, "v": canonicalizePlistValue(dict[key] as Any)]
+      }
+    }
+    if let array = value as? [Any] {
+      return array.map { canonicalizePlistValue($0) }
+    }
+    return value
   }
 
   private static func decodeRestoredRSSFeedIDMap(

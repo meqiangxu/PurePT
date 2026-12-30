@@ -813,6 +813,327 @@ struct Issue416RoutedCategoryControlsTests {
     #expect(controls.selectedCategory == "MoviesA")
     #expect(controls.autoManagedSelection == 1)
   }
+
+  enum RoutedMutationKind: CaseIterable, Sendable {
+    case create
+    case edit
+    case remove
+  }
+
+  private enum TargetInvalidationKind: CaseIterable, Sendable {
+    case restoreSafetyHold
+    case replaceConnectionDetails
+    case credentialFailure
+  }
+
+  private static func performMutation(
+    _ kind: RoutedMutationKind,
+    on state: AppState,
+    target: ServerCategoryTarget
+  ) async throws {
+    switch kind {
+    case .create:
+      _ = try await state.createCategory(name: "DocsB", savePath: "/docs-b", for: target)
+    case .edit:
+      _ = try await state.editCategory(name: "BooksB", savePath: "/books-moved", for: target)
+    case .remove:
+      _ = try await state.removeCategories(["BooksB"], for: target)
+    }
+  }
+
+  private static func invalidate(
+    _ kind: TargetInvalidationKind,
+    targetProfile: ServerProfile,
+    otherProfile: ServerProfile,
+    in state: AppState
+  ) {
+    switch kind {
+    case .restoreSafetyHold:
+      state.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [targetProfile.id])
+    case .replaceConnectionDetails:
+      var replacement = targetProfile
+      replacement.port = 9091
+      state.profiles = [otherProfile, replacement]
+    case .credentialFailure:
+      state.serverCredentialFailures[targetProfile.id] = KeychainAccessFailure(
+        kind: .locked,
+        status: nil,
+        redactedMessage: "Locked"
+      )
+    }
+  }
+
+  @Test(
+    "Invalidating routed B during qBittorrent login blocks create, edit, and remove POSTs",
+    arguments: RoutedMutationKind.allCases
+  )
+  func invalidatingRoutedTargetDuringLoginBlocksMutations(kind: RoutedMutationKind)
+    async throws
+  {
+    for invalidation in TargetInvalidationKind.allCases {
+      let qbitA = ServerProfile(
+        name: "qBit A",
+        host: "127.0.0.1",
+        port: 8080,
+        engine: .qbittorrent
+      )
+      let qbitB = ServerProfile(
+        name: "qBit B",
+        host: "127.0.0.1",
+        port: 8081,
+        username: "admin",
+        password: "secret",
+        engine: .qbittorrent
+      )
+      let transport = Issue416MockTransport(
+        categoriesByPort: [8081: ["BooksB": "/books-b"]]
+      )
+      let entered = AsyncStream<Void>.makeStream()
+      let release = AsyncStream<Void>.makeStream()
+      transport.setLoginGate(
+        port: 8081,
+        attempt: 1,
+        entered: entered.continuation,
+        release: release.stream
+      )
+      let (state, defaults, suiteName) = try Self.makeAppState(
+        scope: "issue463-login-\(kind)-\(invalidation)",
+        profiles: [qbitA, qbitB],
+        selectedProfileID: qbitA.id,
+        transport: transport
+      )
+      defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+      let targetB = ServerCategoryTarget(qbitB)
+      let mutationTask = Task {
+        try await Self.performMutation(kind, on: state, target: targetB)
+      }
+
+      var enteredIterator = entered.stream.makeAsyncIterator()
+      _ = await enteredIterator.next()
+
+      Self.invalidate(invalidation, targetProfile: qbitB, otherProfile: qbitA, in: state)
+      release.continuation.yield()
+      release.continuation.finish()
+
+      do {
+        try await mutationTask.value
+        Issue.record("Expected TransmissionRPCError.profileChanged for \(kind) / \(invalidation)")
+      } catch TransmissionRPCError.profileChanged {
+        // Expected.
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+
+      let mutations = transport.requests { req in
+        let path = req.url?.path ?? ""
+        return path.hasSuffix("/torrents/createCategory")
+          || path.hasSuffix("/torrents/editCategory")
+          || path.hasSuffix("/torrents/removeCategories")
+      }
+      #expect(mutations.isEmpty)
+      #expect(transport.categoriesSnapshot(forPort: 8081) == ["BooksB": "/books-b"])
+    }
+  }
+
+  @Test("Invalidating routed B during 403 reauthentication blocks retry mutation POST")
+  func invalidatingRoutedTargetDuringReauthBlocksRetry() async throws {
+    let qbitA = ServerProfile(
+      name: "qBit A",
+      host: "127.0.0.1",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbitB = ServerProfile(
+      name: "qBit B",
+      host: "127.0.0.1",
+      port: 8081,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = Issue416MockTransport(
+      categoriesByPort: [8081: ["BooksB": "/books-b"]]
+    )
+    transport.setForbiddenOnce(port: 8081)
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    transport.setLoginGate(
+      port: 8081,
+      attempt: 2,
+      entered: entered.continuation,
+      release: release.stream
+    )
+    let (state, defaults, suiteName) = try Self.makeAppState(
+      scope: "issue463-reauth-retry",
+      profiles: [qbitA, qbitB],
+      selectedProfileID: qbitA.id,
+      transport: transport
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let targetB = ServerCategoryTarget(qbitB)
+    let editTask = Task {
+      try await state.editCategory(name: "BooksB", savePath: "/books-moved", for: targetB)
+    }
+
+    var enteredIterator = entered.stream.makeAsyncIterator()
+    _ = await enteredIterator.next()
+
+    var replacementB = qbitB
+    replacementB.port = 9091
+    state.profiles = [qbitA, replacementB]
+    release.continuation.yield()
+    release.continuation.finish()
+
+    do {
+      _ = try await editTask.value
+      Issue.record("Expected TransmissionRPCError.profileChanged after 403 reauth invalidation")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+
+    let editRequests = transport.requests {
+      $0.url?.path.hasSuffix("/torrents/editCategory") == true
+    }
+    #expect(editRequests.count == 1)
+    #expect(editRequests.first?.url?.port == 8081)
+    let otherMutations = transport.requests { req in
+      let path = req.url?.path ?? ""
+      return path.hasSuffix("/torrents/createCategory")
+        || path.hasSuffix("/torrents/removeCategories")
+    }
+    #expect(otherMutations.isEmpty)
+    #expect(transport.categoriesSnapshot(forPort: 8081) == ["BooksB": "/books-b"])
+  }
+
+  @Test("Invalidating routed B before 403 returns blocks reauth login and retry mutation")
+  func invalidatingRoutedTargetBeforeForbiddenResponseBlocksReauthLogin() async throws {
+    let qbitA = ServerProfile(
+      name: "qBit A",
+      host: "127.0.0.1",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbitB = ServerProfile(
+      name: "qBit B",
+      host: "127.0.0.1",
+      port: 8081,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = Issue416MockTransport(
+      categoriesByPort: [8081: ["BooksB": "/books-b"]]
+    )
+    transport.setForbiddenOnce(port: 8081)
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    transport.setMutationGate(
+      port: 8081,
+      entered: entered.continuation,
+      release: release.stream
+    )
+    let (state, defaults, suiteName) = try Self.makeAppState(
+      scope: "issue463-before-403-reauth",
+      profiles: [qbitA, qbitB],
+      selectedProfileID: qbitA.id,
+      transport: transport
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let targetB = ServerCategoryTarget(qbitB)
+    let editTask = Task {
+      try await state.editCategory(name: "BooksB", savePath: "/books-moved", for: targetB)
+    }
+
+    var enteredIterator = entered.stream.makeAsyncIterator()
+    _ = await enteredIterator.next()
+
+    state.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [qbitB.id])
+    release.continuation.yield()
+    release.continuation.finish()
+
+    do {
+      _ = try await editTask.value
+      Issue.record("Expected TransmissionRPCError.profileChanged before reauth login")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+
+    let loginRequests = transport.requests { $0.url?.path.hasSuffix("/auth/login") == true }
+    #expect(loginRequests.count == 1)
+    let editRequests = transport.requests {
+      $0.url?.path.hasSuffix("/torrents/editCategory") == true
+    }
+    #expect(editRequests.count == 1)
+    #expect(transport.categoriesSnapshot(forPort: 8081) == ["BooksB": "/books-b"])
+  }
+
+  @Test("Invalidating selected A during qBittorrent login blocks category mutation POST")
+  func invalidatingSelectedTargetDuringLoginBlocksMutation() async throws {
+    let qbitA = ServerProfile(
+      name: "qBit A",
+      host: "127.0.0.1",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = Issue416MockTransport(
+      categoriesByPort: [8080: ["MoviesA": "/movies-a"]]
+    )
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    transport.setLoginGate(
+      port: 8080,
+      attempt: 1,
+      entered: entered.continuation,
+      release: release.stream
+    )
+    let (state, defaults, suiteName) = try Self.makeAppState(
+      scope: "issue463-selected-login",
+      profiles: [qbitA],
+      selectedProfileID: qbitA.id,
+      categories: [TorrentCategory(name: "MoviesA", savePath: "/movies-a")],
+      transport: transport
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let targetA = ServerCategoryTarget(qbitA)
+    let editTask = Task {
+      try await state.editCategory(name: "MoviesA", savePath: "/movies-moved", for: targetA)
+    }
+
+    var enteredIterator = entered.stream.makeAsyncIterator()
+    _ = await enteredIterator.next()
+
+    state.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [qbitA.id])
+    release.continuation.yield()
+    release.continuation.finish()
+
+    do {
+      _ = try await editTask.value
+      Issue.record("Expected TransmissionRPCError.profileChanged for selected target hold")
+    } catch TransmissionRPCError.profileChanged {
+      // Expected.
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+
+    let mutations = transport.requests { req in
+      let path = req.url?.path ?? ""
+      return path.hasSuffix("/torrents/createCategory")
+        || path.hasSuffix("/torrents/editCategory")
+        || path.hasSuffix("/torrents/removeCategories")
+    }
+    #expect(mutations.isEmpty)
+    #expect(transport.categoriesSnapshot(forPort: 8080) == ["MoviesA": "/movies-a"])
+  }
 }
 
 private final class Issue416MockTransport: RPCTransport, @unchecked Sendable {
@@ -822,6 +1143,15 @@ private final class Issue416MockTransport: RPCTransport, @unchecked Sendable {
   private var gatePort: Int?
   private var gateEntered: AsyncStream<Void>.Continuation?
   private var gateRelease: AsyncStream<Void>?
+  private var loginCountsByPort: [Int: Int] = [:]
+  private var loginGatePort: Int?
+  private var loginGateAttempt: Int = 1
+  private var loginGateEntered: AsyncStream<Void>.Continuation?
+  private var loginGateRelease: AsyncStream<Void>?
+  private var forbiddenOncePort: Int?
+  private var mutationGatePort: Int?
+  private var mutationGateEntered: AsyncStream<Void>.Continuation?
+  private var mutationGateRelease: AsyncStream<Void>?
 
   init(categoriesByPort: [Int: [String: String]] = [:]) {
     self.categoriesByPort = categoriesByPort
@@ -836,6 +1166,44 @@ private final class Issue416MockTransport: RPCTransport, @unchecked Sendable {
       gatePort = port
       gateEntered = entered
       gateRelease = release
+    }
+  }
+
+  func setLoginGate(
+    port: Int,
+    attempt: Int,
+    entered: AsyncStream<Void>.Continuation,
+    release: AsyncStream<Void>
+  ) {
+    lock.withLock {
+      loginGatePort = port
+      loginGateAttempt = attempt
+      loginGateEntered = entered
+      loginGateRelease = release
+    }
+  }
+
+  func setForbiddenOnce(port: Int) {
+    lock.withLock {
+      forbiddenOncePort = port
+    }
+  }
+
+  func setMutationGate(
+    port: Int,
+    entered: AsyncStream<Void>.Continuation,
+    release: AsyncStream<Void>
+  ) {
+    lock.withLock {
+      mutationGatePort = port
+      mutationGateEntered = entered
+      mutationGateRelease = release
+    }
+  }
+
+  func categoriesSnapshot(forPort port: Int) -> [String: String] {
+    lock.withLock {
+      categoriesByPort[port] ?? [:]
     }
   }
 
@@ -891,7 +1259,30 @@ private final class Issue416MockTransport: RPCTransport, @unchecked Sendable {
       return try ok(data)
     }
     if path.hasSuffix("/auth/login") {
-      return try ok(Data("Ok.".utf8), headers: ["Set-Cookie": "SID=test; Path=/"])
+      let gate: (AsyncStream<Void>.Continuation, AsyncStream<Void>)? = lock.withLock {
+        let attempt = loginCountsByPort[port, default: 0] + 1
+        loginCountsByPort[port] = attempt
+        guard loginGatePort == port, loginGateAttempt == attempt,
+          let entered = loginGateEntered, let release = loginGateRelease
+        else {
+          return nil
+        }
+        loginGatePort = nil
+        loginGateEntered = nil
+        loginGateRelease = nil
+        return (entered, release)
+      }
+      if let (entered, release) = gate {
+        entered.yield()
+        entered.finish()
+        var iterator = release.makeAsyncIterator()
+        _ = await iterator.next()
+      }
+      let attemptNumber = lock.withLock { loginCountsByPort[port, default: 1] }
+      return try ok(
+        Data("Ok.".utf8),
+        headers: ["Set-Cookie": "SID=test-\(attemptNumber); Path=/"]
+      )
     }
     if path.hasSuffix("/app/webapiVersion") {
       return try ok(Data("2.11.0".utf8))
@@ -928,6 +1319,44 @@ private final class Issue416MockTransport: RPCTransport, @unchecked Sendable {
       }
       let data = try JSONSerialization.data(withJSONObject: payload)
       return try ok(data)
+    }
+    if path.hasSuffix("/torrents/createCategory")
+      || path.hasSuffix("/torrents/editCategory")
+      || path.hasSuffix("/torrents/removeCategories")
+    {
+      let gate: (AsyncStream<Void>.Continuation, AsyncStream<Void>)? = lock.withLock {
+        guard mutationGatePort == port,
+          let entered = mutationGateEntered, let release = mutationGateRelease
+        else {
+          return nil
+        }
+        mutationGatePort = nil
+        mutationGateEntered = nil
+        mutationGateRelease = nil
+        return (entered, release)
+      }
+      if let (entered, release) = gate {
+        entered.yield()
+        entered.finish()
+        var iterator = release.makeAsyncIterator()
+        _ = await iterator.next()
+      }
+      let shouldForbid: Bool = lock.withLock {
+        guard forbiddenOncePort == port else { return false }
+        forbiddenOncePort = nil
+        return true
+      }
+      if shouldForbid {
+        let response = try #require(
+          HTTPURLResponse(
+            url: url,
+            statusCode: 403,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+          )
+        )
+        return (Data("Forbidden".utf8), response)
+      }
     }
     if path.hasSuffix("/torrents/createCategory") {
       let form = parseForm(request)

@@ -56079,6 +56079,292 @@
         }
       }
     },
+    "Tracker profiles are not unreadable; use ordinary save instead.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker profiles are not unreadable; use ordinary save instead."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los perfiles de tracker no son ilegibles; usa el guardado normal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracker 配置未损坏；请使用常规保存。"
+          }
+        }
+      }
+    },
+    "Saved tracker profiles could not be read.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved tracker profiles could not be read."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron leer los perfiles de tracker guardados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取已保存的 Tracker 配置。"
+          }
+        }
+      }
+    },
+    "This backup does not contain tracker profiles to replace the unreadable data.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This backup does not contain tracker profiles to replace the unreadable data."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta copia de seguridad no contiene perfiles de tracker para reemplazar los datos ilegibles."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此备份不包含可用于替换损坏数据的 Tracker 配置。"
+          }
+        }
+      }
+    },
+    "Cannot keep unreadable local tracker profiles during recovery restore.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot keep unreadable local tracker profiles during recovery restore."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pueden conservar perfiles de tracker locales ilegibles durante la restauración de recuperación."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复还原期间无法保留无法读取的本地 Tracker 配置。"
+          }
+        }
+      }
+    },
+    "Unreadable saved tracker profiles will be preserved before restoring the backup.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unreadable saved tracker profiles will be preserved before restoring the backup."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los perfiles de tracker ilegibles guardados se conservarán antes de restaurar la copia de seguridad."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原备份前会保留无法读取的已保存 Tracker 配置。"
+          }
+        }
+      }
+    },
+    "Unreadable tracker profile data was preserved and replaced.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unreadable tracker profile data was preserved and replaced."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos ilegibles de los perfiles de tracker se conservaron y reemplazaron."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取的 Tracker 配置数据已保留并替换。"
+          }
+        }
+      }
+    },
+    "Recovery mode: unreadable saved tracker profiles will be preserved before restoring a backup that contains tracker profiles.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovery mode: unreadable saved tracker profiles will be preserved before restoring a backup that contains tracker profiles."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo de recuperación: los perfiles de tracker ilegibles guardados se conservarán antes de restaurar una copia de seguridad que contenga perfiles de tracker."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复模式：在还原包含 Tracker 配置的备份前，会先保留无法读取的已保存 Tracker 配置。"
+          }
+        }
+      }
+    },
+    "Restore from Backup…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore from Backup…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restaurar desde copia…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从备份恢复…"
+          }
+        }
+      }
+    },
+    "Preserve & Reset…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve & Reset…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conservar y restablecer…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留并重置…"
+          }
+        }
+      }
+    },
+    "Reset Unreadable Tracker Profiles?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Unreadable Tracker Profiles?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Restablecer los perfiles de tracker ilegibles?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要重置无法读取的 Tracker 配置吗？"
+          }
+        }
+      }
+    },
+    "Preserve & Reset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve & Reset"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conservar y restablecer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留并重置"
+          }
+        }
+      }
+    },
+    "PurePT will preserve a copy of the unreadable data before replacing it with an empty tracker profile list so you can save new profiles and resume unattended imports.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT will preserve a copy of the unreadable data before replacing it with an empty tracker profile list so you can save new profiles and resume unattended imports."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT conservará una copia de los datos ilegibles antes de reemplazarlos por una lista vacía de perfiles de tracker para que puedas guardar nuevos perfiles y reanudar las importaciones automáticas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 会先保留一份无法读取数据的副本，再将其替换为空的 Tracker 配置列表，以便你保存新配置并恢复无人值守导入。"
+          }
+        }
+      }
+    },
+    "Recover from Backup…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recover from Backup…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperar desde copia…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从备份恢复…"
+          }
+        }
+      }
+    },
     "%@ is offline": {
       "localizations": {
         "en": {
