@@ -1206,6 +1206,8 @@ EOF
     "default widget build uses release appex core dir"
   assert_contains "${wopt_log}" "purept-widget-arm64/" \
     "default widget build uses release widget dir"
+  assert_contains "${wopt_log}" "-Xlinker -e -Xlinker _NSExtensionMain" \
+    "widget link sets _NSExtensionMain entry point"
 
   local wcore_dir="${wopt_fx}/.build/bundle/purept-core-appex-arm64"
   local wcore_fp="${wcore_dir}/.purept-core.fingerprint"
@@ -2443,6 +2445,48 @@ EOF
     )"
     assert_eq "PurePTWidgetExtension" "${widget_exec_plist}" \
       "widget Info.plist CFBundleExecutable"
+    local host_platform
+    host_platform="$(
+      /usr/libexec/PlistBuddy -c "Print :CFBundleSupportedPlatforms:0" \
+        "${widget_app}/Contents/Info.plist"
+    )"
+    assert_eq "MacOSX" "${host_platform}" \
+      "host Info.plist CFBundleSupportedPlatforms"
+    local host_dt_platform
+    host_dt_platform="$(
+      /usr/libexec/PlistBuddy -c "Print :DTPlatformName" \
+        "${widget_app}/Contents/Info.plist"
+    )"
+    assert_eq "macosx" "${host_dt_platform}" \
+      "host Info.plist DTPlatformName"
+    local widget_platform
+    widget_platform="$(
+      /usr/libexec/PlistBuddy -c "Print :CFBundleSupportedPlatforms:0" \
+        "${built_appex}/Contents/Info.plist"
+    )"
+    assert_eq "MacOSX" "${widget_platform}" \
+      "widget Info.plist CFBundleSupportedPlatforms"
+    local widget_dt_platform
+    widget_dt_platform="$(
+      /usr/libexec/PlistBuddy -c "Print :DTPlatformName" \
+        "${built_appex}/Contents/Info.plist"
+    )"
+    assert_eq "macosx" "${widget_dt_platform}" \
+      "widget Info.plist DTPlatformName"
+    local bad_entry_app="${TEST_TMP_DIR}/WidgetBadEntry.app"
+    ditto "${widget_app}" "${bad_entry_app}"
+    local be_appex="${bad_entry_app}/Contents/PlugIns/"
+    be_appex+="PurePTWidgetExtension.appex"
+    cp "${widget_app}/Contents/MacOS/PurePT" \
+      "${be_appex}/Contents/MacOS/PurePTWidgetExtension"
+    chmod 755 "${be_appex}/Contents/MacOS/PurePTWidgetExtension"
+    codesign --force --entitlements "${widget_rendered}" --sign - \
+      "${be_appex}"
+    codesign --force --entitlements "${host_rendered}" --sign - \
+      "${bad_entry_app}"
+    assert_widget_error "_NSExtensionMain" \
+      "${SMOKE_SCRIPT}" --skip-launch \
+      --require-widget-extension "${bad_entry_app}"
     local es_lproj_dir="${built_appex}/Contents/Resources/es.lproj"
     if [[ ! -s "${es_lproj_dir}/Localizable.strings" ]]; then
       err "FAIL: widget appex missing es.lproj localization"
