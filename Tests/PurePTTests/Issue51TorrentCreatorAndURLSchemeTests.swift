@@ -425,6 +425,38 @@ struct Issue51TorrentCreatorAndURLSchemeTests {
     }
   }
 
+  @Test("AppState rejects malformed server and category overrides without opening Add Torrent")
+  @MainActor
+  func appStateRejectsMalformedServerAndCategoryOverrides() throws {
+    let transport = Issue51MockTransport()
+    let (state, defaults, suiteName) = try Self.makeIsolatedAppState(
+      scope: "malformedOverrides",
+      transport: transport
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let badServerURL = try #require(
+      URL(string: "purept://add?url=https://example.org/file.torrent&server=NAS%0A2")
+    )
+    state.handleIncomingURLs([badServerURL])
+    #expect(!state.isAddTorrentSheetPresented)
+    #expect(state.queuedAddTorrentCount == 0)
+    #expect(state.pendingAddTorrentPrefill == nil)
+    #expect(state.actionNotice?.style == .warning)
+    #expect(transport.callCount == 0)
+
+    state.actionNotice = nil
+    let badCategoryURL = try #require(
+      URL(string: "purept://add?url=https://example.org/file.torrent&category=Movies%0AHD")
+    )
+    state.handleIncomingURLs([badCategoryURL])
+    #expect(!state.isAddTorrentSheetPresented)
+    #expect(state.queuedAddTorrentCount == 0)
+    #expect(state.pendingAddTorrentPrefill == nil)
+    #expect(state.actionNotice?.style == .warning)
+    #expect(transport.callCount == 0)
+  }
+
   @Test("PurePTURLRouter decodes extension #84 golden vectors with %20 spaces and %2B plus signs")
   func decodeBrowserExtensionGoldenVectors() throws {
     let magnetGolden = try #require(

@@ -57,6 +57,10 @@ public enum PurePTURLRouteError: LocalizedError, Equatable, Sendable {
   case invalidTargetURL
   /// Download directory path contained control characters or failed POSIX normalization.
   case invalidDownloadDirectory
+  /// Server override contained control characters.
+  case invalidServer
+  /// Category override contained control characters.
+  case invalidCategory
   /// Target URL exceeded `PurePTURLRouter.maxTargetURLLength`.
   case urlTooLong
 
@@ -76,6 +80,10 @@ public enum PurePTURLRouteError: LocalizedError, Equatable, Sendable {
       )
     case .invalidDownloadDirectory:
       return L10n.string("The PurePT URL contains an invalid download directory path.")
+    case .invalidServer:
+      return L10n.string("The PurePT URL contains an invalid server override.")
+    case .invalidCategory:
+      return L10n.string("The PurePT URL contains an invalid category.")
     case .urlTooLong:
       return L10n.string("The PurePT URL target exceeds the maximum allowed length.")
     }
@@ -140,6 +148,8 @@ public enum PurePTURLRouter: Sendable {
     var startPaused: Bool?
     var rawServer: String?
     var rawCategory: String?
+    var hasInvalidServer = false
+    var hasInvalidCategory = false
 
     for item in queryItems {
       let name = item.name.lowercased()
@@ -168,12 +178,16 @@ public enum PurePTURLRouter: Sendable {
         }
 
       case "server":
-        if rawServer == nil, !trimmed.isEmpty, !containsControlCharacters(trimmed) {
+        if containsControlCharacters(value) {
+          hasInvalidServer = true
+        } else if rawServer == nil, !trimmed.isEmpty {
           rawServer = trimmed
         }
 
       case "category":
-        if rawCategory == nil, !trimmed.isEmpty, !containsControlCharacters(trimmed) {
+        if containsControlCharacters(value) {
+          hasInvalidCategory = true
+        } else if rawCategory == nil, !trimmed.isEmpty {
           rawCategory = trimmed
         }
 
@@ -205,6 +219,14 @@ public enum PurePTURLRouter: Sendable {
       validatedDir = normalized
     } else {
       validatedDir = nil
+    }
+
+    if hasInvalidServer {
+      return .failure(.invalidServer)
+    }
+
+    if hasInvalidCategory {
+      return .failure(.invalidCategory)
     }
 
     let parsedLabels = TorrentLabelUtility.parseInput(rawLabelInputs.joined(separator: ","))
