@@ -82,15 +82,8 @@ brew install --cask meqiangxu/tap/purept
 
 前往 **[GitHub Releases](https://github.com/meqiangxu/PurePT/releases)** 下载 `PurePT-<version>.dmg`（或 `.zip`），可选执行 `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` 校验完整性，然后将 **PurePT.app** 拖入 `/Applications`。
 
-> [!IMPORTANT]
-> **首次打开出现「已损坏」或「无法验证开发者」提示（未签名构建）：** 由于项目目前尚未接入付费 Apple Developer ID 签名与公证，macOS 首次启动时会触发 Gatekeeper 拦截。任选以下方式即可正常打开：
->
-> - **方式一：终端一键解除隔离 *（推荐，同时解决「已损坏」与「无法验证」提示）*：**
->   ```bash
->   xattr -cr /Applications/PurePT.app
->   ```
->   *（若通过 Homebrew 安装，也可直接跳过隔离标记：`brew install --cask --no-quarantine meqiangxu/tap/purept`。）*
-> - **方式二：系统设置放行：** 打开 **系统设置 → 隐私与安全性 → 安全性**，找到 PurePT 提示并点击 **仍要打开**。
+> [!NOTE]
+> **已签名并通过 Apple 公证（`v2.5.0+`）：** 官方 GitHub Releases 与 Homebrew Cask 构建已接入 **Developer ID 签名与 Apple 公证**（无需再执行 `xattr -cr`），并支持 **Sparkle 2 EdDSA 签名自动更新**。从早期 ad-hoc 版本升级的用户可保留全部设置与钥匙串条目（详见[开发者指南](#开发者指南)中的「首次升级至 Developer ID 签名版本」说明）。
 
 > [!NOTE]
 > Homebrew Cask 会自动安装 `transmission-cli` 以便本机使用（`brew services start transmission-cli` 或通过首次启动向导一键启动）。若仅连接远程 Transmission 或 qBittorrent 服务器，无需启动本机守护进程。
@@ -162,7 +155,7 @@ brew install --cask meqiangxu/tap/purept
         <li><b>PT 制种工具（<kbd>⌘</kbd> <kbd>N</kbd>）</b> — 原生创建 <code>.torrent</code>，默认开启 BEP 27 <code>private=1</code>、流式 SHA-1 与一键即时做种。</li>
         <li><b>推送与 Webhook</b> — Bark、Telegram、ntfy、Pushover 与通用 Webhook（企业微信、飞书、钉钉、Discord、Home Assistant），载荷全脱敏。</li>
         <li><b>浏览器扩展与原生生态</b> — <a href="https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf">Chrome 应用商店</a> / Edge / Arc 与 Safari <a href="Extensions/Browser/README.md">伴侣扩展</a>、监控目录、快捷指令、<code>purept://</code> 协议、中/英/西三语与 Sparkle 2 更新。</li>
-        <li><b>MCP 服务、CLI、Raycast 与 WidgetKit</b> — 本地 stdio <code>purept-mcp</code>（Claude Desktop、Cursor、Codex）、可脚本化 <code>purept</code> CLI、5 命令 <a href="https://www.raycast.com/qiangxu2/purept">Raycast 商店</a>（<a href="Extensions/Raycast/README.md">文档</a>），以及需签名描述文件的 <a href="Extensions/Widget/README.md">macOS WidgetKit</a> 小组件。详见<a href="#开发者指南">开发者指南</a>。</li>
+        <li><b>MCP 服务、CLI、Raycast 与 WidgetKit</b> — 本地 stdio <code>purept-mcp</code>（Claude Desktop、Cursor、Codex）、可脚本化 <code>purept</code> CLI、5 命令 <a href="https://www.raycast.com/qiangxu2/purept">Raycast 商店</a>（<a href="Extensions/Raycast/README.md">文档</a>），以及内置 <a href="Extensions/Widget/README.md">macOS WidgetKit</a> 桌面小组件。详见<a href="#开发者指南">开发者指南</a>。</li>
       </ul>
     </td>
   </tr>
@@ -283,7 +276,7 @@ open ./PurePT.app
 <summary><b>v2.1 生态：MCP 服务（<code>purept-mcp</code>）、CLI（<code>purept</code>）、WidgetKit 与 Raycast</b></summary>
 <br />
 
-`PurePT.app` 在 `Contents/Helpers/` 内置两个基于 `PurePTAutomationService` 的隐私安全自动化工具，统一执行 Passkey / Cookie 脱敏、默认关闭发现协议的 PT 安全模式与 H&amp;R 暂停防护（`bundle_app.sh` 会在 SwiftPM 与直接 `swiftc` 构建中通过 `__TEXT,__info_plist` 写入 `--version`；未经过打包、不含内嵌元数据的独立 `swift build` 二进制回退到 `PurePTBuildInfo.defaultVersion`，当前为 `2.1.0`）：
+`PurePT.app` 在 `Contents/Helpers/` 内置两个基于 `PurePTAutomationService` 的隐私安全自动化工具，统一执行 Passkey / Cookie 脱敏、默认关闭发现协议的 PT 安全模式与 H&amp;R 暂停防护（`bundle_app.sh` 会在 SwiftPM 与直接 `swiftc` 构建中通过 `__TEXT,__info_plist` 写入 `--version`；未经过打包、不含内嵌元数据的独立 `swift build` 二进制回退到 `PurePTBuildInfo.defaultVersion`）：
 
 - **`purept-mcp`（面向 Claude Desktop、Cursor、Codex 的本地 stdio MCP 服务）：**
   位于 `/Applications/PurePT.app/Contents/Helpers/purept-mcp`（Homebrew 亦会软链接至 `/opt/homebrew/bin/purept-mcp`）。提供 7 个隐私安全工具（`purept_list_servers`、`purept_list_torrents`、`purept_diagnose_errors`、`purept_find_reclaimable_seeds`、`purept_reannounce`、`purept_toggle_turtle_mode`、`purept_pause_torrents`）。`purept_list_servers` 不接受参数；其余 6 个工具支持可选 `"server"` 参数（匹配 UUID、不区分大小写的精确名称，或名称/地址的唯一子串；省略时使用当前活跃服务器，无已保存配置时回退至 `Local Mac` `127.0.0.1:9091/transmission/rpc`）。
@@ -343,7 +336,7 @@ open ./PurePT.app
   ```
 
 - **macOS 桌面小组件（`PurePTWidget`）：**
-  提供小号与中号桌面/通知中心 WidgetKit 小组件源码，读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 桌面小组件仅在配置了 Developer ID 签名及匹配 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的构建中嵌入并可用。Ad-hoc 或未配置描述文件的发布包不包含 `PurePTWidgetExtension.appex`。Homebrew 使用同一份发布版 DMG。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。WidgetKit 权限模板（`Extensions/Widget/PurePT.entitlements`、`Extensions/Widget/PurePTWidget.entitlements`）仅声明 `com.apple.security.application-groups`，**不会**为应用或辅助工具配置共享 Keychain Access Group。Ad-hoc 打包夹具测试仅验证编译、元数据与权限模板渲染，不等同于真实 macOS WidgetKit 安装或干净 Mac 上的 App Group 共享实测。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
+  提供小号、中号与大号桌面/通知中心 WidgetKit 小组件（`Contents/PlugIns/PurePTWidgetExtension.appex`），读取 `0o600` 权限脱敏快照（`WidgetSnapshotStore`），展示实时速度、PT 安全状态、龟速模式、异常摘要与 H&amp;R 倒计时。**分发支持说明：** 官方 GitHub Releases 与 Homebrew Cask 签名公证版（`v2.5.0+`）已内置配置 `<TEAM_ID>.group.com.purept.shared` App Group 描述文件（同时覆盖 `com.purept.app` 与 `com.purept.app.widget`）的 `PurePTWidgetExtension.appex`。本地 ad-hoc 或未配置描述文件的构建不包含 `PurePTWidgetExtension.appex`。PurePT 优先使用 macOS 返回的 App Group 容器地址保存本地快照，仅在未返回地址时才使用 Application Support 目录。WidgetKit 权限模板（`Extensions/Widget/PurePT.entitlements`、`Extensions/Widget/PurePTWidget.entitlements`）仅声明 `com.apple.security.application-groups`，**不会**为应用或辅助工具配置共享 Keychain Access Group。详见 [`Extensions/Widget/README.md`](Extensions/Widget/README.md)。
 - **Raycast 扩展（`Extensions/Raycast`）：**
   **安装：** [从 Raycast Store 安装 PurePT 扩展](https://raycast.com/qiangxu2/purept)。需安装 PurePT macOS 版，并确保本机可使用其内置 `purept` CLI。
 

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-29
+
+### Release Signing, Notarization & Bundled Desktop WidgetKit (#380, #406, #498)
+- Official GitHub Releases and Homebrew Cask builds are now **Developer ID signed and Apple notarized** with **Sparkle 2 EdDSA-signed auto-updates** and keep settings and Keychain access recoverable on the first Ad-hoc → Developer ID upgrade (#380, #406).
+- Official macOS releases now bundle the provisioned **WidgetKit** desktop and Notification Center status extension (`PurePTWidgetExtension.appex`, Small/Medium/Large), linked with `-e _NSExtensionMain` and macOS platform metadata (`CFBundleSupportedPlatforms` / `DTPlatformName`) plus smoke-test regression guards (#498).
+
+### Tracker Profiles, qBittorrent Categories & Import Routing (#329–#331, #407, #411–#412, #434–#451, #453–#467, #468–#483)
+- Added tracker profiles with domain aliases and per-site import defaults (#329, #407), tracker-profile-based import routing with opt-in unattended routing, conflict resolution, and unreadable-profile recovery (#331, #411, #414, #420, #430, #435, #440, #451, #453, #455, #470, #483).
+- Managed qBittorrent categories and save paths independently of tags, honoring explicit CLI/browser categories and avoiding redundant category recounts on speed-only deltas (#330, #412, #413, #416–#419, #421, #436–#437, #443, #445–#446, #450, #463–#464, #472, #474).
+- Hardened routed adds, cross-seed folder suggestions, Windows remote daemon paths, magnet tracker URL parsing, Watch Folder held-import review, explicit browser label/folder retention, malformed `purept://add` target rejection, and unverified qBittorrent removal guards (#415, #422–#424, #427, #429, #434, #438, #442, #444, #448–#449, #454, #456–#457, #461–#462, #465, #468, #473, #475–#476, #478, #480).
+
+### Offline Settings Backup/Restore, Siri/Shortcuts & Keychain Safety (#348, #392, #405, #425–#426, #428, #431, #458–#460, #466–#467, #469, #471, #477, #479, #481–#482)
+- Added offline Mac settings backup, testing, and restore with RSS preview disambiguation, offline onboarding preservation, pending push-channel destination/secret holds, and retained denied Keychain checklist items (#348, #405, #425–#426, #428, #431, #433, #439, #441, #447, #458–#460, #466–#467, #471, #477, #479, #481–#482).
+- Exposed read-only PurePT queries through Siri, App Intents, and Shortcuts (#392, #469).
+
+### iOS/iPadOS Companion & Ecosystem (#336, #341–#344, #358, #379, #408–#410, #432, #452, #484–#485)
+- Added iOS/iPadOS remote transfer browsing, inspection, controls, PT Safe Mode/H&R enforcement, manual torrent/magnet import with file selection, adaptive iPhone/iPad navigation & localization, and independent iOS CI/release workflow and tag policy (#336, #341–#344, #358, #379, #408–#410, #432, #484).
+- Linked the published Raycast Store extension and updated the README walkthrough demo GIF (#452, #485).
+
 ## [2.4.0] - 2026-12-27
 
 ### Added
