@@ -1750,6 +1750,483 @@ struct Issue340MultiServerImportTests {
     #expect(await missTransport.infoCount == 1)
   }
 
+  @Test("qBittorrent pure-v2 cached and fresh probes detect matches and block ambiguous prefixes")
+  func qBittorrentPureV2ProbeAndExecuteSafety() async throws {
+    let torrentData = Self.makePureV2TwoFileBencodedTorrent()
+    let parsed = try TorrentFileParser.parse(data: torrentData)
+    let v2Hash = try #require(parsed.infoHash?.lowercased())
+    #expect(v2Hash.count == 64)
+    let truncated = String(v2Hash.prefix(40))
+    let truncatedID = try #require(TorrentID(validating: truncated))
+    let wrongV2SamePrefix = String(v2Hash.prefix(63)) + (v2Hash.hasSuffix("0") ? "1" : "0")
+    let source = MultiServerImportSource.torrentFile(
+      metadata: parsed,
+      selectedFileIndices: [0]
+    )
+    #expect(source.unwantedFileIndices == [1])
+
+    let qbtProfile = ServerProfile(
+      id: UUID(),
+      name: "qBT v2",
+      host: "qbt-v2.example.org",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let session = SessionConfig(
+      version: "5.2.2",
+      rpcVersion: 2,
+      downloadDir: "/downloads",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    let cachedStats = SessionStats(
+      activeTorrentCount: 0,
+      downloadSpeed: 0,
+      pausedTorrentCount: 1,
+      torrentCount: 1,
+      uploadSpeed: 0
+    )
+    let cachedTruncatedTorrent = Torrent(
+      id: truncatedID,
+      name: "Cached Truncated v2",
+      status: .stopped,
+      percentDone: 1,
+      totalSize: 32_768,
+      leftUntilDone: 0,
+      rateDownload: 0,
+      rateUpload: 0,
+      uploadRatio: 1,
+      uploadedEver: 0,
+      downloadedEver: 32_768,
+      eta: -1,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 0,
+      trackerStats: [],
+      hashString: truncated
+    )
+
+    // 1. Exact matches (full 64-digit wire ID, truncated 40-digit wire ID, uppercase/whitespace,
+    //    and empty wire hash falling back to infohash_v2) across cached and fresh probes.
+    let matchPayloads: [(label: String, json: String, expectedResolvedID: TorrentID)] = [
+      (
+        "full-v2-wire-id",
+        """
+        [{"hash":"\(v2Hash)","infohash_v1":"","infohash_v2":"\(v2Hash)","name":"Existing Full"}]
+        """,
+        try #require(TorrentID(validating: v2Hash))
+      ),
+      (
+        "truncated-40-wire-id",
+        """
+        [{"hash":"\(truncated)","infohash_v1":"","infohash_v2":"\(v2Hash)","name":"Existing v2"}]
+        """,
+        truncatedID
+      ),
+      (
+        "uppercase-and-whitespace",
+        """
+        [{
+          "hash":" \(truncated.uppercased()) ",
+          "infohash_v1":"",
+          "infohash_v2":" \(v2Hash.uppercased()) ",
+          "name":"Existing Upper"
+        }]
+        """,
+        truncatedID
+      ),
+      (
+        "empty-hash-with-v2",
+        """
+        [{"hash":"","infohash_v1":"","infohash_v2":"\(v2Hash)","name":"Existing EmptyKey"}]
+        """,
+        try #require(TorrentID(validating: v2Hash))
+      ),
+    ]
+
+    for payload in matchPayloads {
+      for useCached in [true, false] {
+        let transport = QBTInventoryV2MockTransport(infoJSON: payload.json)
+        let backend = QBittorrentBackend(profile: qbtProfile, transport: transport)
+        let probeResult = await MultiServerImportCoordinator.probeInventory(
+          profile: qbtProfile,
+          backend: backend,
+          source: source,
+          session: session,
+          cachedSelectedStats: useCached ? cachedStats : nil,
+          cachedSelectedTorrents: useCached ? [cachedTruncatedTorrent] : nil
+        )
+        #expect(probeResult.ambiguousInventoryError == nil, "\(payload.label) cached=\(useCached)")
+        #expect(probeResult.inventoryError == nil, "\(payload.label) cached=\(useCached)")
+        #expect(
+          probeResult.existingTorrentNamesByHash[v2Hash] != nil,
+          "\(payload.label) cached=\(useCached)"
+        )
+        #expect(await transport.infoCount == 1, "\(payload.label) cached=\(useCached)")
+
+        let review = MultiServerImportCoordinator.buildReview(
+          source: source,
+          drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+          probesByServerID: [
+            qbtProfile.id: MultiServerImportServerProbe(
+              profile: qbtProfile,
+              isAvailable: true,
+              sessionDownloadDir: "/downloads",
+              isPTSafe: true,
+              existingTorrentNamesByHash: probeResult.existingTorrentNamesByHash,
+              inventoryError: probeResult.inventoryError,
+              ambiguousInventoryError: probeResult.ambiguousInventoryError,
+              identitySnapshot: probeResult.identitySnapshot
+            )
+          ],
+          allServers: [qbtProfile],
+          config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+        )
+        #expect(
+          review.targets[0].disposition == .skippedDuplicate,
+          "\(payload.label) cached=\(useCached)"
+        )
+      }
+
+      // Direct execute (e.g., TOCTOU after preflight) must also skip with zero mutations.
+      let execTransport = QBTInventoryV2MockTransport(infoJSON: payload.json)
+      let execBackend = QBittorrentBackend(profile: qbtProfile, transport: execTransport)
+      let readyPlan = MultiServerImportCoordinator.buildReview(
+        source: source,
+        drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+        probesByServerID: [
+          qbtProfile.id: MultiServerImportServerProbe(
+            profile: qbtProfile,
+            isAvailable: true,
+            sessionDownloadDir: "/downloads",
+            isPTSafe: true
+          )
+        ],
+        allServers: [qbtProfile],
+        config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+      )
+      let outcome = await MultiServerImportCoordinator.execute(
+        plan: readyPlan,
+        config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+        dependencies: MultiServerImportDependencies(
+          resolveServer: { _ in
+            MultiServerImportResolvedServer(
+              profile: qbtProfile,
+              connectionGeneration: 0,
+              isAvailable: true,
+              backend: execBackend
+            )
+          },
+          logStore: InMemoryBatchOperationLogStore()
+        )
+      ).targetOutcomes[0]
+      #expect(outcome.status == .skipped, "\(payload.label)")
+      #expect(outcome.failureCategory == .duplicate, "\(payload.label)")
+      #expect(outcome.wasDuplicate == true, "\(payload.label)")
+      #expect(outcome.resolvedTorrentID == payload.expectedResolvedID, "\(payload.label)")
+      #expect(outcome.submissionAttemptCount == 0, "\(payload.label)")
+      #expect(await execTransport.addCount == 0, "\(payload.label)")
+      #expect(await execTransport.filePrioCount == 0, "\(payload.label)")
+      #expect(await execTransport.startCount == 0, "\(payload.label)")
+    }
+
+    // 2. Ambiguous prefix/v2 collisions must block review (cannot be acknowledged) and fail
+    //    closed in execute with zero add, priority, or start calls.
+    let ambiguousPayloads: [(label: String, json: String)] = [
+      ("missing-v2", "[{\"hash\":\"\(truncated)\",\"name\":\"Unknown\"}]"),
+      (
+        "empty-v2",
+        "[{\"hash\":\"\(truncated)\",\"infohash_v1\":\"\",\"infohash_v2\":\"\",\"name\":\"Empty\"}]"
+      ),
+      (
+        "whitespace-v2",
+        """
+        [{"hash":"\(truncated)","infohash_v1":"","infohash_v2":"   ","name":"Blank"}]
+        """
+      ),
+      (
+        "mismatched-v2-same-prefix",
+        """
+        [{
+          "hash":"\(truncated)",
+          "infohash_v1":"",
+          "infohash_v2":"\(wrongV2SamePrefix)",
+          "name":"Other"
+        }]
+        """
+      ),
+      (
+        "full-v2-hash-mismatched-infohash-v2",
+        """
+        [{
+          "hash":"\(v2Hash)",
+          "infohash_v1":"",
+          "infohash_v2":"\(wrongV2SamePrefix)",
+          "name":"Other"
+        }]
+        """
+      ),
+      (
+        "empty-hash-colliding-v1",
+        """
+        [{
+          "hash":"",
+          "infohash_v1":"\(truncated)",
+          "infohash_v2":"",
+          "name":"EmptyKeyCollision"
+        }]
+        """
+      ),
+      (
+        "match-then-ambiguous",
+        """
+        [
+          {"hash":"\(truncated)","infohash_v1":"","infohash_v2":"\(v2Hash)","name":"Match"},
+          {
+            "hash":"\(truncated)",
+            "infohash_v1":"",
+            "infohash_v2":"\(wrongV2SamePrefix)",
+            "name":"Collision"
+          }
+        ]
+        """
+      ),
+      (
+        "ambiguous-then-match",
+        """
+        [
+          {
+            "hash":"\(truncated)",
+            "infohash_v1":"",
+            "infohash_v2":"\(wrongV2SamePrefix)",
+            "name":"Collision"
+          },
+          {"hash":"\(truncated)","infohash_v1":"","infohash_v2":"\(v2Hash)","name":"Match"}
+        ]
+        """
+      ),
+    ]
+
+    for payload in ambiguousPayloads {
+      let probeTransport = QBTInventoryV2MockTransport(infoJSON: payload.json)
+      let probeBackend = QBittorrentBackend(profile: qbtProfile, transport: probeTransport)
+      let probeResult = await MultiServerImportCoordinator.probeInventory(
+        profile: qbtProfile,
+        backend: probeBackend,
+        source: source,
+        session: session,
+        cachedSelectedStats: cachedStats,
+        cachedSelectedTorrents: [cachedTruncatedTorrent]
+      )
+      #expect(probeResult.ambiguousInventoryError != nil, "\(payload.label)")
+      #expect(probeResult.existingTorrentNamesByHash.isEmpty, "\(payload.label)")
+
+      let review = MultiServerImportCoordinator.buildReview(
+        source: source,
+        drafts: [
+          MultiServerImportTargetDraft(
+            serverID: qbtProfile.id,
+            pausedOverride: false,
+            acknowledgedWarnings: [
+              .duplicateCheckUnverified(detail: "Import could not be submitted.")
+            ]
+          )
+        ],
+        probesByServerID: [
+          qbtProfile.id: MultiServerImportServerProbe(
+            profile: qbtProfile,
+            isAvailable: true,
+            sessionDownloadDir: "/downloads",
+            isPTSafe: true,
+            ambiguousInventoryError: probeResult.ambiguousInventoryError
+          )
+        ],
+        allServers: [qbtProfile],
+        config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+      )
+      if case .blocked = review.targets[0].disposition {
+      } else {
+        Issue.record("Expected blocked disposition for \(payload.label)")
+      }
+      #expect(
+        review.targets[0].warnings.contains {
+          if case .ambiguousDuplicateHash = $0 { return true }
+          return false
+        },
+        "\(payload.label)"
+      )
+
+      let execTransport = QBTInventoryV2MockTransport(infoJSON: payload.json)
+      let execBackend = QBittorrentBackend(profile: qbtProfile, transport: execTransport)
+      let readyPlan = MultiServerImportCoordinator.buildReview(
+        source: source,
+        drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+        probesByServerID: [
+          qbtProfile.id: MultiServerImportServerProbe(
+            profile: qbtProfile,
+            isAvailable: true,
+            sessionDownloadDir: "/downloads",
+            isPTSafe: true
+          )
+        ],
+        allServers: [qbtProfile],
+        config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+      )
+      let outcome = await MultiServerImportCoordinator.execute(
+        plan: readyPlan,
+        config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+        dependencies: MultiServerImportDependencies(
+          resolveServer: { _ in
+            MultiServerImportResolvedServer(
+              profile: qbtProfile,
+              connectionGeneration: 0,
+              isAvailable: true,
+              backend: execBackend
+            )
+          },
+          logStore: InMemoryBatchOperationLogStore()
+        )
+      ).targetOutcomes[0]
+      #expect(outcome.status == .failed, "\(payload.label)")
+      #expect(outcome.failureCategory == .validation, "\(payload.label)")
+      #expect(outcome.submissionAttemptCount == 0, "\(payload.label)")
+      #expect(await execTransport.addCount == 0, "\(payload.label)")
+      #expect(await execTransport.filePrioCount == 0, "\(payload.label)")
+      #expect(await execTransport.startCount == 0, "\(payload.label)")
+    }
+
+    // 3. Baseline identity mismatch is checked before returning duplicate match in execute.
+    let mismatchBaseline = ServerIdentitySnapshot(
+      engine: .qbittorrent,
+      daemonVersion: "5.2.2",
+      downloadDir: "/completely-different-daemon",
+      torrentCount: 1,
+      sampleInfoHashes: [String(repeating: "e", count: 40)]
+    )
+    let mismatchTransport = QBTInventoryV2MockTransport(
+      infoJSON: """
+        [{
+          "hash":"\(truncated)",
+          "infohash_v1":"",
+          "infohash_v2":"\(v2Hash)",
+          "name":"Existing"
+        }]
+        """
+    )
+    let mismatchBackend = QBittorrentBackend(profile: qbtProfile, transport: mismatchTransport)
+    let mismatchPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: qbtProfile.id, pausedOverride: false)],
+      probesByServerID: [
+        qbtProfile.id: MultiServerImportServerProbe(
+          profile: qbtProfile,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: true,
+          identitySnapshot: mismatchBaseline,
+          baselineIdentity: mismatchBaseline
+        )
+      ],
+      allServers: [qbtProfile],
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false)
+    )
+    #expect(mismatchPlan.targets[0].disposition == .ready)
+    let mismatchOutcome = await MultiServerImportCoordinator.execute(
+      plan: mismatchPlan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtProfile,
+            connectionGeneration: 0,
+            isAvailable: true,
+            backend: mismatchBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(mismatchOutcome.status == .failed)
+    #expect(mismatchOutcome.failureCategory == .staleTarget)
+    #expect(mismatchOutcome.submissionAttemptCount == 0)
+    #expect(await mismatchTransport.infoCount == 1)
+    #expect(await mismatchTransport.addCount == 0)
+    #expect(await mismatchTransport.filePrioCount == 0)
+    #expect(await mismatchTransport.startCount == 0)
+  }
+
+  @Test("qBittorrent hybrid torrent matches v2 truncated ID and rejects v2 prefix collision")
+  func qBittorrentHybridV2InventoryCheck() async throws {
+    let torrentData = Self.makeHybridV2BencodedTorrent()
+    let parsed = try TorrentFileParser.parse(data: torrentData)
+    let v1Hash = try #require(parsed.infoHash?.lowercased())
+    let v2Hash = try #require(parsed.hybridInfoHashV2?.lowercased())
+    #expect(v1Hash.count == 40)
+    #expect(v2Hash.count == 64)
+    let v2Prefix = String(v2Hash.prefix(40))
+    let wrongV2 = String(v2Hash.prefix(63)) + (v2Hash.hasSuffix("0") ? "1" : "0")
+    let source = MultiServerImportSource.torrentFile(metadata: parsed, selectedFileIndices: [0])
+    let qbtProfile = ServerProfile(
+      id: UUID(),
+      name: "qBT Hybrid",
+      host: "qbt-hybrid.example.org",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let session = SessionConfig(
+      version: "5.2.2",
+      rpcVersion: 2,
+      downloadDir: "/downloads",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+
+    let matchTransport = QBTInventoryV2MockTransport(
+      infoJSON: """
+        [{
+          "hash":"\(v2Prefix)",
+          "infohash_v1":"",
+          "infohash_v2":"\(v2Hash)",
+          "name":"Hybrid v2"
+        }]
+        """
+    )
+    let matchProbe = await MultiServerImportCoordinator.probeInventory(
+      profile: qbtProfile,
+      backend: QBittorrentBackend(profile: qbtProfile, transport: matchTransport),
+      source: source,
+      session: session
+    )
+    #expect(matchProbe.existingTorrentNamesByHash[v2Hash] == "Hybrid v2")
+    #expect(matchProbe.ambiguousInventoryError == nil)
+
+    let collisionTransport = QBTInventoryV2MockTransport(
+      infoJSON: """
+        [{
+          "hash":"\(v2Prefix)",
+          "infohash_v1":"",
+          "infohash_v2":"\(wrongV2)",
+          "name":"Collision"
+        }]
+        """
+    )
+    let collisionProbe = await MultiServerImportCoordinator.probeInventory(
+      profile: qbtProfile,
+      backend: QBittorrentBackend(profile: qbtProfile, transport: collisionTransport),
+      source: source,
+      session: session
+    )
+    #expect(collisionProbe.existingTorrentNamesByHash.isEmpty)
+    #expect(collisionProbe.ambiguousInventoryError != nil)
+  }
+
   private static func makeTwoFileBencodedTorrent() -> Data {
     let pieces = String(repeating: "a", count: 20)
     let info =
@@ -1759,6 +2236,123 @@ struct Issue340MultiServerImportTests {
       + "e4:name15:Example-Release12:piece lengthi16384e6:pieces20:\(pieces)7:privatei1ee"
     let root = "d8:announce27:https://tracker.example/ann4:info\(info)e"
     return Data(root.utf8)
+  }
+
+  private static func makePureV2TwoFileBencodedTorrent() -> Data {
+    let rootA = String(repeating: "1", count: 32)
+    let rootB = String(repeating: "2", count: 32)
+    let fileTree =
+      "d5:A.bind0:d6:lengthi16384e11:pieces root32:\(rootA)ee"
+      + "5:B.bind0:d6:lengthi16384e11:pieces root32:\(rootB)eee"
+    let info =
+      "d9:file tree\(fileTree)"
+      + "12:meta versioni2e"
+      + "4:name10:Example-v2"
+      + "12:piece lengthi16384e"
+      + "7:privatei1ee"
+    let root = "d8:announce27:https://tracker.example/ann4:info\(info)12:piece layersdee"
+    return Data(root.utf8)
+  }
+
+  private static func makeHybridV2BencodedTorrent() -> Data {
+    let rootA = String(repeating: "3", count: 32)
+    let pieces = String(repeating: "b", count: 20)
+    let fileTree = "d5:A.bind0:d6:lengthi16384e11:pieces root32:\(rootA)eee"
+    let info =
+      "d9:file tree\(fileTree)"
+      + "6:lengthi16384e"
+      + "12:meta versioni2e"
+      + "4:name14:Example-Hybrid"
+      + "12:piece lengthi16384e"
+      + "6:pieces20:\(pieces)"
+      + "7:privatei1ee"
+    let root = "d8:announce27:https://tracker.example/ann4:info\(info)12:piece layersdee"
+    return Data(root.utf8)
+  }
+}
+
+private actor QBTInventoryV2MockTransport: RPCTransport {
+  private let infoJSON: String
+  private(set) var infoCount = 0
+  private(set) var addCount = 0
+  private(set) var filePrioCount = 0
+  private(set) var startCount = 0
+
+  init(infoJSON: String) {
+    self.infoJSON = infoJSON
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    if path.hasSuffix("/auth/login") {
+      return try Self.httpResponse(
+        url: url,
+        status: 200,
+        body: Data("Ok.".utf8),
+        headers: ["Set-Cookie": "SID=test-sid; Path=/; HttpOnly"]
+      )
+    }
+    if path.hasSuffix("/app/version") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("v5.2.2".utf8))
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("2.11.4".utf8))
+    }
+    if path.hasSuffix("/app/preferences") {
+      let prefs = """
+        {
+          "dht":false,
+          "pex":false,
+          "lsd":false,
+          "save_path":"/downloads",
+          "alt_dl_limit":0,
+          "alt_up_limit":0
+        }
+        """
+      return try Self.httpResponse(url: url, status: 200, body: Data(prefs.utf8))
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("0".utf8))
+    }
+    if path.hasSuffix("/torrents/info") {
+      infoCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data(infoJSON.utf8))
+    }
+    if path.hasSuffix("/torrents/add") {
+      addCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data("Ok.".utf8))
+    }
+    if path.hasSuffix("/torrents/filePrio") {
+      filePrioCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data())
+    }
+    if path.hasSuffix("/torrents/start") || path.hasSuffix("/torrents/resume") {
+      startCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data())
+    }
+    return try Self.httpResponse(url: url, status: 200, body: Data("[]".utf8))
+  }
+
+  private static func httpResponse(
+    url: URL,
+    status: Int,
+    body: Data,
+    headers: [String: String] = ["Content-Type": "application/json"]
+  ) throws -> (Data, URLResponse) {
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (body, response)
   }
 }
 

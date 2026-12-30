@@ -456,34 +456,75 @@ extension QBittorrentBackend {
     )
   }
 
+  enum ImportInventoryResult: Sendable {
+    case clear(torrents: [Torrent])
+    case matched(torrents: [Torrent], match: Torrent, matchedHash: String)
+    case ambiguous(reason: String)
+  }
+
+  private static func nonEmptyNormalizedHash(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let normalized = TorrentID.normalize(raw)
+    return normalized.isEmpty ? nil : normalized
+  }
+
   // Keep the v2 hash until after matching. The ordinary Torrent model only carries
   // the daemon key, which can be truncated even when infohash_v2 is available.
-  func importInventory(
-    matching hash: String, alternate: String? = nil
-  ) async throws -> (torrents: [Torrent], match: Torrent?) {
+  func fetchImportInventory(
+    matching hash: String,
+    alternate: String? = nil,
+    timeout: TimeInterval = 10
+  ) async throws -> ImportInventoryResult {
     try validateBoundProfile()
     let epoch = profileEpoch
-    let data = try await requestData(endpoint: "torrents/info", method: "GET", expectedEpoch: epoch)
+    let data = try await requestData(
+      endpoint: "torrents/info",
+      method: "GET",
+      timeout: timeout,
+      expectedEpoch: epoch
+    )
     try Task.checkCancellation()
     guard epoch == profileEpoch else { throw TransmissionRPCError.profileChanged }
-    let patches = try decodeJSON([QBittorrentTorrentPatch].self, from: data)
-    let hashes = [hash, alternate].compactMap { $0 }
-    var match: Torrent?
+    let patches = try decodeTorrentInfo(from: data)
+    let hashes = [hash, alternate].compactMap(Self.nonEmptyNormalizedHash)
+    var matched: (torrent: Torrent, matchedHash: String)?
     var torrents: [Torrent] = []
     for patch in patches {
-      let key = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? patch.infohashV2 ?? "")
+      let key =
+        Self.nonEmptyNormalizedHash(patch.hash)
+        ?? Self.nonEmptyNormalizedHash(patch.infohashV1)
+        ?? Self.nonEmptyNormalizedHash(patch.infohashV2)
+        ?? ""
       let torrent = QBittorrentTorrentSnapshot(hash: key, patch: patch).toTorrent()
       torrents.append(torrent)
-      if hashes.contains(where: { Self.torrentPatch(patch, matchesExpectedInfoHash: $0) }) {
-        match = torrent
+      if let matchedHash = hashes.first(where: {
+        Self.torrentPatch(patch, matchesExpectedInfoHash: $0)
+      }) {
+        matched = (torrent, matchedHash)
       } else if hashes.contains(where: {
         key == $0 || ($0.count == 64 && key == String($0.prefix(40)))
       }) {
         // An ambiguous wire ID must never authorize edits to a different transfer.
-        throw TransmissionRPCError.invalidArgument(L10n.string("Import could not be submitted."))
+        return .ambiguous(reason: L10n.string("Import could not be submitted."))
       }
     }
-    return (torrents, match)
+    if let matched {
+      return .matched(torrents: torrents, match: matched.torrent, matchedHash: matched.matchedHash)
+    }
+    return .clear(torrents: torrents)
+  }
+
+  func importInventory(
+    matching hash: String, alternate: String? = nil
+  ) async throws -> (torrents: [Torrent], match: Torrent?) {
+    switch try await fetchImportInventory(matching: hash, alternate: alternate) {
+    case .clear(let torrents):
+      return (torrents, nil)
+    case .matched(let torrents, let match, _):
+      return (torrents, match)
+    case .ambiguous(let reason):
+      throw TransmissionRPCError.invalidArgument(reason)
+    }
   }
 
   /// Verifies ownership before applying mobile file selection on qBittorrent 5.2 or later.
