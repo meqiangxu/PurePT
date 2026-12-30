@@ -679,7 +679,7 @@ struct ServerEndpointAndFailoverTests {
   }
 
   @Test("FleetMonitor keeps one server row across LAN-to-VPN failover and recovery")
-  func fleetMonitorSingleRowFailoverAndRecovery() async {
+  func fleetMonitorSingleRowFailoverAndRecovery() async throws {
     let sharedHash = String(repeating: "f", count: 40)
     let vpnAlt = ServerEndpoint(
       label: "VPN",
@@ -724,25 +724,43 @@ struct ServerEndpointAndFailoverTests {
     await monitor.reconcile(profiles: [profile], selectedProfileID: selectedID, isRunning: false)
 
     // Initial healthy poll on LAN.
-    let initial = await monitor.pollProfileOnce(profile, forceSessionFetch: true)
-    #expect(initial.id == profile.id)
-    #expect(initial.isConnected)
-    #expect(initial.displayAddress == "lan.example.local:9091")
+    let initialUpdate = await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true)
+    let initial = try #require(initialUpdate)
+    #expect(initial.snapshot.id == profile.id)
+    #expect(initial.snapshot.isConnected)
+    #expect(initial.snapshot.displayAddress == "lan.example.local:9091")
+    #expect(initial.activeEndpoint?.id == profile.primaryEndpoint.id)
+    #expect(initial.connectionGeneration > 0)
+    #expect(initial.snapshot.connectionGeneration == initial.connectionGeneration)
+    let initialBinding = await monitor.activeEndpointBinding(for: profile.id)
+    #expect(initialBinding?.endpoint.id == profile.primaryEndpoint.id)
+    #expect(initialBinding?.generation == initial.connectionGeneration)
 
     // Drop LAN -> failover to VPN, keeping the same profile ID (one Fleet row).
     await lanUpFlag.set(false)
-    let failedOver = await monitor.pollProfileOnce(profile, forceSessionFetch: true)
-    #expect(failedOver.id == profile.id)
-    #expect(failedOver.isConnected)
-    #expect(failedOver.displayAddress == "100.64.0.55:9091")
+    let failedOverUpdate = await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true)
+    let failedOver = try #require(failedOverUpdate)
+    #expect(failedOver.snapshot.id == profile.id)
+    #expect(failedOver.snapshot.isConnected)
+    #expect(failedOver.snapshot.displayAddress == "100.64.0.55:9091")
+    #expect(failedOver.activeEndpoint?.id == vpnAlt.id)
+    #expect(failedOver.connectionGeneration > initial.connectionGeneration)
+    #expect(failedOver.snapshot.connectionGeneration == failedOver.connectionGeneration)
+    let failedOverBinding = await monitor.activeEndpointBinding(for: profile.id)
+    #expect(failedOverBinding?.endpoint.id == vpnAlt.id)
+    #expect(failedOverBinding?.generation == failedOver.connectionGeneration)
     #expect(await monitor.cachedSnapshots().count == 1)
 
     // Drop VPN & restore LAN -> recover back to primary.
     await lanUpFlag.set(true)
-    let recovered = await monitor.pollProfileOnce(profile, forceSessionFetch: true)
-    #expect(recovered.id == profile.id)
-    #expect(recovered.isConnected)
-    #expect(recovered.displayAddress == "lan.example.local:9091")
+    let recoveredUpdate = await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true)
+    let recovered = try #require(recoveredUpdate)
+    #expect(recovered.snapshot.id == profile.id)
+    #expect(recovered.snapshot.isConnected)
+    #expect(recovered.snapshot.displayAddress == "lan.example.local:9091")
+    #expect(recovered.activeEndpoint?.id == profile.primaryEndpoint.id)
+    #expect(recovered.connectionGeneration > failedOver.connectionGeneration)
+    #expect(recovered.snapshot.connectionGeneration == recovered.connectionGeneration)
     #expect(await monitor.cachedSnapshots().count == 1)
   }
 

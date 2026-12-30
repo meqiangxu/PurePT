@@ -17,6 +17,83 @@ extension AppState {
     syncFleetConnectionGenerations()
   }
 
+  struct ResolvedFleetServerBinding: Sendable {
+    let effectiveProfile: ServerProfile
+    let activeEndpoint: ServerEndpoint
+    let connectionToken: String
+    let generation: UInt64
+    let monitorGeneration: UInt64?
+  }
+
+  func resolvedFleetServerBinding(for profile: ServerProfile) -> ResolvedFleetServerBinding? {
+    let generation = fleetConnectionGeneration(for: profile.id)
+    if profile.id == selectedProfileID {
+      let endpoint = profile.activeEndpoint
+      let effective = effectiveConnectionProfile(for: profile)
+      return ResolvedFleetServerBinding(
+        effectiveProfile: effective,
+        activeEndpoint: endpoint,
+        connectionToken: effective.fleetConnectionToken,
+        generation: generation,
+        monitorGeneration: nil
+      )
+    }
+
+    if let storedEndpoint = fleetBridge.backgroundFleetActiveEndpoints[profile.id] {
+      guard
+        let authorized = EndpointFailoverCoordinator.authorizedEndpoint(
+          matching: storedEndpoint,
+          in: profile,
+          currentEndpoint: profile.primaryEndpoint
+        )
+      else {
+        return nil
+      }
+      let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+        for: profile,
+        to: authorized
+      )
+      let effective = profile.profile(
+        using: authorized,
+        includeStoredCredentials: sendCredentials
+      )
+      return ResolvedFleetServerBinding(
+        effectiveProfile: effective,
+        activeEndpoint: authorized,
+        connectionToken: effective.fleetConnectionToken,
+        generation: generation,
+        monitorGeneration: fleetBridge.backgroundFleetMonitorGenerations[profile.id]
+      )
+    }
+
+    if let snapshot = backgroundFleetSnapshots[profile.id] {
+      let fallbackEndpoint = profile.activeEndpoint
+      guard fleetBridge.backgroundFleetMonitorGenerations[profile.id] == nil,
+        snapshot.displayAddress == fallbackEndpoint.displayAddress
+      else {
+        return nil
+      }
+      let effective = effectiveConnectionProfile(for: profile)
+      return ResolvedFleetServerBinding(
+        effectiveProfile: effective,
+        activeEndpoint: fallbackEndpoint,
+        connectionToken: effective.fleetConnectionToken,
+        generation: generation,
+        monitorGeneration: nil
+      )
+    }
+
+    let endpoint = profile.activeEndpoint
+    let effective = effectiveConnectionProfile(for: profile)
+    return ResolvedFleetServerBinding(
+      effectiveProfile: effective,
+      activeEndpoint: endpoint,
+      connectionToken: effective.fleetConnectionToken,
+      generation: generation,
+      monitorGeneration: nil
+    )
+  }
+
   func fleetConnectionGeneration(for profileID: UUID) -> UInt64 {
     if let existing = fleetProfileGenerationByID[profileID] {
       return existing
@@ -29,20 +106,28 @@ extension AppState {
     for staleID in Array(fleetProfileGenerationByID.keys) where !activeIDs.contains(staleID) {
       fleetProfileGenerationByID.removeValue(forKey: staleID)
       fleetProfileTokenByID.removeValue(forKey: staleID)
+      fleetBridge.fleetActiveBindingTokenByID.removeValue(forKey: staleID)
+      fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: staleID)
+      fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: staleID)
       fleetSessionRotationByID.removeValue(forKey: staleID)
       lastAppliedFleetGenerationByProfileID.removeValue(forKey: staleID)
       minAcceptedFleetGenerationByProfileID.removeValue(forKey: staleID)
       pendingFleetResetProfileIDs.remove(staleID)
       lastAppliedFleetSequenceByProfileID.removeValue(forKey: staleID)
+      invalidateFleetBatchPreviewIfNeeded(for: staleID)
     }
 
     for profile in profiles {
       let token = profile.fleetConnectionToken
+      var bindingChanged = false
       if let previousToken = fleetProfileTokenByID[profile.id] {
         if previousToken != token {
           let nextGen = (fleetProfileGenerationByID[profile.id] ?? 1) &+ 1
           fleetProfileGenerationByID[profile.id] = nextGen == 0 ? 1 : nextGen
           fleetProfileTokenByID[profile.id] = token
+          fleetBridge.fleetActiveBindingTokenByID.removeValue(forKey: profile.id)
+          fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profile.id)
+          fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: profile.id)
           fleetSessionRotationByID.removeValue(forKey: profile.id)
           // Keep lastAppliedFleetGeneration monotonic across A -> B -> A edits so pre-edit
           // responses matching tokenA with an older connectionGeneration are rejected.
@@ -53,12 +138,32 @@ extension AppState {
           minAcceptedFleetGenerationByProfileID[profile.id] = floor
           pendingFleetResetProfileIDs.insert(profile.id)
           backgroundFleetSnapshots.removeValue(forKey: profile.id)
+          bindingChanged = true
         }
       } else {
         fleetProfileTokenByID[profile.id] = token
         if fleetProfileGenerationByID[profile.id] == nil {
           fleetProfileGenerationByID[profile.id] = 1
         }
+      }
+
+      if profile.id == selectedProfileID {
+        let activeToken = effectiveConnectionProfile(for: profile).fleetConnectionToken
+        if let previousActiveToken = fleetBridge.fleetActiveBindingTokenByID[profile.id],
+          previousActiveToken != activeToken
+        {
+          if !bindingChanged {
+            let nextGen = (fleetProfileGenerationByID[profile.id] ?? 1) &+ 1
+            fleetProfileGenerationByID[profile.id] = nextGen == 0 ? 1 : nextGen
+            fleetSearchRevision &+= 1
+            bindingChanged = true
+          }
+        }
+        fleetBridge.fleetActiveBindingTokenByID[profile.id] = activeToken
+      }
+
+      if bindingChanged {
+        invalidateFleetBatchPreviewIfNeeded(for: profile.id)
       }
     }
   }
@@ -536,15 +641,24 @@ extension AppState {
     syncFleetConnectionGenerations()
     let threshold = staleAfter ?? fleetBrowserStaleThreshold
     let activeTelemetry = activeServerTelemetry
-    let activeToken = selectedProfile.fleetConnectionToken
-    let activeGeneration = fleetConnectionGeneration(for: selectedProfileID)
+    let activeBinding = resolvedFleetServerBinding(for: selectedProfile)
+    let activeToken =
+      activeBinding?.connectionToken
+      ?? effectiveConnectionProfile(for: selectedProfile)
+      .fleetConnectionToken
+    let activeGeneration =
+      activeBinding?.generation ?? fleetConnectionGeneration(for: selectedProfileID)
 
     var otherInputs: [FleetBrowserServerInput] = []
     otherInputs.reserveCapacity(max(0, profiles.count - 1))
 
     for profile in profiles where profile.id != selectedProfileID {
-      let token = profile.fleetConnectionToken
-      let generation = fleetConnectionGeneration(for: profile.id)
+      let binding = resolvedFleetServerBinding(for: profile)
+      let token =
+        binding?.connectionToken
+        ?? effectiveConnectionProfile(for: profile)
+        .fleetConnectionToken
+      let generation = binding?.generation ?? fleetConnectionGeneration(for: profile.id)
       let snapshot: FleetServerSnapshot
       if !profile.fleetMonitoringEnabled {
         snapshot = FleetServerSnapshot.unmonitored(
@@ -561,7 +675,12 @@ extension AppState {
           connectionGeneration: generation
         )
       }
-      let availability = snapshot.availability(now: now, staleAfter: threshold)
+      let availability: FleetServerAvailability
+      if profile.fleetMonitoringEnabled && binding == nil {
+        availability = .disconnected
+      } else {
+        availability = snapshot.availability(now: now, staleAfter: threshold)
+      }
       otherInputs.append(
         FleetBrowserServerInput(
           snapshot: snapshot,
@@ -677,9 +796,9 @@ extension AppState {
       showNotice(L10n.string("That server profile is no longer available."), style: .info)
       return
     }
-    let currentGeneration = fleetConnectionGeneration(for: profile.id)
-    guard profile.fleetConnectionToken == row.connectionToken,
-      currentGeneration == row.connectionGeneration
+    guard let binding = resolvedFleetServerBinding(for: profile),
+      binding.connectionToken == row.connectionToken,
+      binding.generation == row.connectionGeneration
     else {
       showNotice(
         L10n.string("That server connection changed. Refreshing results before opening."),
@@ -750,7 +869,7 @@ extension AppState {
     guard target.profileID == selectedProfileID, hasCompletedFullTorrentSync else { return }
     pendingJumpTarget = nil
     if let expectedToken = target.expectedConnectionToken,
-      selectedProfile.fleetConnectionToken != expectedToken
+      resolvedFleetServerBinding(for: selectedProfile)?.connectionToken != expectedToken
     {
       showNotice(
         L10n.string("That server connection changed. Refreshing results before opening."),
@@ -937,6 +1056,63 @@ extension AppState {
     let lastAppliedGen = lastAppliedFleetGenerationByProfileID[profileID] ?? 0
     if update.connectionGeneration > 0 && update.connectionGeneration < lastAppliedGen {
       return
+    }
+    if lastAppliedGen > 0 && update.connectionGeneration == 0 {
+      return
+    }
+
+    let previousEndpoint = fleetBridge.backgroundFleetActiveEndpoints[profileID]
+    let previousMonitorGen = fleetBridge.backgroundFleetMonitorGenerations[profileID] ?? 0
+    let previousSnapshot = backgroundFleetSnapshots[profileID]
+
+    if let nextEndpoint = update.activeEndpoint {
+      guard
+        let authorizedEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+          matching: nextEndpoint,
+          in: profile,
+          currentEndpoint: previousEndpoint ?? profile.activeEndpoint
+        )
+      else {
+        return
+      }
+      let bindingChanged: Bool
+      if let previousEndpoint {
+        bindingChanged =
+          previousEndpoint != authorizedEndpoint
+          || (previousMonitorGen > 0 && update.connectionGeneration > previousMonitorGen)
+      } else if previousSnapshot != nil {
+        bindingChanged =
+          authorizedEndpoint != profile.activeEndpoint
+          || (previousMonitorGen > 0 && update.connectionGeneration > previousMonitorGen)
+      } else {
+        bindingChanged = false
+      }
+      if bindingChanged {
+        let nextGen = (fleetProfileGenerationByID[profileID] ?? 1) &+ 1
+        fleetProfileGenerationByID[profileID] = nextGen == 0 ? 1 : nextGen
+        fleetSearchRevision &+= 1
+        invalidateFleetBatchPreviewIfNeeded(for: profileID)
+      }
+      fleetBridge.backgroundFleetActiveEndpoints[profileID] = authorizedEndpoint
+    } else {
+      let addressChanged: Bool
+      if let previousEndpoint {
+        addressChanged = update.snapshot.displayAddress != previousEndpoint.displayAddress
+      } else {
+        addressChanged = update.snapshot.displayAddress != profile.activeEndpoint.displayAddress
+      }
+      let genChanged = previousMonitorGen > 0 && update.connectionGeneration > previousMonitorGen
+      if addressChanged || genChanged {
+        fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profileID)
+        let nextGen = (fleetProfileGenerationByID[profileID] ?? 1) &+ 1
+        fleetProfileGenerationByID[profileID] = nextGen == 0 ? 1 : nextGen
+        fleetSearchRevision &+= 1
+        invalidateFleetBatchPreviewIfNeeded(for: profileID)
+      }
+    }
+
+    if update.connectionGeneration > 0 {
+      fleetBridge.backgroundFleetMonitorGenerations[profileID] = update.connectionGeneration
     }
     if update.connectionGeneration > lastAppliedGen {
       lastAppliedFleetGenerationByProfileID[profileID] = update.connectionGeneration
