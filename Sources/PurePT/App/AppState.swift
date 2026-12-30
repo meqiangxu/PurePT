@@ -19,6 +19,15 @@ final class AppState {
   @ObservationIgnored let notificationsPush = NotificationPushStore()
   @ObservationIgnored let fleetBridge: FleetBridgeStore
   @ObservationIgnored let removalReclaimer = RemovalReclaimerStore()
+  var endpointRecordsByProfileID: [UUID: [UUID: ServerEndpointConnectionRecord]] = [:]
+  var pendingEndpointConfirmations: [UUID: ServerEndpointSwitchConfirmationRequest] = [:]
+  var isProbingEndpointsForProfileID: Set<UUID> = []
+  @ObservationIgnored var serverIdentitiesByProfileID: [UUID: ServerIdentitySnapshot] = [:]
+  @ObservationIgnored var endpointFailoverPolicy = EndpointFailoverPolicy()
+  @ObservationIgnored
+  var endpointFailoverSleepHandler: @Sendable (TimeInterval) async throws -> Void = {
+    try await Task.sleep(for: .seconds($0))
+  }
 
   // MARK: - Persisted Settings
 
@@ -1720,7 +1729,18 @@ final class AppState {
         }.count
       )
     )
-    self.client = TorrentBackendFactory.makeBackend(profile: activeProfile, transport: transport)
+    let activeEndpoint = activeProfile.activeEndpoint
+    let effectiveActiveProfile = activeProfile.profile(
+      using: activeEndpoint,
+      includeStoredCredentials: EndpointFailoverCoordinator.shouldSendStoredCredentials(
+        for: activeProfile,
+        to: activeEndpoint
+      )
+    )
+    self.client = TorrentBackendFactory.makeBackend(
+      profile: effectiveActiveProfile,
+      transport: transport
+    )
 
     if let restoreRecoveryFailureDetail {
       showNotice(

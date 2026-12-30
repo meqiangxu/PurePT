@@ -414,7 +414,7 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     FleetServerSnapshot(
       id: profile.id,
       profileName: profile.name,
-      displayAddress: profile.displayAddress,
+      displayAddress: profile.activeDisplayAddress,
       engine: profile.engine,
       isSelected: isSelected,
       isMonitoringEnabled: true,
@@ -614,7 +614,7 @@ public struct FleetServerTelemetry: Identifiable, Equatable, Sendable {
     FleetServerTelemetry(
       id: profile.id,
       profileName: profile.name,
-      displayAddress: profile.displayAddress,
+      displayAddress: profile.activeDisplayAddress,
       engine: profile.engine,
       isSelected: isSelected,
       isMonitoringEnabled: true,

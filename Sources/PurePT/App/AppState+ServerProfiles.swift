@@ -280,46 +280,57 @@ extension AppState {
     } else if updated.password.isEmpty {
       pendingServerPasswordReplacementIDs.remove(updated.id)
     }
+    var profileToPersist = updated
+    if endpointOrAccountChanged {
+      profileToPersist.activeEndpointID = nil
+      profileToPersist.alternativeEndpoints = profileToPersist.alternativeEndpoints.map {
+        $0.requiringReview()
+      }
+      serverIdentitiesByProfileID.removeValue(forKey: profileToPersist.id)
+      endpointRecordsByProfileID.removeValue(forKey: profileToPersist.id)
+      pendingEndpointConfirmations.removeValue(forKey: profileToPersist.id)
+    }
     do {
       suppressPendingCredentialRetryInPersist = true
       defer { suppressPendingCredentialRetryInPersist = false }
-      if let index = profiles.firstIndex(where: { $0.id == updated.id }) {
-        profiles[index] = updated
+      if let index = profiles.firstIndex(where: { $0.id == profileToPersist.id }) {
+        profiles[index] = profileToPersist
       } else {
-        profiles.append(updated)
+        profiles.append(profileToPersist)
       }
     }
 
-    if updated.id == selectedProfileID {
+    if profileToPersist.id == selectedProfileID {
       if endpointOrCredentialsChanged {
         let epoch = resetActiveServerState(clearTorrentsAndUI: true)
         scheduleProfileSynchronization(
-          profile: updated,
+          profile: profileToPersist,
           epoch: epoch,
-          checkLocalDaemon: updated.isLocalTransmission
+          checkLocalDaemon: profileToPersist.isLocalTransmission
         )
       } else {
-        if previousProfile?.name != updated.name {
+        if previousProfile?.name != profileToPersist.name {
           publishWidgetSnapshotIfNeeded(forceImmediate: true)
         }
         let epoch = connectionEpoch
+        let targetForClient = effectiveConnectionProfile(for: profileToPersist)
         profileMetadataSyncTask?.cancel()
         profileMetadataSyncTask = Task { [weak self] in
           guard let self else { return }
           guard !Task.isCancelled,
             epoch == self.connectionEpoch,
-            self.selectedProfileID == updated.id
+            self.selectedProfileID == profileToPersist.id
           else {
             return
           }
-          await self.client.updateProfile(updated)
+          await self.client.updateProfile(targetForClient)
         }
       }
     }
-    if !updated.fleetMonitoringEnabled || updated.id == selectedProfileID
+    if !profileToPersist.fleetMonitoringEnabled || profileToPersist.id == selectedProfileID
       || endpointOrCredentialsChanged
     {
-      backgroundFleetSnapshots.removeValue(forKey: updated.id)
+      backgroundFleetSnapshots.removeValue(forKey: profileToPersist.id)
     }
     reconcileFleetMonitor()
     return status
@@ -406,6 +417,9 @@ extension AppState {
     transferHistoryStore.removeHistory(for: id)
     backgroundFleetSnapshots.removeValue(forKey: id)
     lastAppliedFleetSequenceByProfileID.removeValue(forKey: id)
+    serverIdentitiesByProfileID.removeValue(forKey: id)
+    endpointRecordsByProfileID.removeValue(forKey: id)
+    pendingEndpointConfirmations.removeValue(forKey: id)
     if pendingJumpTarget?.profileID == id {
       pendingJumpTarget = nil
     }
