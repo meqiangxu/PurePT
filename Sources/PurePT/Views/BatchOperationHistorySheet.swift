@@ -337,6 +337,17 @@ private struct BatchOperationRecordRow: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.mini)
+        } else if FleetBatchActionKind(batchOperationKind: record.kind) != nil,
+          case .allowed = appState.retryEligibility(for: record)
+        {
+          Button(L10n.string("Retry Failed…")) {
+            Task {
+              _ = await appState.prepareFleetBatchRetryPreview(for: [record.id])
+            }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(appState.isFleetBatchReconciling || appState.isFleetBatchRunning)
         } else if record.kind == .labelChange && record.reversibility.isReversible {
           Button(L10n.string("Preview Undo…")) {
             onPreviewUndo()

@@ -821,11 +821,11 @@ extension AppState {
     }
   }
 
-  private func isFleetProfileEligible(_ profileID: UUID) -> Bool {
+  func isFleetProfileEligible(_ profileID: UUID) -> Bool {
     serverCredentialFailures[profileID] == nil && !restoreSafetyHold.isProfileHeld(profileID)
   }
 
-  private func eligibleFleetProfiles() -> [ServerProfile] {
+  func eligibleFleetProfiles() -> [ServerProfile] {
     profiles.filter { isFleetProfileEligible($0.id) }
   }
 
@@ -914,7 +914,7 @@ extension AppState {
     applyBackgroundFleetSnapshotUpdate(update)
   }
 
-  private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
+  func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
     let profileID = update.snapshot.id
     guard isFleetProfileEligible(profileID), profileID != selectedProfileID,
       let profile = profiles.first(where: { $0.id == profileID }),

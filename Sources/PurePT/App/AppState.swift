@@ -1287,6 +1287,7 @@ final class AppState {
   internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
   @ObservationIgnored let transferHistoryStore: any TransferHistoryStoring
   @ObservationIgnored let batchOperationLogStore: any BatchOperationLogStoring
+  @ObservationIgnored let fleetReannounceRateLimiter: ReannounceRateLimiter
   var batchOperationRecords: [BatchOperationRecord] = []
   var batchHistoryRetention: BatchHistoryRetentionPolicy = .default
   var isBatchHistorySheetPresented: Bool = false
@@ -1391,6 +1392,7 @@ final class AppState {
     mainWindowOpener: (@MainActor () -> Void)? = nil,
     transferHistoryStore: (any TransferHistoryStoring)? = nil,
     batchOperationLogStore: (any BatchOperationLogStoring)? = nil,
+    fleetReannounceRateLimiter: ReannounceRateLimiter? = nil,
     widgetSnapshotStore: WidgetSnapshotStore? = nil,
     widgetCenterReloader: (any WidgetCenterReloading)? = nil,
     backupStorage: SettingsBackupStorage? = nil,
@@ -1416,6 +1418,11 @@ final class AppState {
       ?? (usesLiveBatchLogStorage
         ? FileBatchOperationLogStore()
         : InMemoryBatchOperationLogStore())
+    self.fleetReannounceRateLimiter =
+      fleetReannounceRateLimiter
+      ?? ReannounceRateLimiter(
+        userDefaultsBox: usesLiveBatchLogStorage ? UserDefaultsBox(userDefaults) : nil
+      )
     self.notificationDeliverer =
       notificationDeliverer
       ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
