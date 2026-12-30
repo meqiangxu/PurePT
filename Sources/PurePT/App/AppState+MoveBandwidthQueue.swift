@@ -835,7 +835,7 @@ extension AppState {
     paused: Bool,
     showSafetyWarning: Bool,
     canEnforceSafety: TorrentAddCheck? = nil
-  ) async throws {
+  ) async throws -> SessionConfig? {
     guard await syncClientProfileIfNeeded(for: epoch) else {
       throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
     }
@@ -857,22 +857,22 @@ extension AppState {
     if let latchedSafetyCheck, !(await latchedSafetyCheck()) {
       throw CancellationError()
     }
-    guard !paused, ptSafeModeEnabled else { return }
-    let isSafe: Bool
+    guard !paused, ptSafeModeEnabled else { return nil }
+    let verification: (isSafe: Bool, session: SessionConfig?)
     if let latchedSafetyCheck {
-      isSafe = await BackendProfileBinding.withSubmissionCheck(latchedSafetyCheck) {
-        await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      verification = await BackendProfileBinding.withSubmissionCheck(latchedSafetyCheck) {
+        await verifyOrEnforcePTSafeModeForActiveTransferWithSession(epoch: epoch)
       }
     } else {
-      isSafe = await verifyOrEnforcePTSafeModeForActiveTransfer(epoch: epoch)
+      verification = await verifyOrEnforcePTSafeModeForActiveTransferWithSession(epoch: epoch)
     }
     guard epoch == connectionEpoch else { throw TransmissionRPCError.profileChanged }
-    guard isSafe else {
+    guard verification.isSafe else {
       if latch.isRejected {
         throw CancellationError()
       }
       let error = PTSafeModeGuardError.blockedAdd(
-        unsafeProtocols: sessionConfig?.unsafeProtocols ?? []
+        unsafeProtocols: (verification.session ?? sessionConfig)?.unsafeProtocols ?? []
       )
       // RSS checks for revoked rules and disconnects before reporting the failure.
       if showSafetyWarning {
@@ -880,6 +880,108 @@ extension AppState {
       }
       throw error
     }
+    return verification.session
+  }
+
+  private struct AddLabelPlan {
+    let addLabels: [String]
+    let pendingLabels: [String]
+    let droppedLabels: [String]
+    let droppedRPCVersion: Int?
+  }
+
+  private func resolveSessionForLabelCapabilities(
+    requestedLabels: [String],
+    verifiedSession: SessionConfig?,
+    epoch: Int,
+    canSubmit: TorrentAddCheck?,
+    isCurrent: () -> Bool
+  ) async throws -> SessionConfig? {
+    if let verifiedSession {
+      return verifiedSession
+    }
+    guard selectedProfile.engine == .transmission, !requestedLabels.isEmpty else {
+      return sessionConfig
+    }
+    if let existing = sessionConfig, existing.rpcVersion > 0 {
+      return existing
+    }
+    let latch = SafetyCheckLatch()
+    let latchedCanSubmit: TorrentAddCheck?
+    if let canSubmit {
+      latchedCanSubmit = {
+        if latch.isRejected { return false }
+        let allowed = await canSubmit()
+        if !allowed {
+          latch.markRejected()
+        }
+        return allowed
+      }
+    } else {
+      latchedCanSubmit = nil
+    }
+    if let latchedCanSubmit, !(await latchedCanSubmit()) {
+      throw CancellationError()
+    }
+    let sessionGenAtStart = sessionConfigGeneration
+    let fetched: SessionConfig
+    do {
+      if let latchedCanSubmit {
+        fetched = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
+          try await BackendProfileBinding.withSubmissionCheck(latchedCanSubmit) {
+            try await client.getSession()
+          }
+        }
+      } else {
+        fetched = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
+          try await client.getSession()
+        }
+      }
+    } catch TransmissionRPCError.profileChanged where latch.isRejected {
+      throw CancellationError()
+    }
+    guard epoch == connectionEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard isCurrent() else {
+      throw CancellationError()
+    }
+    if sessionGenAtStart == sessionConfigGeneration {
+      sessionConfigGeneration += 1
+      sessionConfig = fetched
+    }
+    return fetched
+  }
+
+  private func resolveAddLabelPlan(
+    labels: [String],
+    verifiedSession: SessionConfig?,
+    epoch: Int,
+    canSubmit: TorrentAddCheck?,
+    isCurrent: () -> Bool
+  ) async throws -> AddLabelPlan {
+    let requestedLabels = TorrentLabelUtility.normalizeList(labels)
+    let effectiveSession = try await resolveSessionForLabelCapabilities(
+      requestedLabels: requestedLabels,
+      verifiedSession: verifiedSession,
+      epoch: epoch,
+      canSubmit: canSubmit,
+      isCurrent: isCurrent
+    )
+    let effectiveSupportsLabels = effectiveSession?.supportsLabels ?? true
+    let effectiveSupportsLabelsOnAdd = effectiveSession?.supportsLabelsOnAdd ?? true
+    let normalizedLabels = effectiveSupportsLabels ? requestedLabels : []
+    let droppedLabels = effectiveSupportsLabels ? [] : requestedLabels
+    let droppedRPCVersion =
+      droppedLabels.isEmpty
+      ? nil
+      : (effectiveSession?.rpcVersion).flatMap { $0 > 0 ? $0 : nil }
+    return AddLabelPlan(
+      addLabels: effectiveSupportsLabelsOnAdd ? normalizedLabels : [],
+      pendingLabels: effectiveSupportsLabelsOnAdd ? [] : normalizedLabels,
+      droppedLabels: droppedLabels,
+      droppedRPCVersion: droppedRPCVersion
+    )
   }
 
   func addTorrent(
@@ -897,14 +999,19 @@ extension AppState {
     isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    try await prepareTorrentAdd(
+    let verifiedSession = try await prepareTorrentAdd(
       epoch: epoch,
       paused: paused,
       showSafetyWarning: showSafetyWarning,
       canEnforceSafety: canEnforceSafety
     )
-    let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
-    let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    let labelPlan = try await resolveAddLabelPlan(
+      labels: labels,
+      verifiedSession: verifiedSession,
+      epoch: epoch,
+      canSubmit: canSubmit,
+      isCurrent: isCurrent
+    )
     let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
     let addAutoManaged = supportsCategories ? autoManaged : nil
     let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
@@ -912,7 +1019,7 @@ extension AppState {
         metainfoBase64: metainfoBase64,
         downloadDir: downloadDir,
         paused: paused,
-        labels: addLabels,
+        labels: labelPlan.addLabels,
         category: addCategory,
         autoManaged: addAutoManaged,
         filesUnwanted: filesUnwanted,
@@ -922,7 +1029,9 @@ extension AppState {
     guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
-      pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
+      pendingLabels: labelPlan.pendingLabels,
+      droppedLabels: labelPlan.droppedLabels,
+      droppedRPCVersion: labelPlan.droppedRPCVersion,
       epoch: epoch,
       refreshAfterAdd: refreshAfterAdd,
       isCurrent: isCurrent
@@ -944,14 +1053,19 @@ extension AppState {
     isCurrent: () -> Bool = { true }
   ) async throws -> AddTorrentResult {
     let epoch = connectionEpoch
-    try await prepareTorrentAdd(
+    let verifiedSession = try await prepareTorrentAdd(
       epoch: epoch,
       paused: paused,
       showSafetyWarning: showSafetyWarning,
       canEnforceSafety: canEnforceSafety
     )
-    let normalizedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(labels) : []
-    let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
+    let labelPlan = try await resolveAddLabelPlan(
+      labels: labels,
+      verifiedSession: verifiedSession,
+      epoch: epoch,
+      canSubmit: canSubmit,
+      isCurrent: isCurrent
+    )
     let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
     let addAutoManaged = supportsCategories ? autoManaged : nil
     let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
@@ -959,7 +1073,7 @@ extension AppState {
         filenameOrMagnet: filenameOrMagnet,
         downloadDir: downloadDir,
         paused: paused,
-        labels: addLabels,
+        labels: labelPlan.addLabels,
         category: addCategory,
         autoManaged: addAutoManaged,
         canSubmit: canSubmit
@@ -968,7 +1082,9 @@ extension AppState {
     guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
-      pendingLabels: supportsLabelsOnAdd ? [] : normalizedLabels,
+      pendingLabels: labelPlan.pendingLabels,
+      droppedLabels: labelPlan.droppedLabels,
+      droppedRPCVersion: labelPlan.droppedRPCVersion,
       epoch: epoch,
       refreshAfterAdd: refreshAfterAdd,
       isCurrent: isCurrent
@@ -979,6 +1095,8 @@ extension AppState {
   private func finalizeAddedTorrent(
     _ result: AddTorrentResult,
     pendingLabels: [String],
+    droppedLabels: [String],
+    droppedRPCVersion: Int?,
     epoch: Int,
     refreshAfterAdd: Bool,
     isCurrent: () -> Bool
@@ -1003,6 +1121,30 @@ extension AppState {
         let detail = SensitiveTextRedactor.redactSensitiveText(rawDetail)
         showNotice(
           L10n.format("Added %@, but failed to assign labels: %@", displayName, detail),
+          style: .warning
+        )
+      }
+    } else if !droppedLabels.isEmpty {
+      let redactedLabels = SensitiveTextRedactor.redactSensitiveText(
+        droppedLabels.joined(separator: ", ")
+      )
+      if let droppedRPCVersion, droppedRPCVersion > 0 {
+        showNotice(
+          L10n.format(
+            "Added %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@",
+            displayName,
+            droppedRPCVersion,
+            redactedLabels
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Added %@, but labels were skipped (requires RPC v16+): %@",
+            displayName,
+            redactedLabels
+          ),
           style: .warning
         )
       }
