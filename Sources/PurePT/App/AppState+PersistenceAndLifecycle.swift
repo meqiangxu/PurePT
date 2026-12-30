@@ -569,6 +569,7 @@ extension AppState {
     )
     syncFleetTelemetryCaches()
     fleetSearchRevision &+= 1
+    fleetBrowserRevision &+= 1
   }
 
   private static func derivedSummaryContributionMatches(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
@@ -588,6 +589,14 @@ extension AppState {
       && lhs.hasError == rhs.hasError
       && lhs.error == rhs.error
       && lhs.errorString == rhs.errorString
+  }
+
+  private static func fleetBrowserStructuralFieldsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    lhs.fleetBrowserStructuralFieldsMatch(rhs)
+  }
+
+  private static func fleetBrowserVolatileFieldsMatch(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    lhs.fleetBrowserVolatileFieldsMatch(rhs)
   }
 
   private func matchesSidebarFilterKey(_ previous: Torrent, _ next: Torrent) -> Bool {
@@ -877,6 +886,8 @@ extension AppState {
     var seenSortKeyChangedIDs: Set<TorrentID> = []
 
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
+    var fleetBrowserStructuralChanged = !removedIDs.isEmpty
+    var fleetBrowserVolatileChanged = false
     var reclaimChange: ReclaimChange =
       removedIDs.isEmpty && !hadDuplicateTorrentIDs ? .none : .payload
     var activityChanged = false
@@ -951,6 +962,14 @@ extension AppState {
       }
       if !fleetSearchRelevantChanged && !Self.fleetSearchRelevantFieldsMatch(previous, torrent) {
         fleetSearchRelevantChanged = true
+      }
+      if !fleetBrowserStructuralChanged
+        && !Self.fleetBrowserStructuralFieldsMatch(previous, torrent)
+      {
+        fleetBrowserStructuralChanged = true
+      }
+      if !fleetBrowserVolatileChanged && !Self.fleetBrowserVolatileFieldsMatch(previous, torrent) {
+        fleetBrowserVolatileChanged = true
       }
       if canPreserveDerivedSummary && !Self.derivedSummaryContributionMatches(previous, torrent) {
         canPreserveDerivedSummary = false
@@ -1067,8 +1086,19 @@ extension AppState {
     syncFleetTelemetryCaches()
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
-    } else if activityChanged {
-      fleetActivityRevision &+= 1
+      fleetBrowserRevision &+= 1
+    } else if fleetBrowserStructuralChanged {
+      fleetBrowserRevision &+= 1
+      if activityChanged {
+        fleetActivityRevision &+= 1
+      }
+    } else {
+      if fleetBrowserVolatileChanged {
+        fleetBrowserRateRevision &+= 1
+      }
+      if activityChanged {
+        fleetActivityRevision &+= 1
+      }
     }
   }
 

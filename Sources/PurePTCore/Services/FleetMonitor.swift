@@ -47,6 +47,7 @@ public actor FleetMonitor {
       FleetSnapshotUpdate(
         sequence: lastSequence,
         connectionToken: profile.fleetConnectionToken,
+        connectionGeneration: pollGeneration,
         snapshot: snapshot
       )
     }
@@ -154,7 +155,8 @@ public actor FleetMonitor {
   public func reconcile(
     profiles: [ServerProfile],
     selectedProfileID: UUID,
-    isRunning: Bool
+    isRunning: Bool,
+    resetProfileIDs: Set<UUID> = []
   ) {
     self.isRunning = isRunning
     let monitoredProfiles = profiles.filter {
@@ -171,7 +173,8 @@ public actor FleetMonitor {
 
     for profile in monitoredProfiles {
       if var existing = states[profile.id] {
-        let endpointOrAuthChanged = !existing.profile.matchesConnection(of: profile)
+        let endpointOrAuthChanged =
+          !existing.profile.matchesConnection(of: profile) || resetProfileIDs.contains(profile.id)
         let nameChanged = existing.profile.name != profile.name
         existing.profile = profile
         if endpointOrAuthChanged {
@@ -189,7 +192,11 @@ public actor FleetMonitor {
           existing.needsSessionRefresh = true
           existing.pollGeneration = allocatePollGeneration()
           existing.latestAttemptID = advanceAttemptID(for: profile.id)
-          existing.snapshot = FleetServerSnapshot.connecting(for: profile, isSelected: false)
+          existing.snapshot = FleetServerSnapshot.connecting(
+            for: profile,
+            isSelected: false,
+            connectionGeneration: existing.pollGeneration
+          )
           _ = emitUpdate(for: &existing)
           states[profile.id] = existing
         } else {
@@ -213,6 +220,7 @@ public actor FleetMonitor {
               unsafeProtocols: previous.unsafeProtocols,
               lastErrorMessage: previous.lastErrorMessage,
               lastUpdatedAt: previous.lastUpdatedAt,
+              connectionGeneration: existing.pollGeneration,
               torrentSummaries: previous.torrentSummaries
             )
             _ = emitUpdate(for: &existing)
@@ -220,9 +228,13 @@ public actor FleetMonitor {
           states[profile.id] = existing
         }
       } else {
-        let initial = FleetServerSnapshot.connecting(for: profile, isSelected: false)
-        let client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
         let generation = allocatePollGeneration()
+        let initial = FleetServerSnapshot.connecting(
+          for: profile,
+          isSelected: false,
+          connectionGeneration: generation
+        )
+        let client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
         let attemptID = advanceAttemptID(for: profile.id)
         var state = ProfileState(
           profile: profile,
@@ -484,7 +496,8 @@ public actor FleetMonitor {
         isPTSafe: updatedConfig.isPTSafe,
         unsafeProtocols: updatedConfig.unsafeProtocols,
         lastErrorMessage: previous.lastErrorMessage,
-        lastUpdatedAt: Date(),
+        lastUpdatedAt: previous.lastUpdatedAt,
+        connectionGeneration: state.pollGeneration,
         torrentSummaries: previous.torrentSummaries
       )
       _ = emitUpdate(for: &state)
@@ -701,7 +714,29 @@ public actor FleetMonitor {
       state.lastSessionConfig = nil
       state.needsSessionRefresh = true
     }
-    state.snapshot = outcome.snapshot
+    let raw = outcome.snapshot
+    let preservedUpdatedAt = outcome.succeeded ? raw.lastUpdatedAt : state.snapshot.lastUpdatedAt
+    state.snapshot = FleetServerSnapshot(
+      id: raw.id,
+      profileName: raw.profileName,
+      displayAddress: raw.displayAddress,
+      engine: raw.engine,
+      isSelected: raw.isSelected,
+      isMonitoringEnabled: raw.isMonitoringEnabled,
+      health: raw.health,
+      isConnected: raw.isConnected,
+      downloadSpeed: raw.downloadSpeed,
+      uploadSpeed: raw.uploadSpeed,
+      activeTorrentCount: raw.activeTorrentCount,
+      totalTorrentCount: raw.totalTorrentCount,
+      errorTorrentCount: raw.errorTorrentCount,
+      isPTSafe: raw.isPTSafe,
+      unsafeProtocols: raw.unsafeProtocols,
+      lastErrorMessage: raw.lastErrorMessage,
+      lastUpdatedAt: preservedUpdatedAt,
+      connectionGeneration: state.pollGeneration,
+      torrentSummaries: raw.torrentSummaries
+    )
     let update = emitUpdate(for: &state)
     states[profileID] = state
     return update
@@ -827,7 +862,7 @@ public actor FleetMonitor {
         isPTSafe: nil,
         unsafeProtocols: [],
         lastErrorMessage: redactedError,
-        lastUpdatedAt: Date(),
+        lastUpdatedAt: nil,
         torrentSummaries: []
       )
       return PollOutcome(
