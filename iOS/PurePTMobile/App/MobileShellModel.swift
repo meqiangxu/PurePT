@@ -67,9 +67,22 @@ final class MobileShellModel {
   private(set) var probeState: BackendProbeState = .idle
 
   private var importServerGeneration: UInt64 = 0
+  private var importRevisions: [UUID: UUID] = [:]
   private(set) var savedServers: [SavedServerState] = [] {
     didSet {
-      if oldValue != savedServers { importServerGeneration &+= 1 }
+      // A preview survives unrelated edits, but cannot revive after an edit and revert.
+      let previous = Dictionary(uniqueKeysWithValues: oldValue.map { ($0.id, $0) })
+      var revisions: [UUID: UUID] = [:]
+      for server in savedServers {
+        if let old = previous[server.id], old == server,
+          old.profile.matchesConnection(of: server.profile)
+        {
+          revisions[server.id] = importRevisions[server.id]
+        } else {
+          revisions[server.id] = UUID()
+        }
+      }
+      importRevisions = revisions
     }
   }
   private(set) var activeServerID: UUID? {
@@ -192,6 +205,17 @@ final class MobileShellModel {
       self?.syncPTSafeAssessmentForCurrentServer(
         resetToUnchecked: true, preserveSessionRequest: true)
     }
+    fleetCoordinator.onSafetyInvalidated = { [weak self] id, updatedAt in
+      guard let self, self.isCombinedViewActive, id == self.activeServerID,
+        self.ptSafeAssessment.isVerified
+      else { return }
+      // A queued fleet update must not supersede a newer direct check.
+      if let checkedAt = self.ptSafeAssessment.checkedAt, updatedAt < checkedAt {
+        return
+      }
+      self.syncPTSafeAssessmentForCurrentServer(
+        resetToUnchecked: true, preserveSessionRequest: true)
+    }
     // A background App Intent launch must not recover journals or migrate credentials.
     if !deferServerLoadUntilActive { reloadSavedServer() }
   }
@@ -297,7 +321,7 @@ final class MobileShellModel {
   /// Opens the single-task inspector strictly bound to `serverID` and `torrentID`.
   func inspectTask(serverID: UUID, torrentID: TorrentID, owner: InspectorOwner) -> Bool {
     guard canInspectTask(for: owner),
-      hasProAccess || serverID == activeServerID,
+      isCombinedViewActive || serverID == activeServerID,
       let saved = savedServers.first(where: { $0.id == serverID }),
       saved.credentialLoadWarning == nil
     else { return false }
@@ -418,6 +442,7 @@ final class MobileShellModel {
   ) -> MobileTorrentImportCoordinator {
     let generation = importServerGeneration
     let pinnedID = targetProfile?.id ?? savedServer?.id
+    let revision = pinnedID.flatMap { importRevisions[$0] }
     return MobileTorrentImportCoordinator(
       backendFactory: environment.backendFactory,
       safetyGuardProvider: { [weak self] in
@@ -428,11 +453,12 @@ final class MobileShellModel {
         guard let self,
           generation == self.importServerGeneration,
           profile.id == pinnedID,
+          let revision, self.importRevisions[profile.id] == revision,
           self.hasProAccess || profile.id == self.activeServerID,
           let saved = self.savedServers.first(where: { $0.id == profile.id }),
           saved.credentialLoadWarning == nil
         else { return false }
-        return saved.profile == profile
+        return saved.profile == profile && saved.profile.matchesConnection(of: profile)
       }
     )
   }
@@ -1013,7 +1039,7 @@ final class MobileShellModel {
           syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
         }
         fleetCoordinator.updateServers(savedServers)
-      } else {
+      } else if removedActiveServer {
         transferScope = activeServerID.map(MobileTransferScope.singleServer)
         syncTransferBrowserServer()
       }

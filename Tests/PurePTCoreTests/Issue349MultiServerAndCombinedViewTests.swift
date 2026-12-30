@@ -414,6 +414,32 @@ struct Issue349MultiServerAndCombinedViewTests {
     coordinator.deactivate()
   }
 
+  @Test("Combined refresh uses new credential bytes after a canonically equivalent edit")
+  @MainActor
+  func testCombinedCredentialBytes() async throws {
+    let first = ServerProfile(
+      name: "NAS", host: "192.168.1.12", username: "user", password: "\u{e9}")
+    var edited = first
+    edited.password = "e\u{301}"
+    #expect(first.password == edited.password)
+    #expect(first.fleetConnectionToken != edited.fleetConnectionToken)
+    let old = MockBackend(profile: first, torrents: [Self.makeTorrent(name: "Original")])
+    let new = MockBackend(profile: edited, torrents: [Self.makeTorrent(name: "Updated")])
+    let coordinator = MobileFleetTransferCoordinator { profile, _ in
+      profile.password.utf8.elementsEqual(first.password.utf8) ? old : new
+    }
+    coordinator.activate(
+      servers: [SavedServerState(profile: first, hasStoredPassword: true)],
+      sceneActivity: .inactive)
+    defer { coordinator.deactivate() }
+    await coordinator.refreshAll()
+    #expect(coordinator.visibleRows.first?.name == "Original")
+    coordinator.updateServers([SavedServerState(profile: edited, hasStoredPassword: true)])
+    #expect(coordinator.visibleRows.isEmpty)
+    await coordinator.refreshAll()
+    #expect(coordinator.visibleRows.first?.name == "Updated")
+  }
+
   @Test("Combined errors and searchable labels do not expose credentials")
   @MainActor
   func testCombinedRedaction() async throws {

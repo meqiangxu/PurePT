@@ -41,13 +41,15 @@ public actor FleetMonitor {
     var lastSessionConfig: SessionConfig?
     var needsSessionRefresh: Bool = true
     var lastSequence: UInt64 = 0
+    var safetyUpdatedAt: Date?
     var snapshot: FleetServerSnapshot
 
     var lastUpdate: FleetSnapshotUpdate {
       FleetSnapshotUpdate(
         sequence: lastSequence,
         connectionToken: profile.fleetConnectionToken,
-        snapshot: snapshot
+        snapshot: snapshot,
+        safetyUpdatedAt: safetyUpdatedAt
       )
     }
   }
@@ -64,6 +66,7 @@ public actor FleetMonitor {
     let sessionConfig: SessionConfig?
     let needsSessionRefresh: Bool
     let succeeded: Bool
+    let refreshedSafety: Bool
   }
 
   private let transport: any RPCTransport
@@ -220,6 +223,7 @@ public actor FleetMonitor {
           existing.foregroundAttemptID = nil
           existing.tickCount = 0
           existing.lastSessionConfig = nil
+          existing.safetyUpdatedAt = nil
           existing.needsSessionRefresh = true
           existing.pollGeneration = allocatePollGeneration()
           existing.latestAttemptID = advanceAttemptID(for: profile.id)
@@ -373,7 +377,8 @@ public actor FleetMonitor {
     return FleetSnapshotUpdate(
       sequence: nextCallbackSequence,
       connectionToken: profile.fleetConnectionToken,
-      snapshot: outcome.snapshot
+      snapshot: outcome.snapshot,
+      safetyUpdatedAt: outcome.snapshot.lastUpdatedAt
     )
   }
 
@@ -536,6 +541,7 @@ public actor FleetMonitor {
         lastUpdatedAt: Date(),
         torrentSummaries: previous.torrentSummaries
       )
+      state.safetyUpdatedAt = state.snapshot.lastUpdatedAt
       _ = emitUpdate(for: &state)
       states[profile.id] = state
     }
@@ -750,6 +756,9 @@ public actor FleetMonitor {
       state.lastSessionConfig = nil
       state.needsSessionRefresh = true
     }
+    if outcome.refreshedSafety {
+      state.safetyUpdatedAt = outcome.snapshot.lastUpdatedAt
+    }
     state.snapshot = outcome.snapshot
     let update = emitUpdate(for: &state)
     states[profileID] = state
@@ -845,7 +854,8 @@ public actor FleetMonitor {
         snapshot: snapshot,
         sessionConfig: resolvedSession,
         needsSessionRefresh: needsSessionRefresh,
-        succeeded: true
+        succeeded: true,
+        refreshedSafety: fetchSession
       )
     } catch {
       if isCancellationError(error) {
@@ -883,7 +893,8 @@ public actor FleetMonitor {
         snapshot: snapshot,
         sessionConfig: nil,
         needsSessionRefresh: true,
-        succeeded: false
+        succeeded: false,
+        refreshedSafety: true
       )
     }
   }

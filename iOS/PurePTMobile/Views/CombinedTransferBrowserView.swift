@@ -276,6 +276,10 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
             )
             .font(.caption.weight(.semibold))
             .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+            Text(verbatim: "\(server.engine.shortBadge) · \(server.redactedEndpoint)")
+              .font(.caption2.monospaced())
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
             if !server.unsafeProtocols.isEmpty {
               Text(server.unsafeProtocols.joined(separator: ", "))
                 .font(.caption2)
@@ -294,6 +298,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
           }
           .mobileWarningProminentButton()
           .controlSize(.mini)
+          .accessibilityValue(Text(server.redactedEndpoint))
           .disabled(coordinator.enforcingServerIDs.contains(server.id))
         }
       }

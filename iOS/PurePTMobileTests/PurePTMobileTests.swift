@@ -1082,6 +1082,99 @@ struct PurePTMobileTests {
     #expect(combined.ptSafeAssessment.isUnavailable)
   }
 
+  @Test("Combined safety follows the active daemon and distinguishes same-name servers")
+  @MainActor
+  func testCombinedActiveSafety() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let a = ServerProfile(name: "NAS", host: "192.168.1.10", port: 9091)
+    let b = ServerProfile(name: "NAS", host: "192.168.1.10", port: 9092)
+    try store.saveProfiles([a, b])
+    store.setSelectedProfileID(a.id)
+    let first = StubTorrentBackend(profile: a)
+    let second = StubTorrentBackend(profile: b)
+    let model = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { $0.id == a.id ? first : second },
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
+        initialPurchaseState: .pro))
+    defer { model.fleetCoordinator.deactivate() }
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.switchToCombinedView())
+    try await second.setSession(SessionUpdate(dhtEnabled: true))
+    await model.fleetCoordinator.refreshAll()
+    #expect(model.ptSafeAssessment.isVerified)
+    try await first.setSession(SessionUpdate(dhtEnabled: true))
+    await model.fleetCoordinator.refreshServer(id: a.id)
+    let unsafe = model.fleetCoordinator.unsafeServers
+    #expect(unsafe.count == 2)
+    #expect(Set(unsafe.map(\.profileName)) == ["NAS"])
+    #expect(Set(unsafe.map(\.redactedEndpoint)).count == 2)
+    #expect(!model.ptSafeAssessment.isVerified)
+    #expect(model.makeCrossProcessServerSummary()?.isPTSafeVerified == false)
+
+    try await first.setSession(SessionUpdate(dhtEnabled: false))
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    #expect(model.ptSafeAssessment.isVerified)
+    // Telemetry-only polls reuse the fleet's older unsafe session.
+    let reads = await first.getSessionCallCount
+    await model.fleetCoordinator.refreshAll(forceSessionFetch: false)
+    #expect(await first.getSessionCallCount == reads)
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.lastSessionConfig != nil)
+    await first.setForcedError(URLError(.notConnectedToInternet))
+    await model.fleetCoordinator.refreshServer(id: a.id)
+    #expect(!model.ptSafeAssessment.isVerified)
+    #expect(model.lastSessionConfig == nil)
+  }
+
+  @Test("Editing or removing another server preserves the active inspector and import")
+  @MainActor
+  func testIndependentServerChanges() async throws {
+    let defaults = try #require(MobileTestDefaults(suiteName: nil))
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let a = ServerProfile(name: "A", host: "192.168.1.10")
+    let b = ServerProfile(
+      name: "B", host: "192.168.1.11", username: "user", password: "\u{e9}")
+    try store.upsertProfile(a, credentialUpdate: .set)
+    try store.upsertProfile(b, credentialUpdate: .set)
+    store.setSelectedProfileID(a.id)
+    let model = MobileShellModel(environment: .stub(store: store, initialPurchaseState: .pro))
+    let pendingA = model.makeImportCoordinator(for: a)
+    let pendingB = model.makeImportCoordinator(for: b)
+    #expect(pendingA.isDestinationCurrent(a))
+    #expect(pendingB.isDestinationCurrent(b))
+    var draft = ServerEndpointDraft(editing: b, hasStoredPassword: true)
+    draft.credentialMode = .replace
+    draft.password = "e\u{301}"
+    let edited = try await model.saveServer(
+      draft: draft, mode: .edit(existingID: b.id), expectedProfile: b, verifyConnection: false
+    ).get().state.profile
+    #expect(edited.password.utf8.elementsEqual(draft.password.utf8))
+    #expect(!pendingB.isDestinationCurrent(b))
+    #expect(pendingA.isDestinationCurrent(a))
+    let updatedB = model.makeImportCoordinator(for: edited)
+    draft.name = "Renamed"
+    _ = try await model.saveServer(
+      draft: draft, mode: .edit(existingID: b.id), expectedProfile: edited,
+      verifyConnection: false
+    ).get()
+    #expect(!updatedB.isDestinationCurrent(edited))
+    #expect(pendingA.isDestinationCurrent(a))
+
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
+    let owner = MobileShellModel.InspectorOwner()
+    let id = try #require(StubTorrentBackend.defaultTorrents.first?.id)
+    #expect(model.inspectTask(serverID: a.id, torrentID: id, owner: owner))
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(model.removeSavedServer(confirmedID: b.id))
+    #expect(model.inspectedTask == ScopedTorrentID(serverID: a.id, torrentID: id))
+    #expect(model.ptSafeAssessment.isVerified)
+    #expect(pendingA.isDestinationCurrent(a))
+  }
+
   @Test("Removing combined servers invalidates safety and restores foreground polling")
   @MainActor
   func testCombinedRemovalResetsActiveServer() async throws {
@@ -1759,6 +1852,13 @@ struct PurePTMobileTests {
     await box.backendB.syncProfile(savedB)
 
     #expect(model.savedServers.count == 2)
+    // A late selection from A must not open A's controls with B's cached transfer.
+    await model.transferBrowser.refreshNow(forceFullSync: true)
+    #expect(model.activeServerID == savedB.id)
+    #expect(model.transferBrowser.torrent(for: sharedID)?.name == "Beta Release")
+    #expect(!model.inspectTask(serverID: savedA.id, torrentID: sharedID, owner: owner))
+    #expect(model.inspectedTask == nil)
+
     #expect(model.switchToCombinedView())
     #expect(model.isCombinedViewActive)
 

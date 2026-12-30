@@ -315,8 +315,15 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
   /// Updated server telemetry snapshot.
   public let snapshot: FleetServerSnapshot
 
+  /// Time of the session check or connection failure, independent of telemetry-only polls.
+  public let safetyUpdatedAt: Date?
+
   /// Creates a `FleetSnapshotUpdate`.
-  public init(sequence: UInt64, connectionToken: String, snapshot: FleetServerSnapshot) {
+  public init(
+    sequence: UInt64, connectionToken: String, snapshot: FleetServerSnapshot,
+    safetyUpdatedAt: Date? = nil
+  ) {
+    self.safetyUpdatedAt = safetyUpdatedAt
     self.sequence = sequence
     self.connectionToken = connectionToken
     self.snapshot = snapshot

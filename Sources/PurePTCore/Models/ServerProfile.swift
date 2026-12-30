@@ -554,7 +554,11 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
 
   /// Returns `true` when both profiles match in engine, endpoint, username, and password.
   public func matchesConnection(of other: ServerProfile) -> Bool {
-    matchesEndpoint(of: other) && username == other.username && password == other.password
+    // RPC authentication and the fleet token use bytes, unlike Unicode String equality.
+    engine == other.engine
+      && normalizedEndpointKey.utf8.elementsEqual(other.normalizedEndpointKey.utf8)
+      && username.utf8.elementsEqual(other.username.utf8)
+      && password.utf8.elementsEqual(other.password.utf8)
   }
 
   /// Deterministic SHA-256 token identifying engine, endpoint, and credentials without secrets.

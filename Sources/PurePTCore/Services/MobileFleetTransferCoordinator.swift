@@ -267,6 +267,8 @@ public final class MobileFleetTransferCoordinator {
   public private(set) var isActive: Bool = false
   /// True while enforcing PT Safe Mode on one or more servers.
   public private(set) var enforcingServerIDs: Set<UUID> = []
+  /// An accepted poll reported unsafe or unknown session flags, or lost the connection.
+  @ObservationIgnored public var onSafetyInvalidated: ((UUID, Date) -> Void)?
 
   /// Connected servers whose latest PT Safe Mode check reported unsafe protocols.
   public var unsafeServers: [CombinedServerState] {
@@ -783,6 +785,12 @@ public final class MobileFleetTransferCoordinator {
       record.lastErrorMessage = update.snapshot.lastErrorMessage
     }
     recordsByID[id] = record
+    let snapshot = update.snapshot
+    if let checkedAt = update.safetyUpdatedAt,
+      snapshot.health == .error || (snapshot.isConnected && snapshot.isPTSafe != true)
+    {
+      onSafetyInvalidated?(id, checkedAt)
+    }
     rebuildDerivedState()
   }
 
