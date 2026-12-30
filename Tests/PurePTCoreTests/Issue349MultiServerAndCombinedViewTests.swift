@@ -713,7 +713,12 @@ struct Issue349MultiServerAndCombinedViewTests {
     }
 
     // Upgrade to Pro: save second (qBittorrent) and third server with distinct passwords.
-    store.setMobileTestEntitlement(.pro)
+    let transaction = MobileProTransactionRecord(
+      productID: MobileProProductCatalog.productID, transactionID: 1, originalTransactionID: 1,
+      purchaseDate: Date())
+    let pro = MobileProEntitlementSnapshot(
+      status: .pro(transaction.unlockRecord), lastVerifiedAt: Date())
+    try store.saveMobileProEntitlementSnapshot(pro)
     let second = try await controller.saveServer(
       draft: ServerEndpointDraft(
         name: "Seedbox qB",
@@ -737,8 +742,10 @@ struct Issue349MultiServerAndCombinedViewTests {
     #expect(credentials.snapshot() == [first.id: "pw-1", second.id: "pw-2", third.id: "pw-3"])
 
     // Revoke Pro: all 3 profiles and all 3 passwords remain intact, user can pick Free server.
-    store.setMobileTestEntitlement(.revokedPro)
-    #expect(store.loadMobileTestEntitlement() == .revokedPro)
+    try store.saveMobileProEntitlementSnapshot(
+      MobileProEntitlementSnapshot(
+        status: .revoked(transaction.revocationRecord()), lastVerifiedAt: Date()))
+    #expect(store.loadMobileProEntitlementSnapshot()?.purchaseState == .revokedPro)
     try controller.selectActiveServer(id: second.id)
 
     guard case .loaded(let afterRevoke) = controller.loadAllServers() else {
@@ -776,8 +783,8 @@ struct Issue349MultiServerAndCombinedViewTests {
     }
 
     // Restore Pro: all 3 profiles remain immediately usable with zero reconfiguration.
-    store.setMobileTestEntitlement(.pro)
-    #expect(store.loadMobileTestEntitlement().hasProAccess)
+    try store.saveMobileProEntitlementSnapshot(pro)
+    #expect(store.loadMobileProEntitlementSnapshot()?.isProUnlocked == true)
     guard case .loaded(let restored) = controller.loadAllServers() else {
       Issue.record("Expected retained profiles after restoring Pro")
       return

@@ -152,13 +152,13 @@ private final class Issue271RequestBarrier: @unchecked Sendable {
     }
   }
 
-  func waitUntilArrived(count: Int, timeout: Duration = .seconds(60)) async throws {
+  func waitUntilArrived(count: Int) async throws {
     let waiterID = UUID()
     let alreadyReached = lock.withLock { arrivedCount >= count }
     if alreadyReached { return }
 
     let timeoutTask = Task {
-      try? await Task.sleep(for: timeout)
+      try await Task.sleep(for: qBitRequestBarrierTimeout)
       let expired: CheckedContinuation<Void, Error>? = self.lock.withLock {
         guard let idx = self.countWaiters.firstIndex(where: { $0.id == waiterID }) else {
           return nil
@@ -338,7 +338,7 @@ private final class Issue271MockTransport: RPCTransport, @unchecked Sendable {
   }
 }
 
-@Suite("Issue #271 qBittorrent Tracker Probe & Inspector Concurrency Tests")
+@Suite("Issue #271 qBittorrent Tracker Probe & Inspector Concurrency Tests", .serialized)
 struct Issue271QBitConcurrencyTests {
   @Test("probeTrackersForSnapshots runs up to maxTrackerProbesPerSync concurrently and dedupes")
   func trackerProbesRunConcurrentlyWithCapAndDeduplication() async throws {

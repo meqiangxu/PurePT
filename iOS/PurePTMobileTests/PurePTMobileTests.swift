@@ -6,6 +6,17 @@ import Testing
 
 @Suite("PurePTMobile Foundation Shell")
 struct PurePTMobileTests {
+  // Drive the same purchase, revocation and restore paths as the live fleet UI.
+  private static func fleetStoreClient() -> StubMobileProStoreClient {
+    let purchase = MobileProTransactionRecord(
+      productID: MobileProProductCatalog.productID, transactionID: 1, originalTransactionID: 1,
+      purchaseDate: Date(timeIntervalSince1970: 1_750_000_000))
+    return StubMobileProStoreClient(
+      purchaseOutcome: .verified(purchase),
+      entitlementResult: .revoked(purchase.revocationRecord()),
+      restoreResult: .entitled(purchase))
+  }
+
   @Test("PurePTCore resources resolve inside the iOS app bundle")
   func testCoreResourceLookupOnIOS() async {
     let status = MobileCoreResourceStatus.checkLive()
@@ -1003,8 +1014,9 @@ struct PurePTMobileTests {
     let fleet = MobileShellModel(
       environment: MobileAppEnvironment(
         store: store, backendFactory: { _ in probing }, localNetworkProber: OfflineProber(),
-        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
-        initialPurchaseState: .pro))
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await fleet.proEntitlement.purchase()
     #expect(fleet.switchToCombinedView())
     let pendingTest = Task { await fleet.testSavedServerConnection() }
     try await probing.statsGate.waitForEntries(1)
@@ -1028,14 +1040,16 @@ struct PurePTMobileTests {
     let multi = MobileShellModel(
       environment: MobileAppEnvironment(
         store: store, backendFactory: { _ in probe }, localNetworkProber: OfflineProber(),
-        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
-        initialPurchaseState: .pro))
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await multi.proEntitlement.purchase()
     let add = Task {
       await multi.saveServer(
         draft: ServerEndpointDraft(name: second.name, host: second.host), mode: .add)
     }
     try await probe.statsGate.waitForEntries(1)
-    multi.setPurchaseState(.revokedPro)
+    await multi.proEntitlement.refreshEntitlements()
+    #expect(multi.purchaseState == .revokedPro)
     await probe.statsGate.releaseAll()
     let result = await add.value
     #expect(result == .failure(.proRequired))
@@ -1065,8 +1079,9 @@ struct PurePTMobileTests {
     let windows = MobileShellModel(
       environment: MobileAppEnvironment(
         store: store, backendFactory: { _ in adding }, localNetworkProber: OfflineProber(),
-        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
-        initialPurchaseState: .pro))
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await windows.proEntitlement.purchase()
     let delayedAdd = Task {
       await windows.saveServer(
         draft: ServerEndpointDraft(name: "Third", host: "192.168.1.79"), mode: .add)
@@ -1108,8 +1123,9 @@ struct PurePTMobileTests {
     let combined = MobileShellModel(
       environment: MobileAppEnvironment(
         store: store, backendFactory: { _ in removed }, localNetworkProber: OfflineProber(),
-        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
-        initialPurchaseState: .pro))
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await combined.proEntitlement.purchase()
     #expect(combined.switchToCombinedView())
     let enforce = Task { await combined.enforcePTSafeModeNow() }
     try await pendingRead.waitForEntries(1)
@@ -1135,8 +1151,9 @@ struct PurePTMobileTests {
     let model = MobileShellModel(
       environment: MobileAppEnvironment(
         store: store, backendFactory: { $0.id == a.id ? first : second },
-        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
-        initialPurchaseState: .pro))
+        resourceChecker: MobileCoreResourceStatus.checkLive,
+        proStoreClient: Self.fleetStoreClient(), usesStubBackendByDefault: true))
+    await model.proEntitlement.purchase()
     defer { model.fleetCoordinator.deactivate() }
     await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
     #expect(model.ptSafeAssessment.isVerified)
@@ -1179,7 +1196,9 @@ struct PurePTMobileTests {
     try store.upsertProfile(a, credentialUpdate: .set)
     try store.upsertProfile(b, credentialUpdate: .set)
     store.setSelectedProfileID(a.id)
-    let model = MobileShellModel(environment: .stub(store: store, initialPurchaseState: .pro))
+    let model = MobileShellModel(
+      environment: .stub(store: store), enableAutomaticEntitlementRefresh: false)
+    await model.proEntitlement.purchase()
     let pendingA = model.makeImportCoordinator(for: a)
     let pendingB = model.makeImportCoordinator(for: b)
     #expect(pendingA.isDestinationCurrent(a))
@@ -1224,7 +1243,9 @@ struct PurePTMobileTests {
     try store.upsertProfile(a, credentialUpdate: .set)
     try store.upsertProfile(b, credentialUpdate: .set)
     store.setSelectedProfileID(a.id)
-    let model = MobileShellModel(environment: .stub(store: store, initialPurchaseState: .pro))
+    let model = MobileShellModel(
+      environment: .stub(store: store), enableAutomaticEntitlementRefresh: false)
+    await model.proEntitlement.purchase()
     defer { model.handleSceneActivity(.background) }
     #expect(model.switchToCombinedView())
     await model.refreshPTSafeMode(enforceIfPolicyEnabled: false)
@@ -1847,8 +1868,8 @@ struct PurePTMobileTests {
         box.backend(for: profile)
       },
       resourceChecker: MobileCoreResourceStatus.checkLive,
-      usesStubBackendByDefault: true,
-      initialPurchaseState: .free
+      proStoreClient: Self.fleetStoreClient(),
+      usesStubBackendByDefault: true
     )
     let model = MobileShellModel(environment: env)
     let owner = MobileShellModel.InspectorOwner()
@@ -1875,7 +1896,7 @@ struct PurePTMobileTests {
     #expect(!model.switchToCombinedView())
 
     // Upgrade to Pro, add second server, and activate combined view.
-    model.setPurchaseState(.pro)
+    await model.proEntitlement.purchase()
     let savedB = try await model.saveServer(
       draft: ServerEndpointDraft(
         name: profileB.name,
@@ -1928,7 +1949,9 @@ struct PurePTMobileTests {
     #expect(pendingImport.isDestinationCurrent(savedA))
 
     // Revoke Pro: profiles and credentials stay retained, combined view exits to single server.
-    model.setPurchaseState(.revokedPro)
+    await model.proEntitlement.refreshEntitlements()
+    #expect(model.purchaseState == .revokedPro)
+    #expect(model.needsFreeServerSelection)
     #expect(!model.isCombinedViewActive)
     #expect(model.savedServers.count == 2)
     #expect(credentials.snapshot() == [savedA.id: "pw-a", savedB.id: "pw-b"])
@@ -1940,12 +1963,15 @@ struct PurePTMobileTests {
     // User can choose either retained server as the active Free server.
     #expect(model.switchToServer(id: savedA.id))
     #expect(model.activeServerID == savedA.id)
+    #expect(!model.switchToServer(id: savedB.id))
+    #expect(!model.switchToCombinedView())
     #expect(!model.inspectTask(serverID: savedB.id, torrentID: sharedID, owner: owner))
     #expect(!freeImport.isDestinationCurrent(savedB))
     #expect(model.makeImportCoordinator(for: savedA).isDestinationCurrent(savedA))
 
     // Restore Pro: both profiles and combined view return with no reconfiguration.
-    model.setPurchaseState(.pro)
+    await model.proEntitlement.restorePurchases()
+    #expect(model.proEntitlement.feedback == .restored)
     #expect(model.switchToCombinedView())
     #expect(model.isCombinedViewActive)
     #expect(model.savedServers.count == 2)

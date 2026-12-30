@@ -12,7 +12,7 @@ struct MobileShellView: View {
   @State private var navigation = MobileShellNavigationState()
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var isAddTorrentPresented = false
-  @State private var isEntitlementSheetPresented = false
+  @State private var removalActiveID: UUID?
   @State private var removalTarget: SavedServerState?
   @State private var inspectorOwner = MobileShellModel.InspectorOwner()
 
@@ -70,12 +70,21 @@ struct MobileShellView: View {
         presentation: presentation,
         model: model,
         onOpenProOptions: {
-          isEntitlementSheetPresented = true
+          navigation.presentProUpgrade(for: .multipleServers)
         }
       )
     }
-    .sheet(isPresented: $isEntitlementSheetPresented) {
-      MobileEntitlementSheet(model: model)
+    .sheet(
+      isPresented: Binding(
+        get: { navigation.isPaywallPresented },
+        set: { presented in
+          if !presented {
+            navigation.dismissProUpgrade()
+          }
+        }
+      )
+    ) {
+      MobileProUpgradeSheet(model: model, triggerFeature: navigation.paywallTriggerFeature)
     }
     .sheet(isPresented: $isAddTorrentPresented) {
       let destinations = model.availableImportServers
@@ -109,7 +118,7 @@ struct MobileShellView: View {
       }
     }
     .confirmationDialog(
-      removalTarget.map { L10n.format("Remove %@?", $0.profile.redactedDisplayName) }
+      removalTarget.map { L10n.format("Remove %@?", $0.redactedName) }
         ?? L10n.string("Remove Saved Server?"),
       isPresented: Binding(
         get: { removalTarget != nil },
@@ -119,14 +128,14 @@ struct MobileShellView: View {
       presenting: removalTarget
     ) { target in
       Button(L10n.string("Remove Server & Credentials"), role: .destructive) {
-        model.removeSavedServer(confirmedID: target.id)
+        model.removeSavedServer(confirmedID: target.id, expectedActiveID: removalActiveID)
       }
       Button(L10n.string("Cancel"), role: .cancel) {}
     } message: { target in
       Text(
         L10n.format(
           "Removes %@ (%@) and deletes only its stored password from this device's Keychain.",
-          target.profile.redactedDisplayName,
+          target.redactedName,
           target.redactedEndpoint
         )
       )
@@ -338,10 +347,10 @@ struct MobileShellView: View {
   private var serverScopeMenu: some View {
     Menu {
       Button {
-        if model.hasProAccess {
+        if navigation.requestProFeature(
+          .combinedTransferView, entitlement: model.proEntitlement.snapshot)
+        {
           model.switchToCombinedView()
-        } else {
-          isEntitlementSheetPresented = true
         }
       } label: {
         Label(
@@ -355,10 +364,14 @@ struct MobileShellView: View {
       ForEach(model.savedServers) { server in
         let isSelected = !model.isCombinedViewActive && model.activeServerID == server.id
         Button {
-          model.switchToServer(id: server.id)
+          if model.hasProAccess || model.needsFreeServerSelection || isSelected {
+            model.switchToServer(id: server.id)
+          } else {
+            navigation.presentProUpgrade(for: .multipleServers)
+          }
         } label: {
           Label(
-            "\(server.profile.redactedDisplayName) (\(server.profile.engine.shortBadge))",
+            "\(server.redactedName) (\(server.profile.engine.shortBadge))",
             systemImage: isSelected ? "checkmark" : "server.rack"
           )
         }
@@ -378,10 +391,10 @@ struct MobileShellView: View {
   }
 
   private func handleAddServerTap() {
-    if model.savedServers.isEmpty || model.hasProAccess {
+    if model.savedServers.isEmpty
+      || navigation.requestProFeature(.multipleServers, entitlement: model.proEntitlement.snapshot)
+    {
       editorPresentation = .add
-    } else {
-      isEntitlementSheetPresented = true
     }
   }
 
@@ -399,7 +412,7 @@ struct MobileShellView: View {
       .navigationTitle(section.title)
     case .settings:
       List {
-        proEntitlementSection
+        mobileProSection
         appearanceSection
         languageSection
         foundationSection
@@ -480,41 +493,97 @@ struct MobileShellView: View {
     }
   }
 
-  private var proEntitlementSection: some View {
+  private var mobileProSection: some View {
     Section {
-      LabeledContent(L10n.string("Tier")) {
-        Text(model.purchaseState.displayLabel)
-          .foregroundStyle(
-            model.hasProAccess
-              ? MobileTheme.successForeground.color(for: colorScheme)
-              : .secondary
-          )
+      LabeledContent(L10n.string("Status")) {
+        Label(mobileProStatusLabel, systemImage: mobileProStatusSymbol)
+          .foregroundStyle(mobileProStatusColor)
       }
-      Picker(
-        L10n.string("Test Entitlement"),
-        selection: Binding(
-          get: { model.purchaseState },
-          set: { model.setPurchaseState($0) }
+
+      if case .unavailable = model.proEntitlement.storeAvailability {
+        Text(
+          L10n.string(
+            "App Store unavailable. Any previously verified Pro access remains active offline."
+          )
         )
-      ) {
-        ForEach(MobilePurchaseState.allCases, id: \.self) { tier in
-          Text(tier.displayLabel).tag(tier)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+
+      Button {
+        navigation.presentProUpgrade()
+      } label: {
+        Label(
+          model.hasProAccess
+            ? L10n.string("View Pro Status") : L10n.string("Upgrade to Pro"),
+          systemImage: "sparkles"
+        )
+      }
+
+      Button {
+        Task {
+          await model.proEntitlement.restorePurchases()
+        }
+      } label: {
+        HStack(spacing: 8) {
+          if model.proEntitlement.isRestoring {
+            ProgressView()
+          }
+          Text(L10n.string("Restore Purchases"))
         }
       }
-      .pickerStyle(.segmented)
-      Button {
-        isEntitlementSheetPresented = true
-      } label: {
-        Label(L10n.string("View Mobile Pro Options"), systemImage: "star.circle")
+      .disabled(model.proEntitlement.isRestoring || model.proEntitlement.isPurchasing)
+
+      if model.proEntitlement.feedback.message != nil {
+        MobileProFeedbackLabel(feedback: model.proEntitlement.feedback)
       }
     } header: {
       Text(L10n.string("PurePT Mobile Pro"))
     } footer: {
       Text(
         L10n.string(
-          "Use this local test entitlement until StoreKit 2 purchase integration is enabled."
+          "One-time purchase for iPhone and iPad. Single-server management and all PT safety "
+            + "features stay free."
         )
       )
+    }
+  }
+
+  private var mobileProStatusLabel: String {
+    switch model.proEntitlement.snapshot.status {
+    case .pro:
+      return L10n.string("Pro Unlocked")
+    case .pendingApproval:
+      return L10n.string("Pending Approval")
+    case .revoked:
+      return L10n.string("Access Revoked")
+    case .free:
+      return L10n.string("Free")
+    }
+  }
+
+  private var mobileProStatusSymbol: String {
+    switch model.proEntitlement.snapshot.status {
+    case .pro:
+      return "checkmark.seal.fill"
+    case .pendingApproval:
+      return "clock.badge.questionmark"
+    case .revoked:
+      return "exclamationmark.triangle.fill"
+    case .free:
+      return "person.crop.circle"
+    }
+  }
+
+  private var mobileProStatusColor: Color {
+    switch model.proEntitlement.snapshot.status {
+    case .pro:
+      return MobileTheme.successForeground.color(for: colorScheme)
+    case .pendingApproval, .revoked:
+      return MobileTheme.warningForeground.color(for: colorScheme)
+    case .free:
+      return .secondary
     }
   }
 
@@ -532,7 +601,7 @@ struct MobileShellView: View {
       }
     }
 
-    if !model.hasProAccess && model.savedServers.count > 1 {
+    if model.needsFreeServerSelection {
       Section {
         VStack(alignment: .leading, spacing: 6) {
           Label(
@@ -553,7 +622,7 @@ struct MobileShellView: View {
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
           Button(L10n.string("View Mobile Pro Options")) {
-            isEntitlementSheetPresented = true
+            navigation.presentProUpgrade(for: .multipleServers)
           }
           .buttonStyle(.borderedProminent)
           .controlSize(.small)
@@ -616,10 +685,11 @@ struct MobileShellView: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          if !isActive {
+          if model.needsFreeServerSelection || (!isActive && model.hasProAccess) {
             Button {
-              model.switchToServer(id: server.id)
-              navigation.selectSection(.transfers)
+              if model.switchToServer(id: server.id) {
+                navigation.selectSection(.transfers)
+              }
             } label: {
               Label(
                 model.hasProAccess
@@ -698,6 +768,7 @@ struct MobileShellView: View {
             Label(L10n.string("Replace Server"), systemImage: "arrow.triangle.2.circlepath")
           }
           Button(role: .destructive) {
+            removalActiveID = model.activeServerID
             removalTarget = server
           } label: {
             Label(L10n.string("Remove Server"), systemImage: "trash")
@@ -705,7 +776,7 @@ struct MobileShellView: View {
           }
         } header: {
           HStack {
-            Text(server.profile.redactedDisplayName)
+            Text(server.redactedName)
             Spacer()
             if isActive {
               Text(

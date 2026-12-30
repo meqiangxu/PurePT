@@ -60612,6 +60612,7 @@
       }
     },
     "Add Another Server": {
+      "comment": "Alternative zh-Hans wording: 添加其他服务器",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -60898,6 +60899,7 @@
       }
     },
     "Included in Mobile Pro": {
+      "comment": "Alternative zh-Hans wording: Mobile Pro 包含",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -60914,7 +60916,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mobile Pro 包含"
+            "value": "Mobile Pro 包含内容"
           }
         }
       }
@@ -67207,6 +67209,1414 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法验证现有种子或守护进程身份（%@）。提交前请确认。"
+          }
+        }
+      }
+    },
+    "Access Revoked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access Revoked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acceso revocado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限已撤销"
+          }
+        }
+      }
+    },
+    "Advanced Statistics & Trends": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Statistics & Trends"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estadísticas avanzadas y tendencias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级统计与趋势"
+          }
+        }
+      }
+    },
+    "All %lld Saved Servers Preserved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All %lld Saved Servers Preserved"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se conservan los %lld servidores guardados"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保留全部 %lld 个服务器"
+          }
+        }
+      }
+    },
+    "Always Free": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always Free"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siempre gratis"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久免费"
+          }
+        }
+      }
+    },
+    "App Store Unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store Unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store no disponible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store 不可用"
+          }
+        }
+      }
+    },
+    "App Store unavailable. Any previously verified Pro access remains active offline.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store unavailable. Any previously verified Pro access remains active offline."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store no está disponible. El acceso Pro verificado previamente sigue activo sin conexión."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store 不可用。此前验证通过的 Pro 权限可在离线状态下继续使用。"
+          }
+        }
+      }
+    },
+    "Choose Active Free Server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Active Free Server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir servidor gratuito activo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择免费版启用服务器"
+          }
+        }
+      }
+    },
+    "Combined Transfer List": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combined Transfer List"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lista combinada de transferencias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并传输列表"
+          }
+        }
+      }
+    },
+    "Directory Presets & Batch Actions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directory Presets & Batch Actions"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directorios predefinidos y acciones por lotes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录预设与批量操作"
+          }
+        }
+      }
+    },
+    "The price changed. Review the new price before continuing.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The price changed. Review the new price before continuing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El precio ha cambiado. Revisa el nuevo precio antes de continuar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "价格已变更，请确认新价格后再继续。"
+          }
+        }
+      }
+    },
+    "Displayed price (%@) comes directly from the App Store for your current storefront.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Displayed price (%@) comes directly from the App Store for your current storefront."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El precio mostrado (%@) proviene directamente de App Store para tu región actual."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示价格（%@）直接来自当前地区的 App Store。"
+          }
+        }
+      }
+    },
+    "Explore extended seeding statistics and long-term transfer trends.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explore extended seeding statistics and long-term transfer trends."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consulta estadísticas ampliadas de compartición y tendencias a largo plazo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看扩展做种统计与长期传输趋势。"
+          }
+        }
+      }
+    },
+    "H&R Rules & Deletion Protection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R Rules & Deletion Protection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reglas H&R y protección al borrar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R 规则与删除保护"
+          }
+        }
+      }
+    },
+    "In-app purchases are disabled on this device.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In-app purchases are disabled on this device."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las compras dentro de la app están desactivadas en este dispositivo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备已禁用 App 内购买。"
+          }
+        }
+      }
+    },
+    "Live Activities & Widgets": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live Activities & Widgets"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actividades en directo y widgets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时活动与小组件"
+          }
+        }
+      }
+    },
+    "Loading App Store price...": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading App Store price..."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando precio de App Store..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载 App Store 价格…"
+          }
+        }
+      }
+    },
+    "Manage transfers across saved servers in one combined list.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage transfers across saved servers in one combined list."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestiona transferencias de los servidores guardados en una lista combinada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在一个合并列表中管理多个已保存服务器的传输任务。"
+          }
+        }
+      }
+    },
+    "Manual Torrent & Magnet Import": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual Torrent & Magnet Import"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importación manual de torrents y magnets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动导入种子与磁力链接"
+          }
+        }
+      }
+    },
+    "Mobile Pro is not currently active. Choose one server below to keep using on Free, or restore Pro to switch freely without reconfiguring.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobile Pro is not currently active. Choose one server below to keep using on Free, or restore Pro to switch freely without reconfiguring."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobile Pro no está activo actualmente. Elige un servidor abajo para usarlo en el plan gratuito o restaura Pro para cambiar sin reconfigurar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobile Pro 当前未激活。请在下方选择一个服务器继续在免费版中使用，或恢复 Pro 以无需重新配置直接切换。"
+          }
+        }
+      }
+    },
+    "Multiple Saved Servers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple Saved Servers"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varios servidores guardados"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个已保存服务器"
+          }
+        }
+      }
+    },
+    "No PurePT Mobile Pro purchase was found for this Apple Account.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No PurePT Mobile Pro purchase was found for this Apple Account."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró ninguna compra de PurePT Mobile Pro para esta cuenta de Apple."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在此 Apple 账户下找到 PurePT Mobile Pro 购买记录。"
+          }
+        }
+      }
+    },
+    "One Full Server Connection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One Full Server Connection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conexión completa a un servidor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个完整功能服务器连接"
+          }
+        }
+      }
+    },
+    "One-Time Purchase for iPhone & iPad": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One-Time Purchase for iPhone & iPad"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compra única para iPhone y iPad"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone 与 iPad 通用一次性买断"
+          }
+        }
+      }
+    },
+    "One-time purchase for iPhone and iPad. Single-server management and all PT safety features stay free.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One-time purchase for iPhone and iPad. Single-server management and all PT safety features stay free."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compra única para iPhone y iPad. La gestión de un servidor y toda la seguridad PT siguen siendo gratuitas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone 与 iPad 通用一次性买断。单服务器管理与所有 PT 安全功能保持免费。"
+          }
+        }
+      }
+    },
+    "Only features available in this release are listed above. Future Mobile Pro additions will unlock automatically with the same purchase.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only features available in this release are listed above. Future Mobile Pro additions will unlock automatically with the same purchase."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo se muestran funciones disponibles en esta versión. Las futuras novedades de Mobile Pro se desbloquearán automáticamente con la misma compra."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上方仅列出当前版本已上线的功能。后续新增的 Mobile Pro 功能将随同一购买自动解锁。"
+          }
+        }
+      }
+    },
+    "Opt-in iCloud Sync": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opt-in iCloud Sync"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronización opcional con iCloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选 iCloud 同步"
+          }
+        }
+      }
+    },
+    "PT Safe Mode Verification": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT Safe Mode Verification"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificación de modo seguro PT"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 安全模式校验"
+          }
+        }
+      }
+    },
+    "PT safety checks, H&R protection, manual import, and single-server management are never locked behind Pro.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT safety checks, H&R protection, manual import, and single-server management are never locked behind Pro."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las comprobaciones PT, protección H&R, importación manual y gestión de un servidor nunca requieren Pro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PT 安全校验、H&R 保护、手动导入和单服务器管理永远不会受 Pro 限制。"
+          }
+        }
+      }
+    },
+    "Passkey & Secret Redaction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passkey & Secret Redaction"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ocultación de passkeys y secretos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passkey 与敏感信息脱敏"
+          }
+        }
+      }
+    },
+    "Pause, Resume, Reannounce & Remove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause, Resume, Reannounce & Remove"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausar, reanudar, reanunciar y eliminar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停、恢复、重新汇报与移除"
+          }
+        }
+      }
+    },
+    "Pending Approval": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending Approval"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pendiente de aprobación"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待批准"
+          }
+        }
+      }
+    },
+    "Prices are loaded directly from the App Store when available.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prices are loaded directly from the App Store when available."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los precios se cargan directamente desde App Store cuando está disponible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用时价格将直接从 App Store 加载。"
+          }
+        }
+      }
+    },
+    "Pro Feature": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro Feature"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Función Pro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro 功能"
+          }
+        }
+      }
+    },
+    "Pro Unlocked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro Unlocked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro desbloqueado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro 已解锁"
+          }
+        }
+      }
+    },
+    "Purchase cancelled. Your current access and saved data are unchanged.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Purchase cancelled. Your current access and saved data are unchanged."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compra cancelada. Tu acceso actual y los datos guardados no han cambiado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "购买已取消。当前访问权限与已保存数据保持不变。"
+          }
+        }
+      }
+    },
+    "PurePT Mobile Pro access was refunded or revoked. All saved servers are preserved, and safety features remain free.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro access was refunded or revoked. All saved servers are preserved, and safety features remain free."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El acceso a PurePT Mobile Pro fue reembolsado o revocado. Todos los servidores guardados se conservan y la seguridad sigue siendo gratuita."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro 权限已退款或撤销。所有已保存服务器均已保留，安全功能仍免费提供。"
+          }
+        }
+      }
+    },
+    "PurePT Mobile Pro has been restored.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro has been restored."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro ha sido restaurado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro 已恢复。"
+          }
+        }
+      }
+    },
+    "PurePT Mobile Pro is currently unavailable from the App Store. Please try again later.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro is currently unavailable from the App Store. Please try again later."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro no está disponible en App Store en este momento. Inténtalo más tarde."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro 当前无法从 App Store 获取，请稍后再试。"
+          }
+        }
+      }
+    },
+    "PurePT Mobile Pro is unlocked on this iPhone and iPad.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro is unlocked on this iPhone and iPad."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro está desbloqueado en este iPhone y iPad."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT Mobile Pro 已在此 iPhone 和 iPad 上解锁。"
+          }
+        }
+      }
+    },
+    "Restore Purchases": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Purchases"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restaurar compras"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复购买"
+          }
+        }
+      }
+    },
+    "Retry Loading Price": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry Loading Price"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reintentar carga de precio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试加载价格"
+          }
+        }
+      }
+    },
+    "Reuse directory presets, category rules, and safe batch controls.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuse directory presets, category rules, and safe batch controls."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reutiliza directorios predefinidos, reglas de categoría y controles por lotes seguros."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复用目录预设、分类规则与安全批量操作。"
+          }
+        }
+      }
+    },
+    "Safari & Files Share Extension": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safari & Files Share Extension"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensión para compartir de Safari y Archivos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safari 与文件共享扩展"
+          }
+        }
+      }
+    },
+    "Save multiple Transmission and qBittorrent servers and switch between them at any time.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save multiple Transmission and qBittorrent servers and switch between them at any time."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guarda varios servidores Transmission y qBittorrent y cambia entre ellos en cualquier momento."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存多个 Transmission 和 qBittorrent 服务器，并随时切换。"
+          }
+        }
+      }
+    },
+    "Saving multiple servers requires PurePT Mobile Pro. Existing profiles are preserved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving multiple servers requires PurePT Mobile Pro. Existing profiles are preserved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar varios servidores requiere PurePT Mobile Pro. Los perfiles existentes se conservan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存多个服务器需要 PurePT Mobile Pro，现有配置已保留。"
+          }
+        }
+      }
+    },
+    "Send torrent files and magnet links directly from Safari or Files.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send torrent files and magnet links directly from Safari or Files."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envía archivos torrent y enlaces magnet directamente desde Safari o Archivos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接从 Safari 或“文件”发送种子文件和磁力链接。"
+          }
+        }
+      }
+    },
+    "StoreKit reported a refund or revocation for Mobile Pro. All saved server profiles are preserved, and you can choose one Free server in the Server tab.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StoreKit reported a refund or revocation for Mobile Pro. All saved server profiles are preserved, and you can choose one Free server in the Server tab."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StoreKit informó un reembolso o revocación para Mobile Pro. Todos los perfiles guardados se conservan y puedes elegir un servidor gratuito en la pestaña Servidor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StoreKit 报告 Mobile Pro 已退款或撤销。所有已保存服务器配置均已保留，你可以在“服务器”标签页中选择一个免费服务器。"
+          }
+        }
+      }
+    },
+    "Sync non-sensitive server configuration across your Apple devices.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync non-sensitive server configuration across your Apple devices."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincroniza la configuración no sensible de servidores entre tus dispositivos Apple."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在你的 Apple 设备间同步非敏感服务器配置。"
+          }
+        }
+      }
+    },
+    "Thank you for supporting PurePT. Your one-time purchase remains honored across future price changes and Mobile Pro additions.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thank you for supporting PurePT. Your one-time purchase remains honored across future price changes and Mobile Pro additions."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gracias por apoyar a PurePT. Tu compra única sigue vigente ante futuros cambios de precio y nuevas funciones de Mobile Pro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "感谢支持 PurePT。你的一次性购买在未来调价及新增 Mobile Pro 功能时继续有效。"
+          }
+        }
+      }
+    },
+    "The App Store could not be reached (%@). Existing verified access is preserved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The App Store could not be reached (%@). Existing verified access is preserved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo conectar con App Store (%@). Se conserva el acceso verificado existente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 App Store（%@），已保留之前验证通过的访问权限。"
+          }
+        }
+      }
+    },
+    "The App Store could not be reached. Existing verified access is preserved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The App Store could not be reached. Existing verified access is preserved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo conectar con App Store. Se conserva el acceso verificado existente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 App Store，已保留之前验证通过的访问权限。"
+          }
+        }
+      }
+    },
+    "The App Store request failed. Please try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The App Store request failed. Please try again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La solicitud a App Store falló. Inténtalo de nuevo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store 请求失败，请重试。"
+          }
+        }
+      }
+    },
+    "The App Store transaction could not be verified (%@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The App Store transaction could not be verified (%@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar la transacción de App Store (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证 App Store 交易（%@）。"
+          }
+        }
+      }
+    },
+    "The App Store transaction could not be verified.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The App Store transaction could not be verified."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar la transacción de App Store."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证 App Store 交易。"
+          }
+        }
+      }
+    },
+    "The purchase was cancelled.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The purchase was cancelled."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compra fue cancelada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "购买已取消。"
+          }
+        }
+      }
+    },
+    "The purchase was interrupted (%@). PurePT will unlock automatically once the App Store finishes processing.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The purchase was interrupted (%@). PurePT will unlock automatically once the App Store finishes processing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compra se interrumpió (%@). PurePT se desbloqueará automáticamente cuando App Store termine de procesarla."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "购买已中断（%@）。App Store 处理完成后，PurePT 将自动解锁。"
+          }
+        }
+      }
+    },
+    "The purchase was interrupted before completing. PurePT will unlock automatically once the App Store finishes processing.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The purchase was interrupted before completing. PurePT will unlock automatically once the App Store finishes processing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compra se interrumpió antes de completarse. PurePT se desbloqueará automáticamente cuando App Store termine de procesarla."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "购买在完成前中断。App Store 处理完成后，PurePT 将自动解锁。"
+          }
+        }
+      }
+    },
+    "Track transfer progress from Live Activities and Home Screen widgets.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Track transfer progress from Live Activities and Home Screen widgets."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sigue el progreso de transferencias desde Actividades en directo y widgets."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过实时活动与主屏幕小组件跟踪传输进度。"
+          }
+        }
+      }
+    },
+    "Unlock Mobile Pro — %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock Mobile Pro — %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloquear Mobile Pro — %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁 Mobile Pro — %@"
+          }
+        }
+      }
+    },
+    "Unlock PurePT Mobile Pro once. No ads, no subscription, no mandatory cloud service, and no PurePT account. Launch purchases keep Pro after price changes and include future Mobile Pro additions.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock PurePT Mobile Pro once. No ads, no subscription, no mandatory cloud service, and no PurePT account. Launch purchases keep Pro after price changes and include future Mobile Pro additions."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloquea PurePT Mobile Pro una sola vez. Sin anuncios, sin suscripción, sin nube obligatoria y sin cuenta PurePT. Las compras de lanzamiento conservan Pro tras cambios de precio e incluyen futuras funciones Pro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一次购买永久解锁 PurePT Mobile Pro。无广告、无订阅、无强制云服务、无需 PurePT 账号。首发购买在调价后继续有效，并自动包含后续 Mobile Pro 新功能。"
+          }
+        }
+      }
+    },
+    "Upgrade to Pro": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upgrade to Pro"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizar a Pro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级至 Pro"
+          }
+        }
+      }
+    },
+    "View Pro Status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Pro Status"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver estado de Pro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看 Pro 状态"
+          }
+        }
+      }
+    },
+    "Your purchase is pending approval. PurePT Mobile Pro will unlock automatically once approved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your purchase is pending approval. PurePT Mobile Pro will unlock automatically once approved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu compra está pendiente de aprobación. PurePT Mobile Pro se desbloqueará automáticamente al aprobarse."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的购买正在等待批准。批准后 PurePT Mobile Pro 将自动解锁。"
+          }
+        }
+      }
+    },
+    "Your purchase is waiting for approval (for example Ask to Buy). PurePT will unlock automatically once approved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your purchase is waiting for approval (for example Ask to Buy). PurePT will unlock automatically once approved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu compra está esperando aprobación (por ejemplo, Solicitar la compra). PurePT se desbloqueará automáticamente cuando se apruebe."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的购买正在等待批准（例如“询问购买”）。批准后 PurePT 将自动解锁。"
           }
         }
       }

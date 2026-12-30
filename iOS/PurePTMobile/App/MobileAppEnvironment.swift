@@ -28,17 +28,16 @@ struct MobileCoreResourceStatus: Equatable, Sendable {
 struct MobileAppEnvironment: Sendable {
   static let stubBackendLaunchArgument = "--use-stub-backend"
   static let stubBackendEnvKey = "PUREPT_MOBILE_STUB_BACKEND"
-  static let proEntitlementLaunchArgument = "--mobile-pro"
-  static let proEntitlementEnvKey = "PUREPT_MOBILE_PRO"
 
   let store: PurePTStore
   let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   let transportFactory: @Sendable (ServerProfile) -> any RPCTransport
   let localNetworkProber: any LocalNetworkPermissionProbing
   let resourceChecker: @Sendable () -> MobileCoreResourceStatus
+  let proStoreClient: any MobileProStoreClient
+  let sharedEntitlementMirror: MobileProEntitlementMirror
   let usesStubBackendByDefault: Bool
   let syncGlobalLanguageMode: Bool
-  let initialPurchaseState: MobilePurchaseState?
 
   init(
     store: PurePTStore,
@@ -47,18 +46,20 @@ struct MobileAppEnvironment: Sendable {
       SingleServerProfileController.defaultTransport(for:),
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus,
+    proStoreClient: any MobileProStoreClient = StoreKitMobileProClient(),
+    sharedEntitlementMirror: MobileProEntitlementMirror = .disabled,
     usesStubBackendByDefault: Bool,
-    syncGlobalLanguageMode: Bool = false,
-    initialPurchaseState: MobilePurchaseState? = nil
+    syncGlobalLanguageMode: Bool = false
   ) {
     self.store = store
     self.backendFactory = backendFactory
     self.transportFactory = transportFactory
     self.localNetworkProber = localNetworkProber
     self.resourceChecker = resourceChecker
+    self.proStoreClient = proStoreClient
+    self.sharedEntitlementMirror = sharedEntitlementMirror
     self.usesStubBackendByDefault = usesStubBackendByDefault
     self.syncGlobalLanguageMode = syncGlobalLanguageMode
-    self.initialPurchaseState = initialPurchaseState
   }
 
   /// Builds a `SingleServerProfileController` wired to this environment's store and transports.
@@ -99,25 +100,31 @@ struct MobileAppEnvironment: Sendable {
   /// Builds the live environment, or switches to stub mode when launch flags request it.
   static func live(
     processArguments: [String] = ProcessInfo.processInfo.arguments,
-    environment: [String: String] = ProcessInfo.processInfo.environment
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    groupContainer: (String) -> URL? = {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+    },
+    makeMirror: (String) -> MobileProEntitlementMirror = MobileProEntitlementMirror.suite
   ) -> MobileAppEnvironment {
-    let proOverride: MobilePurchaseState? =
-      (processArguments.contains(proEntitlementLaunchArgument)
-        || environment[proEntitlementEnvKey] == "1") ? .pro : nil
     if processArguments.contains(stubBackendLaunchArgument)
       || environment[stubBackendEnvKey] == "1"
     {
-      return .stub(initialPurchaseState: proOverride)
+      return .stub()
     }
+    // iOS cannot enumerate signing entitlements. Only use a suite the host can access.
+    let group = PurePTStore.resolveAppGroupIdentifier(environment: environment)
+    let mirror: MobileProEntitlementMirror =
+      groupContainer(group) == nil ? .disabled : makeMirror(group)
     return MobileAppEnvironment(
       store: PurePTStore(userDefaults: .standard, credentialStore: KeychainCredentialStore()),
       backendFactory: { profile in TorrentBackendFactory.makeBackend(profile: profile) },
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: SystemLocalNetworkPermissionProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
+      proStoreClient: StoreKitMobileProClient(),
+      sharedEntitlementMirror: mirror,
       usesStubBackendByDefault: false,
-      syncGlobalLanguageMode: true,
-      initialPurchaseState: proOverride
+      syncGlobalLanguageMode: true
     )
   }
 
@@ -131,7 +138,8 @@ struct MobileAppEnvironment: Sendable {
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus =
       MobileCoreResourceStatus.checkLive,
-    initialPurchaseState: MobilePurchaseState? = nil
+    proStoreClient: any MobileProStoreClient = StubMobileProStoreClient(),
+    sharedEntitlementMirror: MobileProEntitlementMirror = .disabled
   ) -> MobileAppEnvironment {
     MobileAppEnvironment(
       store: store,
@@ -139,9 +147,10 @@ struct MobileAppEnvironment: Sendable {
       transportFactory: SingleServerProfileController.defaultTransport(for:),
       localNetworkProber: localNetworkProber,
       resourceChecker: resourceChecker,
+      proStoreClient: proStoreClient,
+      sharedEntitlementMirror: sharedEntitlementMirror,
       usesStubBackendByDefault: true,
-      syncGlobalLanguageMode: false,
-      initialPurchaseState: initialPurchaseState
+      syncGlobalLanguageMode: false
     )
   }
 }
