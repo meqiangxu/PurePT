@@ -1334,6 +1334,62 @@ public enum ServerConnectionListImporter: Sendable {
     )
   }
 
+  /// Validation failure reason for a saved server download directory preset.
+  public enum DirectoryPresetValidationError: LocalizedError, Equatable, Sendable {
+    /// Input is empty or contains only whitespace.
+    case empty
+    /// Input contains ASCII or Unicode control characters.
+    case containsControlCharacters
+    /// Input contains a URL scheme delimiter.
+    case urlNotAllowed
+    /// Input is not a valid absolute POSIX, Windows drive, or UNC directory path.
+    case notAbsolutePath
+    /// Input contains a parent-directory traversal segment.
+    case containsTraversalSegment
+
+    /// Localized explanation suitable for inline editor and import validation errors.
+    public var errorDescription: String? {
+      switch self {
+      case .empty:
+        return L10n.string("Directory preset cannot be empty.")
+      case .containsControlCharacters:
+        return L10n.string("Directory preset cannot contain control characters.")
+      case .urlNotAllowed:
+        return L10n.string("Directory preset cannot be a URL.")
+      case .notAbsolutePath:
+        return L10n.string("Directory preset must be an absolute path.")
+      case .containsTraversalSegment:
+        return L10n.string("Directory preset cannot contain '..' path traversal segments.")
+      }
+    }
+  }
+
+  /// Validates and normalizes a single saved directory preset path.
+  public static func validateDirectoryPreset(
+    _ rawPath: String
+  ) -> Result<String, DirectoryPresetValidationError> {
+    if containsControlCharacters(rawPath) {
+      return .failure(.containsControlCharacters)
+    }
+    if rawPath.contains("://") {
+      return .failure(.urlNotAllowed)
+    }
+    guard let trimmed = DownloadDirectoryCatalog.normalizePath(rawPath) else {
+      return .failure(.empty)
+    }
+    if let safePath = ImportRoutingResolver.validatePathSafety(rawPath) {
+      return .success(safePath)
+    }
+    let segments = trimmed.unicodeScalars.split(
+      omittingEmptySubsequences: true,
+      whereSeparator: { $0 == "/" || $0 == "\\" }
+    )
+    if segments.contains(where: { $0.elementsEqual("..".unicodeScalars) }) {
+      return .failure(.containsTraversalSegment)
+    }
+    return .failure(.notAbsolutePath)
+  }
+
   private static func parseDirectoryPresets(
     rawValue: Any?,
     field: String,
@@ -1363,56 +1419,19 @@ public enum ServerConnectionListImporter: Sendable {
         )
         continue
       }
-      if containsControlCharacters(rawPath) {
+      switch validateDirectoryPreset(rawPath) {
+      case .success(let normalized):
+        if seen.insert(normalized).inserted {
+          results.append(normalized)
+        }
+      case .failure(let error):
         errors.append(
           ServerConnectionFieldError(
             field: itemField,
-            message: L10n.string("Directory preset cannot contain control characters.")
+            message: error.errorDescription
+              ?? L10n.string("Directory preset must be an absolute path.")
           )
         )
-        continue
-      }
-      if rawPath.contains("://") {
-        errors.append(
-          ServerConnectionFieldError(
-            field: itemField,
-            message: L10n.string("Directory preset cannot be a URL.")
-          )
-        )
-        continue
-      }
-      guard let normalized = DownloadDirectoryCatalog.normalizePath(rawPath) else {
-        errors.append(
-          ServerConnectionFieldError(
-            field: itemField,
-            message: L10n.string("Directory preset cannot be empty.")
-          )
-        )
-        continue
-      }
-      let isAbsolutePOSIX = normalized.hasPrefix("/")
-      let isAbsoluteWindows = isWindowsAbsolutePath(normalized)
-      guard isAbsolutePOSIX || isAbsoluteWindows else {
-        errors.append(
-          ServerConnectionFieldError(
-            field: itemField,
-            message: L10n.string("Directory preset must be an absolute path.")
-          )
-        )
-        continue
-      }
-      let segments = normalized.split(whereSeparator: { $0 == "/" || $0 == "\\" })
-      guard !segments.contains("..") else {
-        errors.append(
-          ServerConnectionFieldError(
-            field: itemField,
-            message: L10n.string("Directory preset cannot contain '..' path traversal segments.")
-          )
-        )
-        continue
-      }
-      if seen.insert(normalized).inserted {
-        results.append(normalized)
       }
     }
     return results
@@ -1513,16 +1532,6 @@ public enum ServerConnectionListImporter: Sendable {
 
   private static func containsControlCharacters(_ text: String) -> Bool {
     text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
-  }
-
-  private static func isWindowsAbsolutePath(_ path: String) -> Bool {
-    let chars = Array(path)
-    if chars.count >= 3, chars[0].isASCII && chars[0].isLetter, chars[1] == ":",
-      chars[2] == "\\" || chars[2] == "/"
-    {
-      return true
-    }
-    return path.hasPrefix("\\\\")
   }
 
   private static func percentEncodeIPv6ZoneIfNeeded(_ rawURL: String) -> String {

@@ -228,10 +228,19 @@ extension AppState {
     var normalizedPresets: [String] = []
     var seenPresets: Set<String> = []
     for rawPreset in downloadDirPresets {
-      if let normalized = DownloadDirectoryCatalog.normalizePath(rawPreset),
-        seenPresets.insert(normalized).inserted
-      {
-        normalizedPresets.append(normalized)
+      switch ServerConnectionListImporter.validateDirectoryPreset(rawPreset) {
+      case .success(let normalized):
+        if seenPresets.insert(normalized).inserted {
+          normalizedPresets.append(normalized)
+        }
+      case .failure(let error):
+        let detail = error.errorDescription ?? error.localizedDescription
+        return ServerConnectionImportRowResult(
+          rowIndex: 0,
+          displayName: validDraft.name.isEmpty ? validDraft.host : validDraft.name,
+          redactedEndpoint: nil,
+          outcome: .failed(reason: SensitiveTextRedactor.redactSensitiveText(detail))
+        )
       }
     }
 
