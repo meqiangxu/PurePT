@@ -32,6 +32,16 @@ Lightweight, zero-dependency Manifest V3 browser companion for **Chrome / Edge /
 
 ## Installation
 
+### Chrome Web Store *(Recommended for Chrome / Edge / Brave / Arc)*
+
+Install **PurePT Companion** directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf)** (Extension ID: `implfiiaeamihllldkipcnbindfglmdf`).
+
+To enable optional local Native Messaging handoff & duplicate checks (`python3` stdlib):
+
+```bash
+./Extensions/Browser/native-host/install_native_host.sh --extension-id implfiiaeamihllldkipcnbindfglmdf
+```
+
 ### Chrome / Edge / Brave / Arc (Unpacked)
 
 1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`).

@@ -16,6 +16,8 @@
   <a href="https://github.com/meqiangxu/PurePT/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/meqiangxu/PurePT/ci.yml?label=CI&style=flat&labelColor=18181B&color=10B981" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-27272A?style=flat&labelColor=18181B" alt="MIT License" /></a>
   <a href="https://github.com/sponsors/meqiangxu"><img src="https://img.shields.io/badge/Sponsor-GitHub-DB2777?style=flat&labelColor=18181B&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
+  <a href="https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Companion-27272A?style=flat&labelColor=18181B&logo=googlechrome&logoColor=white" alt="Chrome Web Store" /></a>
+  <a href="https://www.raycast.com/qiangxu2/purept"><img src="https://img.shields.io/badge/Raycast%20Store-PurePT-27272A?style=flat&labelColor=18181B&logo=raycast&logoColor=FF6363" alt="Raycast Store" /></a>
   <a href="https://www.tensorblock.co/mcp/servers/github-meqiangxu-purept-994e03d8"><img src="https://mcp-index.tensorblock.co/v1/servers/github-meqiangxu-purept-994e03d8/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
@@ -159,8 +161,8 @@ Download `PurePT-<version>.dmg` (or `.zip`) from **[GitHub Releases](https://git
         <li><b>PT RSS Watcher</b> — Keychain-only feed URLs, keyword/regex + size rules, first-poll baseline, and PT Safe Mode gating.</li>
         <li><b>PT Torrent Creator (<kbd>⌘</kbd> <kbd>N</kbd>)</b> — Native <code>.torrent</code> builder with BEP 27 <code>private=1</code> default, chunked SHA-1 hashing, and instant-seed handoff.</li>
         <li><b>Push &amp; Webhooks</b> — Bark, Telegram, ntfy, Pushover &amp; Generic Webhook (WeCom, Feishu, DingTalk, Discord, Home Assistant) with redacted payloads.</li>
-        <li><b>Browser Extension &amp; macOS</b> — Chrome/Edge/Arc &amp; Safari <a href="Extensions/Browser/README.md">companion extension</a>, Watch Folder, Shortcuts/App Intents, <code>purept://</code> URLs, EN/ES/中文 UI, and Sparkle 2 updates.</li>
-        <li><b>MCP Server, CLI, Raycast &amp; WidgetKit</b> — Local stdio <code>purept-mcp</code> server (Claude Desktop, Cursor, Codex), scriptable <code>purept</code> CLI, 5-command <a href="Extensions/Raycast/README.md">Raycast extension</a>, and provisioned <a href="Extensions/Widget/README.md">macOS WidgetKit</a> status widget. See <a href="#developer-guide">Developer Guide</a>.</li>
+        <li><b>Browser Extension &amp; macOS</b> — <a href="https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf">Chrome Web Store</a> / Edge / Arc &amp; Safari <a href="Extensions/Browser/README.md">companion extension</a>, Watch Folder, Shortcuts/App Intents, <code>purept://</code> URLs, EN/ES/中文 UI, and Sparkle 2 updates.</li>
+        <li><b>MCP Server, CLI, Raycast &amp; WidgetKit</b> — Local stdio <code>purept-mcp</code> server (Claude Desktop, Cursor, Codex), scriptable <code>purept</code> CLI, 5-command <a href="https://www.raycast.com/qiangxu2/purept">Raycast Store</a> (<a href="Extensions/Raycast/README.md">docs</a>), and provisioned <a href="Extensions/Widget/README.md">macOS WidgetKit</a> status widget. See <a href="#developer-guide">Developer Guide</a>.</li>
       </ul>
     </td>
   </tr>
