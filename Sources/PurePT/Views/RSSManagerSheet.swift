@@ -72,6 +72,9 @@ struct RSSManagerSheet: View {
   @State private var settingsPollInterval: Int = RSSFeed.defaultPollIntervalMinutes
   @State private var settingsIsEnabled: Bool = true
   @State private var loadedSettingsFeedID: UUID?
+  @State private var inspectedSource: RSSFeedSourceVerification?
+  @State private var inspectedSourceFeedID: UUID?
+  @State private var sourceInspectionError: String?
   @State private var evaluatedItems: [RSSItemEvaluation] = []
 
   private var selectedFeed: RSSFeed? {
@@ -282,6 +285,12 @@ struct RSSManagerSheet: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
 
+      if appState.restoreSafetyHold.isRSSFeedHeld(feed.id) {
+        Text(L10n.string("Paused after restore"))
+          .font(.caption2.weight(.medium))
+          .foregroundStyle(.orange)
+      }
+
       Text(
         L10n.format(
           "%lld rules · every %lld min",
@@ -324,6 +333,32 @@ struct RSSManagerSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+
+        if appState.restoreSafetyHold.hasPendingRSSFeedURLReentry(feed.id) {
+          HStack(spacing: 8) {
+            Image(systemName: "hand.raised.fill")
+              .foregroundStyle(.orange)
+            Text(
+              L10n.string(
+                "Paused after restore. Re-enter the feed URL or inspect and confirm the saved "
+                  + "source before polling."
+              )
+            )
+            .font(.caption)
+            .lineLimit(2)
+            Spacer()
+            if selectedTab != .settings {
+              Button(L10n.string("Review Source")) {
+                selectedTab = .settings
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 6)
+          .background(Color.orange.opacity(0.1))
+        }
 
         if let error = feed.lastErrorMessage, !error.isEmpty {
           HStack(spacing: 8) {
@@ -393,7 +428,7 @@ struct RSSManagerSheet: View {
         } label: {
           Label("Fetch & Preview", systemImage: "arrow.clockwise")
         }
-        .disabled(isBusy)
+        .disabled(isBusy || appState.restoreSafetyHold.hasPendingRSSFeedURLReentry(feed.id))
 
         Button {
           Task { await appState.pollRSSFeed(id: feed.id) }
@@ -405,7 +440,7 @@ struct RSSManagerSheet: View {
         Button("Mark All Seen") {
           appState.markAllRSSItemsSeen(forFeedID: feed.id)
         }
-        .disabled(allEvaluations.isEmpty)
+        .disabled(allEvaluations.isEmpty || appState.restoreSafetyHold.isRSSFeedHeld(feed.id))
 
         Spacer()
 
@@ -629,6 +664,61 @@ struct RSSManagerSheet: View {
 
   private func settingsTab(for feed: RSSFeed) -> some View {
     Form {
+      if appState.restoreSafetyHold.hasPendingRSSFeedURLReentry(feed.id) {
+        Section(L10n.string("Post-restore source review")) {
+          Text(
+            L10n.string(
+              "Paused after restore. Re-enter the feed URL below and save, or inspect and "
+                + "confirm the saved local Keychain source."
+            )
+          )
+          .font(.caption)
+          .foregroundStyle(.orange)
+          if let inspectedSource, inspectedSourceFeedID == feed.id {
+            Text(verbatim: inspectedSource.redactedURLPreview)
+              .font(.caption.monospaced())
+            Text(
+              L10n.format("Source fingerprint: %@", inspectedSource.shortFingerprint)
+            )
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+          }
+          if let sourceInspectionError, inspectedSourceFeedID == feed.id {
+            Text(sourceInspectionError)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          HStack(spacing: 8) {
+            Button(L10n.string("Inspect Stored Source")) {
+              inspectStoredSource(for: feed.id)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            if let inspectedSource,
+              inspectedSourceFeedID == feed.id,
+              !appState.restoreSafetyHold.holdAllAfterCorruptState
+            {
+              Button(L10n.string("Confirm Stored Source")) {
+                if appState.confirmRestoredRSSFeedSource(
+                  id: feed.id,
+                  expectedFingerprint: inspectedSource.fingerprint
+                ) {
+                  clearInspectedSource()
+                } else {
+                  clearInspectedSource()
+                  sourceInspectionError = L10n.string(
+                    "The stored RSS feed URL could not be confirmed. Inspect it again."
+                  )
+                  inspectedSourceFeedID = feed.id
+                }
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+          }
+        }
+      }
+
       Section("Feed Configuration") {
         TextField("Feed Name", text: $settingsName)
 
@@ -674,13 +764,35 @@ struct RSSManagerSheet: View {
     .formStyle(.grouped)
   }
 
+  private func clearInspectedSource() {
+    inspectedSource = nil
+    inspectedSourceFeedID = nil
+    sourceInspectionError = nil
+  }
+
+  private func inspectStoredSource(for feedID: UUID) {
+    do {
+      inspectedSource = try appState.loadRSSFeedSourceVerification(for: feedID)
+      inspectedSourceFeedID = feedID
+      sourceInspectionError = nil
+    } catch {
+      inspectedSource = nil
+      inspectedSourceFeedID = feedID
+      sourceInspectionError = SensitiveTextRedactor.redactSensitiveText(
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      )
+    }
+  }
+
   private func syncSettingsDraftIfNeeded() {
     guard let feed = selectedFeed else {
       loadedSettingsFeedID = nil
+      clearInspectedSource()
       return
     }
     guard loadedSettingsFeedID != feed.id else { return }
     loadedSettingsFeedID = feed.id
+    clearInspectedSource()
     settingsName = feed.name
     settingsURL.text = ""
     settingsPollInterval = feed.pollIntervalMinutes

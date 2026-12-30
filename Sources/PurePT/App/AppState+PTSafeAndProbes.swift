@@ -10,17 +10,27 @@ extension AppState {
     announceIfChanged: Bool = true,
     requireConnected: Bool = true
   ) async -> Bool {
+    await enforcePTSafeModeWithSession(
+      announceIfChanged: announceIfChanged,
+      requireConnected: requireConnected
+    ).isSafe
+  }
+
+  func enforcePTSafeModeWithSession(
+    announceIfChanged: Bool = true,
+    requireConnected: Bool = true
+  ) async -> (isSafe: Bool, session: SessionConfig?) {
     if requireConnected {
-      guard connectionState.isConnected else { return false }
+      guard connectionState.isConnected else { return (false, nil) }
     }
     let epoch = connectionEpoch
     let sessionGenAtStart = sessionConfigGeneration
-    guard await syncClientProfileIfNeeded(for: epoch) else { return false }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return (false, nil) }
     do {
       let currentConfig = try await withBoundClient(for: epoch) { client in
         try await client.getSession()
       }
-      guard epoch == connectionEpoch else { return false }
+      guard epoch == connectionEpoch else { return (false, nil) }
       var didChangeConfig = false
       if sessionGenAtStart == sessionConfigGeneration {
         didChangeConfig = (sessionConfig != currentConfig)
@@ -35,11 +45,11 @@ extension AppState {
         try await withBoundClient(for: epoch) { client in
           try await client.enforcePTSafeMode()
         }
-        guard epoch == connectionEpoch else { return false }
+        guard epoch == connectionEpoch else { return (false, nil) }
         let verified = try await withBoundClient(for: epoch) { client in
           try await client.getSession()
         }
-        guard epoch == connectionEpoch else { return false }
+        guard epoch == connectionEpoch else { return (false, nil) }
         if mutationGen == sessionConfigGeneration {
           if sessionConfig != verified {
             didChangeConfig = true
@@ -70,16 +80,16 @@ extension AppState {
             )
           }
         }
-        return verified.isPTSafe
+        return (verified.isPTSafe, verified)
       }
       if didChangeConfig {
         publishWidgetSnapshotIfNeeded(forceImmediate: true)
       }
-      return true
+      return (true, currentConfig)
     } catch {
-      guard epoch == connectionEpoch else { return false }
+      guard epoch == connectionEpoch else { return (false, nil) }
       if Self.isCancellationOrProfileChange(error) {
-        return false
+        return (false, nil)
       }
       recordRPCError(error)
       if announceIfChanged {
@@ -89,15 +99,24 @@ extension AppState {
           style: .error
         )
       }
-      return false
+      return (false, nil)
     }
   }
 
   func verifyOrEnforcePTSafeModeForActiveTransfer(epoch: Int) async -> Bool {
-    guard ptSafeModeEnabled else { return true }
-    let isSafe = await enforcePTSafeModeIfNeeded(announceIfChanged: false, requireConnected: false)
-    guard epoch == connectionEpoch else { return false }
-    return isSafe
+    await verifyOrEnforcePTSafeModeForActiveTransferWithSession(epoch: epoch).isSafe
+  }
+
+  func verifyOrEnforcePTSafeModeForActiveTransferWithSession(
+    epoch: Int
+  ) async -> (isSafe: Bool, session: SessionConfig?) {
+    guard ptSafeModeEnabled else { return (true, nil) }
+    let result = await enforcePTSafeModeWithSession(
+      announceIfChanged: false,
+      requireConnected: false
+    )
+    guard epoch == connectionEpoch else { return (false, nil) }
+    return result
   }
 
   func blockedResumeNoticeMessage() -> String {

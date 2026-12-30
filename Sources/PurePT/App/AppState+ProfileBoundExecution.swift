@@ -307,6 +307,7 @@ extension AppState {
       throw error
     }
 
+    let requestedLabels = TorrentLabelUtility.normalizeList(plan.labels)
     let ptSafeRequired = !plan.paused && ptSafeModeEnabled
     let enforcementCheck = canEnforceSafety == nil ? boundCheck : boundSafetyCheck
     let targetSession: SessionConfig?
@@ -321,7 +322,7 @@ extension AppState {
         try throwBlockedRoutedAdd(unsafeProtocols: verified.unsafeProtocols)
       }
       targetSession = verified
-    } else if liveProfile.engine == .transmission && !plan.labels.isEmpty {
+    } else if liveProfile.engine == .transmission && !requestedLabels.isEmpty {
       targetSession = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
         backend in
         try await BackendProfileBinding.withSubmissionCheck(boundCheck) {
@@ -362,10 +363,10 @@ extension AppState {
 
     let targetSupportsLabels = targetSession?.supportsLabels ?? true
     let targetSupportsLabelsOnAdd = targetSession?.supportsLabelsOnAdd ?? true
-    let normalizedLabels =
-      targetSupportsLabels ? TorrentLabelUtility.normalizeList(plan.labels) : []
+    let normalizedLabels = targetSupportsLabels ? requestedLabels : []
     let addLabels = targetSupportsLabelsOnAdd ? normalizedLabels : []
     let pendingLabels = targetSupportsLabelsOnAdd ? [] : normalizedLabels
+    let droppedLabels = targetSupportsLabels ? [] : requestedLabels
 
     let targetSupportsCategories = liveProfile.capabilities.supportsCategories
     let addCategory =
@@ -488,6 +489,32 @@ extension AppState {
             displayName,
             serverName,
             SensitiveTextRedactor.redactSensitiveText(rawDetail)
+          ),
+          style: .warning
+        )
+      }
+    } else if !droppedLabels.isEmpty {
+      let redactedLabels = SensitiveTextRedactor.redactSensitiveText(
+        droppedLabels.joined(separator: ", ")
+      )
+      if let rpcVersion = targetSession?.rpcVersion, rpcVersion > 0 {
+        showNotice(
+          L10n.format(
+            "Added %@ to %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@",
+            displayName,
+            serverName,
+            rpcVersion,
+            redactedLabels
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Added %@ to %@, but labels were skipped (requires RPC v16+): %@",
+            displayName,
+            serverName,
+            redactedLabels
           ),
           style: .warning
         )
