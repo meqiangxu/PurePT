@@ -113,6 +113,7 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case batchTrackerReplace(Set<TorrentID>)
   case batchHistory
   case fleetBatchAction
+  case multiServerImportReview
   case removal(PendingRemovalRequest)
   case pauseConfirmation(PendingPauseConfirmation)
   case quickSwitcher

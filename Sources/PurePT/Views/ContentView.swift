@@ -270,6 +270,21 @@ struct ContentView: View {
         .interactiveDismissDisabled(appState.isFleetBatchRunning)
     }
     .sheet(
+      isPresented: $state.isMultiServerImportSheetPresented,
+      onDismiss: {
+        appState.dismissMultiServerImportSheet()
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      MultiServerImportReviewSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .interactiveDismissDisabled(appState.isMultiServerImportExecuting)
+    }
+    .sheet(
       isPresented: $state.isUpdateSheetPresented,
       onDismiss: {
         Task { @MainActor in
