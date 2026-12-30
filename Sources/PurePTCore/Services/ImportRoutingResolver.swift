@@ -383,7 +383,9 @@ public struct ImportRoutingPlan: Equatable, Sendable {
     guard case .ready(let freshPlan) = freshDecision else { return false }
     let destinationMatches: Bool
     if downloadDirSource == .sessionDefault {
-      destinationMatches = freshPlan.downloadDirSource == .sessionDefault
+      destinationMatches =
+        freshPlan.downloadDirSource == .sessionDefault
+        && (downloadDir == nil || freshPlan.downloadDir == downloadDir)
     } else {
       destinationMatches =
         freshPlan.downloadDirSource == downloadDirSource

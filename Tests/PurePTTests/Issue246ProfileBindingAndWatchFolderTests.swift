@@ -682,7 +682,12 @@ struct Issue246ProfileBindingAndWatchFolderTests {
       throw error
     }
 
-    let unsafeConfig = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+    let unsafeConfig = SessionConfig(
+      downloadDir: state.sessionConfig?.downloadDir ?? "/downloads",
+      dhtEnabled: true,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
     state.applyExternalSessionConfig(unsafeConfig)
     await addGate.release()
     await watchTask.value
