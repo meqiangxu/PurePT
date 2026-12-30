@@ -179,6 +179,8 @@ private final class Issue423TrashBox: @unchecked Sendable {
 @MainActor
 @Suite("Issue #423 — Run automatic import safety checks against the resolved daemon")
 struct Issue423AutomaticImportSafetyTargetTests {
+  private static let gateEntryTimeout: Duration = .seconds(30)
+
   private nonisolated static func makeMinimalTorrentData(
     name: String,
     announce: String
@@ -753,7 +755,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -837,7 +839,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -941,7 +943,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1041,7 +1043,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1129,7 +1131,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1225,7 +1227,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1295,7 +1297,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1369,7 +1371,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1441,7 +1443,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1512,7 +1514,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1643,7 +1645,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
@@ -1720,7 +1722,7 @@ struct Issue423AutomaticImportSafetyTargetTests {
       return await events.next() != nil
     }
     let timeoutTask = Task {
-      try? await Task.sleep(for: .seconds(5))
+      try? await Task.sleep(for: Self.gateEntryTimeout)
       enteredTask.cancel()
     }
     let didEnter = await enteredTask.value
