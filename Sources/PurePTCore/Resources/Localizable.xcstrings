@@ -1343,6 +1343,28 @@
         }
       }
     },
+    "%lld RSS feed(s) remain paused until you re-enter the URL or inspect and confirm the saved source in RSS Manager.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld RSS feed(s) remain paused until you re-enter the URL or inspect and confirm the saved source in RSS Manager."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld fuente(s) RSS permanecen en pausa hasta que vuelva a introducir la URL o inspeccione y confirme el origen guardado en el Gestor RSS."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个 RSS 订阅源仍保持暂停，直到您在 RSS 管理器中重新输入 URL 或检查并确认已保存的订阅源。"
+          }
+        }
+      }
+    },
     "%lld Seeding": {
       "localizations": {
         "en": {
@@ -10887,6 +10909,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认移除"
+          }
+        }
+      }
+    },
+    "Confirm Stored Source": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Stored Source"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmar origen guardado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认已保存的订阅源"
           }
         }
       }
@@ -22947,6 +22991,28 @@
         }
       }
     },
+    "Inspect Stored Source": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Stored Source"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspeccionar origen guardado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查已保存的订阅源"
+          }
+        }
+      }
+    },
     "IP address \"%@\" cannot use domain suffix matching. Use Exact matching instead.": {
       "localizations": {
         "en": {
@@ -30955,6 +31021,72 @@
         }
       }
     },
+    "Paused after restore": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras restaurar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停"
+          }
+        }
+      }
+    },
+    "Paused after restore. Re-enter the feed URL below and save, or inspect and confirm the saved local Keychain source.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore. Re-enter the feed URL below and save, or inspect and confirm the saved local Keychain source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras restaurar. Vuelva a introducir la URL de la fuente abajo y guarde, o inspeccione y confirme el origen local guardado en el Llavero."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停。请在下方重新输入订阅源 URL 并保存，或检查并确认本地钥匙串中已保存的订阅源。"
+          }
+        }
+      }
+    },
+    "Paused after restore. Re-enter the feed URL or inspect and confirm the saved source before polling.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused after restore. Re-enter the feed URL or inspect and confirm the saved source before polling."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En pausa tras restaurar. Vuelva a introducir la URL de la fuente o inspeccione y confirme el origen guardado antes de consultar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后已暂停。在轮询前，请重新输入订阅源 URL 或检查并确认已保存的订阅源。"
+          }
+        }
+      }
+    },
     "PEX (Peer Exchange)": {
       "localizations": {
         "en": {
@@ -30995,6 +31127,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "PEX（pex-enabled）"
+          }
+        }
+      }
+    },
+    "Post-restore source review": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Post-restore source review"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisión del origen tras restaurar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后订阅源核查"
           }
         }
       }
@@ -35483,6 +35637,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "分享率 %@"
+          }
+        }
+      }
+    },
+    "Review Source": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review Source"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar origen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核查订阅源"
           }
         }
       }
@@ -43253,6 +43429,28 @@
         }
       }
     },
+    "Source fingerprint: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source fingerprint: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Huella del origen: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅源指纹：%@"
+          }
+        }
+      }
+    },
     "Source Payload": {
       "localizations": {
         "en": {
@@ -45647,6 +45845,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "此设备无法验证服务器的 TLS 证书。"
+          }
+        }
+      }
+    },
+    "The stored RSS feed URL changed before confirmation. Inspect it again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The stored RSS feed URL changed before confirmation. Inspect it again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La URL de la fuente RSS guardada cambió antes de confirmarla. Inspecciónela de nuevo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的 RSS 订阅源 URL 在确认前发生了变化。请重新检查。"
+          }
+        }
+      }
+    },
+    "The stored RSS feed URL could not be confirmed. Inspect it again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The stored RSS feed URL could not be confirmed. Inspect it again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo confirmar la URL de la fuente RSS guardada. Inspecciónela de nuevo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认已保存的 RSS 订阅源 URL。请重新检查。"
           }
         }
       }

@@ -698,6 +698,17 @@ struct SettingsBackupAppStateTests {
       "Restore settings…",
       "Restore Settings from Backup…",
       "Post-restore safety hold active",
+      "Paused after restore",
+      "Paused after restore. Re-enter the feed URL or inspect and confirm the saved "
+        + "source before polling.",
+      "Review Source",
+      "Post-restore source review",
+      "Paused after restore. Re-enter the feed URL below and save, or inspect and "
+        + "confirm the saved local Keychain source.",
+      "Inspect Stored Source",
+      "Confirm Stored Source",
+      "The stored RSS feed URL changed before confirmation. Inspect it again.",
+      "The stored RSS feed URL could not be confirmed. Inspect it again.",
     ]
     for mode in [
       AppLanguageMode.english, AppLanguageMode.spanish, AppLanguageMode.simplifiedChinese,
@@ -707,6 +718,14 @@ struct SettingsBackupAppStateTests {
           let localized = L10n.string(key)
           #expect(!localized.isEmpty)
         }
+        #expect(!L10n.format("Source fingerprint: %@", "abcdef123456").isEmpty)
+        #expect(
+          !L10n.format(
+            "%lld RSS feed(s) remain paused until you re-enter the URL or inspect and confirm "
+              + "the saved source in RSS Manager.",
+            Int64(2)
+          ).isEmpty
+        )
       }
     }
   }
@@ -3579,5 +3598,708 @@ struct SettingsBackupAppStateTests {
     #expect(state.notificationsPush.credentialRevisions[channelC.id] == nil)
     #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
     #expect(try decodedSecrets(for: channelC.id) == expectedSecretsC)
+  }
+
+  private actor Issue493RSSHTTPTransport: RSSHTTPTransport {
+    private var requestedURLs: [String] = []
+    private var feedXMLByPasskey: [String: String] = [:]
+
+    func setFeedXML(_ xml: String, forPasskey passkey: String) {
+      feedXMLByPasskey[passkey] = xml
+    }
+
+    func requestedURLStrings() -> [String] {
+      requestedURLs
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = request.url ?? URL(fileURLWithPath: "/")
+      requestedURLs.append(url.absoluteString)
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+      let passkey =
+        components?.queryItems?.first(where: { $0.name == "passkey" })?.value ?? "unknown"
+      let xml = feedXMLByPasskey[passkey] ?? ""
+      let response =
+        HTTPURLResponse(
+          url: url, statusCode: 200, httpVersion: nil,
+          headerFields: ["Content-Type": "application/rss+xml"]
+        ) ?? URLResponse()
+      return (Data(xml.utf8), response)
+    }
+  }
+
+  private actor Issue493RPCTransport: RPCTransport {
+    private var addedHashes: [String] = []
+
+    func torrentAddCount() -> Int {
+      addedHashes.count
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = request.url ?? URL(fileURLWithPath: "/")
+      let body =
+        (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        ?? [:]
+      let method = body["method"] as? String ?? ""
+      let payload: [String: Any]
+      switch method {
+      case "session-get":
+        payload = [
+          "result": "success",
+          "arguments": [
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+          ],
+        ]
+      case "torrent-add":
+        let args = body["arguments"] as? [String: Any] ?? [:]
+        let filename = args["filename"] as? String ?? ""
+        addedHashes.append(filename)
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrent-added": [
+              "id": 100 + addedHashes.count,
+              "name": "Added.Release",
+              "hashString": String(format: "%040d", addedHashes.count),
+            ]
+          ],
+        ]
+      default:
+        payload = ["result": "success", "arguments": ["torrents": []]]
+      }
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+      return (data, response ?? URLResponse())
+    }
+  }
+
+  private func makeIssue493RSSXML(items: [(id: String, title: String, hash: String)]) -> String {
+    let entries = items.map { item in
+      """
+      <item>
+        <title>\(item.title)</title>
+        <guid>\(item.id)</guid>
+        <magnetURI>magnet:?xt=urn:btih:\(item.hash)</magnetURI>
+      </item>
+      """
+    }.joined(separator: "\n")
+    return """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0">
+        <channel>
+          <title>Tracker RSS</title>
+          \(entries)
+        </channel>
+      </rss>
+      """
+  }
+
+  private func makeRestoredTwoPasskeyFeedFixture(
+    scope: String,
+    tempDir: URL,
+    feedID: UUID,
+    secretA: String,
+    secretB: String,
+    profileCreds: InMemoryCredentialStore,
+    rssCreds: InMemoryCredentialStore,
+    rssTransport: Issue493RSSHTTPTransport,
+    rpcTransport: Issue493RPCTransport,
+    defaults: UserDefaults,
+    corruptOnlyFeed: RSSFeed? = nil
+  ) async throws -> (AppState, SettingsBackupStorage, URL, String, String) {
+    let profile = ServerProfile(
+      id: UUID(),
+      name: "Local Server",
+      host: "127.0.0.1",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "",
+      password: ""
+    )
+    let profileStore = PurePTStore(userDefaults: defaults, credentialStore: profileCreds)
+    try profileStore.upsertProfile(profile, credentialUpdate: .keep)
+    profileStore.setSelectedProfileID(profile.id)
+
+    let urlA = "https://tracker.example/rss.php?passkey=\(secretA)"
+    let urlB = "https://tracker.example/rss.php?passkey=\(secretB)"
+    let preview = SensitiveTextRedactor.redactTrackerURL(urlA)
+    #expect(preview == SensitiveTextRedactor.redactTrackerURL(urlB))
+    #expect(!preview.contains(secretA))
+    #expect(!preview.contains(secretB))
+
+    let ruleA = RSSFilterRule(
+      id: UUID(),
+      name: "Account A Rule",
+      isEnabled: true,
+      matchMode: .keywords,
+      includePattern: "AccountA",
+      excludePattern: "",
+      caseSensitive: false,
+      addPaused: false
+    )
+    let ruleB = RSSFilterRule(
+      id: UUID(),
+      name: "Account B Rule",
+      isEnabled: true,
+      matchMode: .keywords,
+      includePattern: "AccountB",
+      excludePattern: "",
+      caseSensitive: false,
+      addPaused: false
+    )
+
+    let backupFeed = BackupRSSFeed(
+      id: feedID,
+      name: "Shared Tracker",
+      redactedURLPreview: preview,
+      pollIntervalMinutes: 15,
+      isEnabled: true,
+      rules: [ruleA],
+      hadStoredFeedURL: true
+    )
+    let localFeed = RSSFeed(
+      id: feedID,
+      name: "Shared Tracker",
+      redactedURLPreview: preview,
+      pollIntervalMinutes: 15,
+      isEnabled: true,
+      rules: [ruleB],
+      seenItemKeys: ["already-seen-1"],
+      hasCompletedInitialBaseline: true
+    )
+
+    let rssFileURL = tempDir.appendingPathComponent("rss-\(scope).json")
+    let rssStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: AppState.Keys.rssFeeds,
+      credentialStore: rssCreds,
+      fileURL: rssFileURL
+    )
+    try rssCreds.savePassword(urlB, for: feedID)
+    var initialFeeds = [localFeed]
+    if let corruptOnlyFeed {
+      initialFeeds.append(corruptOnlyFeed)
+    }
+    try rssStore.saveFeeds(initialFeeds)
+    try rssStore.flush()
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups-\(scope)", isDirectory: true)
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.6.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [backupFeed],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: []
+    )
+    _ = try backupStorage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "AppPassword#493",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(backupStorage.activeArchiveURL())
+
+    let state = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: profileCreds,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: rssFileURL,
+      backupStorage: backupStorage
+    )
+    await state.waitForInitialRSSLoad()
+    state.connectionState = .connected
+    state.ptSafeModeEnabled = true
+
+    let previewResult = try await state.previewSettingsRestore(
+      at: archiveURL, password: "AppPassword#493"
+    ).get()
+    _ = try await state.commitSettingsRestore(
+      preview: previewResult,
+      conflictChoices: ["rss:\(feedID.uuidString)": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    return (state, backupStorage, rssFileURL, urlA, urlB)
+  }
+
+  private func waitForPendingRSSWrites(_ state: AppState, feedID: UUID) async throws {
+    let deadline = Date().addingTimeInterval(5)
+    while state.hasPendingRSSSave || state.hasPendingRSSURLReplacement(for: feedID) {
+      if Date() > deadline {
+        throw WaitTimeoutError(description: "Timed out waiting for RSS save completion.")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  private func waitForFailedRSSWrite(_ state: AppState) async throws {
+    let deadline = Date().addingTimeInterval(5)
+    while state.lastRSSPersistErrorMessage == nil {
+      if Date() > deadline {
+        throw WaitTimeoutError(description: "Timed out waiting for failed RSS save.")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  @Test("Same-UUID two-passkey RSS restore stays held across global enable and relaunch")
+  func sameUUIDTwoPasskeyRSSRestoreReentryFlow() async throws {
+    let tempDir = try makeTempDir("rss-493-reentry")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-reentry")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let secretA = "PASSKEY_ACCOUNT_A_9f8e7d6c"
+    let secretB = "PASSKEY_ACCOUNT_B_1a2b3c4d"
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+    let corruptOnlyFeed = RSSFeed(
+      id: UUID(),
+      name: "Other Feed",
+      redactedURLPreview: "https://other.example/rss",
+      pollIntervalMinutes: 15,
+      isEnabled: true
+    )
+
+    let (state, backupStorage, rssFileURL, urlA, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "reentry",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: secretA,
+      secretB: secretB,
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults,
+      corruptOnlyFeed: corruptOnlyFeed
+    )
+    defer { state.stopPolling() }
+
+    // Simulate corrupt-hold recovery also holding the unrelated feed (no URL reentry item).
+    state.restoreSafetyHold.heldRSSFeedIDs.insert(corruptOnlyFeed.id)
+    state.restoreSafetyHold.save(to: defaults)
+
+    #expect(state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!state.restoreSafetyHold.hasPendingRSSFeedURLReentry(corruptOnlyFeed.id))
+    #expect(state.releasableRestoredRSSFeedIDs == [corruptOnlyFeed.id])
+
+    // Global enable releases only the feed without pending URL reentry.
+    state.releaseAllRestoredRSSFeedsHold()
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(corruptOnlyFeed.id))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!state.canPollRSSFeed(id: feedID))
+
+    // Single release and summary dismissal must also refuse to clear the URL hold.
+    state.releaseRestoredRSSFeedHold(id: feedID)
+    state.dismissRestoreSafetyHoldSummaryIfCleared()
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(state.restoreSafetyHold.hasAnyActiveHold)
+
+    // Saving unrelated metadata with blank URL keeps the hold intact.
+    if let feed = state.rssFeeds.first(where: { $0.id == feedID }) {
+      var renamed = feed
+      renamed.name = "Shared Tracker Renamed"
+      #expect(state.saveRSSFeed(renamed, rawURL: ""))
+      try await waitForPendingRSSWrites(state, feedID: feedID)
+    }
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Relaunch preserves hold and blocks polling (zero HTTP requests).
+    let relaunched = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: profileCreds,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: rssFileURL,
+      backupStorage: backupStorage
+    )
+    defer { relaunched.stopPolling() }
+    await relaunched.waitForInitialRSSLoad()
+    relaunched.connectionState = .connected
+    relaunched.ptSafeModeEnabled = true
+
+    #expect(relaunched.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(await relaunched.pollRSSFeed(id: feedID) == nil)
+    await relaunched.pollAllEnabledRSSFeeds(dueOnly: false)
+    #expect(await rssTransport.requestedURLStrings().isEmpty)
+    #expect(await rpcTransport.torrentAddCount() == 0)
+
+    // A failed URL replacement keeps the hold active.
+    let feedForEdit = try #require(relaunched.rssFeeds.first(where: { $0.id == feedID }))
+    rssCreds.setForcedSaveError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    #expect(relaunched.saveRSSFeed(feedForEdit, rawURL: urlA))
+    try await waitForFailedRSSWrite(relaunched)
+    rssCreds.setForcedSaveError(nil)
+    #expect(relaunched.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+
+    // Re-entering account A's URL commits and releases the hold while preserving seen keys.
+    #expect(relaunched.saveRSSFeed(feedForEdit, rawURL: urlA))
+    try await waitForPendingRSSWrites(relaunched, feedID: feedID)
+    #expect(!relaunched.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(!relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!relaunched.restoreSafetyHold.hasAnyActiveHold)
+    let afterReentry = try #require(relaunched.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(afterReentry.seenItemKeys.contains("already-seen-1"))
+    #expect(!afterReentry.hasCompletedInitialBaseline)
+
+    // First poll establishes baseline from account A (zero adds), preserving seen keys.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (id: "a-base", title: "AccountA.Baseline", hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+      ]),
+      forPasskey: secretA
+    )
+    let poll1 = try #require(await relaunched.pollRSSFeed(id: feedID))
+    #expect(poll1.addedCount == 0)
+    #expect(await rpcTransport.torrentAddCount() == 0)
+    let afterPoll1 = try #require(relaunched.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(afterPoll1.seenItemKeys.contains("already-seen-1"))
+    #expect(afterPoll1.seenItemKeys.count == 2)
+    #expect(afterPoll1.hasCompletedInitialBaseline)
+
+    // Second poll after baseline auto-adds new item from account A under A's rule.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (
+          id: "a-base", title: "AccountA.Baseline", hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ),
+        (id: "a-new", title: "AccountA.New.Item", hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+      ]),
+      forPasskey: secretA
+    )
+    let poll2 = try #require(await relaunched.pollRSSFeed(id: feedID))
+    #expect(poll2.addedCount == 1)
+    #expect(await rpcTransport.torrentAddCount() == 1)
+    let requested = await rssTransport.requestedURLStrings()
+    #expect(requested.allSatisfy { $0.contains(secretA) && !$0.contains(secretB) })
+
+    // Neither secret may appear in persisted hold, feed metadata, or notices.
+    let encodedFeeds = String(
+      decoding: try JSONEncoder().encode(relaunched.rssFeeds), as: UTF8.self)
+    let encodedHold = String(
+      decoding: try JSONEncoder().encode(relaunched.restoreSafetyHold), as: UTF8.self
+    )
+    let combined = encodedFeeds + encodedHold + (relaunched.actionNotice?.message ?? "")
+    #expect(!combined.contains(secretA))
+    #expect(!combined.contains(secretB))
+  }
+
+  @Test("Same-UUID two-passkey RSS restore requires matching source verification to keep local URL")
+  func sameUUIDTwoPasskeyRSSRestoreExplicitVerificationFlow() async throws {
+    let tempDir = try makeTempDir("rss-493-verify")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-verify")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let secretA = "PASSKEY_ACCOUNT_A_55667788"
+    let secretB = "PASSKEY_ACCOUNT_B_11223344"
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+
+    let (state, _, _, _, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "verify",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: secretA,
+      secretB: secretB,
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults
+    )
+    defer { state.stopPolling() }
+
+    // Inspecting returns redacted preview + SHA-256 fingerprint without leaking secrets.
+    let verification = try state.loadRSSFeedSourceVerification(for: feedID)
+    #expect(!verification.redactedURLPreview.contains(secretA))
+    #expect(!verification.redactedURLPreview.contains(secretB))
+    #expect(!verification.fingerprint.contains(secretA))
+    #expect(!verification.fingerprint.contains(secretB))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Wrong fingerprint fails closed and keeps the hold active.
+    #expect(!state.confirmRestoredRSSFeedSource(id: feedID, expectedFingerprint: "deadbeef"))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Missing or unreadable URL fails closed.
+    rssCreds.setForcedLoadError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed),
+      for: feedID
+    )
+    #expect(
+      !state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    rssCreds.setForcedLoadError(nil, for: feedID)
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Confirming with matching fingerprint releases the hold and preserves seen keys.
+    #expect(
+      state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(!state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    let confirmedFeed = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(confirmedFeed.seenItemKeys.contains("already-seen-1"))
+    #expect(!confirmedFeed.hasCompletedInitialBaseline)
+
+    // Poll 1 baselines from local account B (0 adds), preserving seen keys.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (
+          id: "b-base", title: "AccountA.FromB.Base",
+          hash: "cccccccccccccccccccccccccccccccccccccccc"
+        )
+      ]),
+      forPasskey: secretB
+    )
+    let poll1Result = await state.pollRSSFeed(id: feedID)
+    let canPoll1 = state.canPollRSSFeed(id: feedID)
+    let isHeld1 = state.restoreSafetyHold.isRSSFeedHeld(feedID)
+    let profileHeld1 = state.restoreSafetyHold.isProfileHeld(state.selectedProfileID)
+    let notice1 = state.actionNotice?.message ?? "nil"
+    let err1 = state.rssFeeds.first(where: { $0.id == feedID })?.lastErrorMessage ?? "nil"
+    let poll1Diag =
+      "canPoll=\(canPoll1) held=\(isHeld1) profileHeld=\(profileHeld1) "
+      + "notice=\(notice1) err=\(err1)"
+    let poll1 = try #require(poll1Result, Comment(rawValue: poll1Diag))
+    #expect(poll1.addedCount == 0)
+    #expect(await rpcTransport.torrentAddCount() == 0)
+    let afterPoll1 = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(afterPoll1.seenItemKeys.contains("already-seen-1"))
+    #expect(afterPoll1.seenItemKeys.count == 2)
+    #expect(afterPoll1.hasCompletedInitialBaseline)
+
+    // Poll 2 auto-adds new item from local account B matching restored rule A.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (
+          id: "b-base", title: "AccountA.FromB.Base",
+          hash: "cccccccccccccccccccccccccccccccccccccccc"
+        ),
+        (
+          id: "b-new", title: "AccountA.FromB.New", hash: "dddddddddddddddddddddddddddddddddddddddd"
+        ),
+      ]),
+      forPasskey: secretB
+    )
+    let poll2 = try #require(await state.pollRSSFeed(id: feedID))
+    #expect(poll2.addedCount == 1)
+    #expect(await rpcTransport.torrentAddCount() == 1)
+    let requested = await rssTransport.requestedURLStrings()
+    #expect(requested.allSatisfy { $0.contains(secretB) && !$0.contains(secretA) })
+
+    // Neither secret may appear in persisted hold, feed metadata, or notices.
+    let encodedFeeds = String(decoding: try JSONEncoder().encode(state.rssFeeds), as: UTF8.self)
+    let encodedHold = String(
+      decoding: try JSONEncoder().encode(state.restoreSafetyHold), as: UTF8.self
+    )
+    let combined = encodedFeeds + encodedHold + (state.actionNotice?.message ?? "")
+    #expect(!combined.contains(secretA))
+    #expect(!combined.contains(secretB))
+  }
+
+  @Test("Held restored RSS feed blocks preview fetch, mark-all-seen, and invalid confirmations")
+  func heldRestoredRSSFeedGuardsAndForcedRebaseline() async throws {
+    let tempDir = try makeTempDir("rss-493-guards")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-guards")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let secretA = "PASSKEY_ACCOUNT_A_guard111"
+    let secretB = "PASSKEY_ACCOUNT_B_guard222"
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+
+    let (state, _, _, urlA, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "guards",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: secretA,
+      secretB: secretB,
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults
+    )
+    defer { state.stopPolling() }
+
+    // testFetchRSSFeed must not send the unverified local passkey over HTTP.
+    let previewItems = await state.testFetchRSSFeed(id: feedID)
+    #expect(previewItems.isEmpty)
+    #expect(await rssTransport.requestedURLStrings().isEmpty)
+
+    // markAllRSSItemsSeen must not flip hasCompletedInitialBaseline while held.
+    state.rssPreviewItemsByFeedID[feedID] = [
+      RSSFeedItem(
+        id: "unverified-item",
+        title: "Unverified Item",
+        downloadURL: "https://tracker.example/dl/1.torrent",
+        sizeBytes: 1024,
+        publishedAt: nil
+      )
+    ]
+    state.markAllRSSItemsSeen(forFeedID: feedID)
+    let afterMark = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(!afterMark.hasCompletedInitialBaseline)
+    #expect(afterMark.seenItemKeys == ["already-seen-1"])
+
+    // Empty fingerprint fails closed.
+    let verification = try state.loadRSSFeedSourceVerification(for: feedID)
+    #expect(!state.confirmRestoredRSSFeedSource(id: feedID, expectedFingerprint: ""))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Corrupt hold fails closed even with a matching fingerprint.
+    state.restoreSafetyHold.holdAllAfterCorruptState = true
+    #expect(
+      !state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    state.restoreSafetyHold.holdAllAfterCorruptState = false
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Pending/suspended URL replacement fails closed even with a matching fingerprint.
+    state.pendingRSSURLChanges[feedID] = RSSFeedStore.URLChange(replacement: urlA)
+    #expect(
+      !state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    state.pendingRSSURLChanges.removeValue(forKey: feedID)
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Replacing a passkey on a held restored feed forces re-baseline even if baseline was true.
+    guard let idx = state.rssFeeds.firstIndex(where: { $0.id == feedID }) else {
+      Issue.record("Missing restored feed")
+      return
+    }
+    state.rssFeeds[idx].hasCompletedInitialBaseline = true
+    state.rssFeeds[idx].lastFetchedAt = Date()
+    state.rssFeeds[idx].lastErrorMessage = "stale"
+    #expect(state.saveRSSFeed(state.rssFeeds[idx], rawURL: urlA))
+    try await waitForPendingRSSWrites(state, feedID: feedID)
+    let afterReplace = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(!afterReplace.hasCompletedInitialBaseline)
+    #expect(afterReplace.lastFetchedAt == nil)
+    #expect(afterReplace.lastErrorMessage == nil)
+    #expect(afterReplace.seenItemKeys == ["already-seen-1"])
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(feedID))
+  }
+
+  @Test("Deleting a held RSS feed clears its hold when metadata persists despite Keychain failure")
+  func deletingHeldRSSFeedClearsHoldAndPrunesOrphansOnRelaunch() async throws {
+    let tempDir = try makeTempDir("rss-493-delete")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-delete")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+
+    let (state, backupStorage, rssFileURL, _, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "delete",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: "PASSKEY_ACCOUNT_A_del11111",
+      secretB: "PASSKEY_ACCOUNT_B_del22222",
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults
+    )
+    defer { state.stopPolling() }
+
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+
+    // Force Keychain delete failure after JSON metadata without the feed is published.
+    rssCreds.setForcedDeleteError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    state.deleteRSSFeed(id: feedID)
+    try await waitForFailedRSSWrite(state)
+    rssCreds.setForcedDeleteError(nil)
+
+    #expect(state.rssFeeds.isEmpty)
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(!state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!state.restoreSafetyHold.hasAnyActiveHold)
+
+    // Also verify relaunch prunes an orphaned .rssFeedURL hold when the JSON loads cleanly.
+    let orphanID = UUID()
+    RestoreSafetyHoldState(
+      heldRSSFeedIDs: [orphanID],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(kind: .rssFeedURL, targetID: orphanID, displayName: "Orphan")
+      ]
+    ).save(to: defaults)
+    let relaunched = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: profileCreds,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: rssFileURL,
+      backupStorage: backupStorage
+    )
+    defer { relaunched.stopPolling() }
+    await relaunched.waitForInitialRSSLoad()
+    #expect(!relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(orphanID))
+    #expect(!relaunched.restoreSafetyHold.heldRSSFeedIDs.contains(orphanID))
+    #expect(!relaunched.restoreSafetyHold.hasAnyActiveHold)
   }
 }

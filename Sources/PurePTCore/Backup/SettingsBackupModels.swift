@@ -764,6 +764,7 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
       || !heldPushChannelIDs.isEmpty
       || holdWatchFolder
       || holdOutgoingNotifications
+      || credentialsRequiringReentry.contains { $0.kind == .rssFeedURL }
   }
 
   /// Returns whether the given server profile is currently held from network activity.
@@ -771,9 +772,27 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
     holdAllAfterCorruptState || heldProfileIDs.contains(profileID)
   }
 
+  /// Returns whether the given RSS feed still requires URL re-entry or source verification.
+  public func hasPendingRSSFeedURLReentry(_ feedID: UUID) -> Bool {
+    credentialsRequiringReentry.contains {
+      $0.kind == .rssFeedURL && $0.targetID == feedID
+    }
+  }
+
+  /// RSS feed UUIDs waiting for URL re-entry or explicit local source verification.
+  public var pendingRSSFeedURLReentryIDs: Set<UUID> {
+    Set(
+      credentialsRequiringReentry
+        .filter { $0.kind == .rssFeedURL }
+        .map(\.targetID)
+    )
+  }
+
   /// Returns whether the given RSS feed is currently held from polling.
   public func isRSSFeedHeld(_ feedID: UUID) -> Bool {
-    holdAllAfterCorruptState || heldRSSFeedIDs.contains(feedID)
+    holdAllAfterCorruptState
+      || heldRSSFeedIDs.contains(feedID)
+      || hasPendingRSSFeedURLReentry(feedID)
   }
 
   /// Returns whether the given push channel is held pending destination confirmation or secrets.
