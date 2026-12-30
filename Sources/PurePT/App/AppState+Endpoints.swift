@@ -2,6 +2,67 @@ import Foundation
 import PurePTCore
 
 extension AppState {
+  func advanceEndpointConfigRevisions(
+    from previous: [ServerProfile],
+    to current: [ServerProfile]
+  ) {
+    if previous.count == current.count {
+      var allMatchedAtSameIndex = true
+      for index in current.indices where previous[index].id != current[index].id {
+        allMatchedAtSameIndex = false
+        break
+      }
+      if allMatchedAtSameIndex {
+        for index in current.indices {
+          if !previous[index].matchesEndpointConfiguration(of: current[index]) {
+            endpointConfigRevisionByProfileID[current[index].id, default: 0] &+= 1
+          }
+        }
+        return
+      }
+    }
+    var previousByID: [UUID: ServerProfile] = [:]
+    previousByID.reserveCapacity(previous.count)
+    for profile in previous {
+      previousByID[profile.id] = profile
+    }
+    var seenIDs: Set<UUID> = []
+    seenIDs.reserveCapacity(current.count)
+    for profile in current {
+      seenIDs.insert(profile.id)
+      if let oldProfile = previousByID[profile.id],
+        oldProfile.matchesEndpointConfiguration(of: profile)
+      {
+        continue
+      }
+      endpointConfigRevisionByProfileID[profile.id, default: 0] &+= 1
+    }
+    for oldProfile in previous where !seenIDs.contains(oldProfile.id) {
+      endpointConfigRevisionByProfileID[oldProfile.id, default: 0] &+= 1
+    }
+  }
+
+  private func currentAuthorizedFailoverProfile(
+    for expectedProfile: ServerProfile,
+    epoch: Int,
+    refreshGen: UInt64,
+    failoverRevision: UInt64
+  ) -> ServerProfile? {
+    guard epoch == connectionEpoch,
+      refreshGen == refreshGeneration,
+      selectedProfileID == expectedProfile.id,
+      endpointConfigRevisionByProfileID[expectedProfile.id, default: 0] == failoverRevision,
+      !restoreSafetyHold.isProfileHeld(expectedProfile.id),
+      serverCredentialFailures[expectedProfile.id] == nil,
+      let liveProfile = profilesByID[expectedProfile.id]
+        ?? profiles.first(where: { $0.id == expectedProfile.id }),
+      liveProfile.matchesEndpointConfiguration(of: expectedProfile)
+    else {
+      return nil
+    }
+    return liveProfile
+  }
+
   // MARK: - Multi-Address Endpoint Management (#332)
 
   /// Resolves the effective backend profile targeting the active endpoint and credential policy.
@@ -139,6 +200,9 @@ extension AppState {
     if shouldRevertToPrimary {
       updated.activeEndpointID = nil
     }
+    if !enabled && pendingEndpointConfirmations[profileID]?.candidateEndpoint.id == endpointID {
+      pendingEndpointConfirmations.removeValue(forKey: profileID)
+    }
     profiles[index] = updated
     if shouldRevertToPrimary && profileID == selectedProfileID {
       switchSelectedProfileEndpoint(to: updated.primaryEndpoint, verifiedIdentity: nil)
@@ -171,6 +235,9 @@ extension AppState {
       approved && wasActive && previousAllowCreds != nextAllowCreds
     if shouldRevertToPrimary {
       updated.activeEndpointID = nil
+    }
+    if !approved && pendingEndpointConfirmations[profileID]?.candidateEndpoint.id == endpointID {
+      pendingEndpointConfirmations.removeValue(forKey: profileID)
     }
     profiles[index] = updated
     if profileID == selectedProfileID {
@@ -303,29 +370,34 @@ extension AppState {
     guard let index = profiles.firstIndex(where: { $0.id == profileID }) else { return }
     let profile = profiles[index]
     let isPrimary = request.candidateEndpoint.id == profile.primaryEndpoint.id
-    guard
-      isPrimary
-        || profile.alternativeEndpoints.contains(where: {
-          $0.id == request.candidateEndpoint.id && $0.isEnabled && $0.isApproved
-        })
-    else {
+    let liveEndpoint: ServerEndpoint
+    if isPrimary {
+      liveEndpoint = profile.primaryEndpoint
+    } else if let alternative = profile.alternativeEndpoints.first(where: {
+      $0.id == request.candidateEndpoint.id && $0.isEnabled && $0.isApproved
+    }) {
+      liveEndpoint = alternative
+    } else {
       return
     }
     if profileID == selectedProfileID {
       var updated = profile
-      updated.activeEndpointID = isPrimary ? nil : request.candidateEndpoint.id
+      updated.activeEndpointID = isPrimary ? nil : liveEndpoint.id
       profiles[index] = updated
       switchSelectedProfileEndpoint(
-        to: request.candidateEndpoint,
+        to: liveEndpoint,
         verifiedIdentity: request.candidateIdentity
       )
     } else if profile.fleetMonitoringEnabled {
-      Task { [weak self] in
-        guard let self else { return }
-        if let update = await self.fleetMonitor.confirmPendingEndpointSwitch(for: profileID) {
-          self.applyBackgroundFleetSnapshotUpdate(update)
-        }
-        await self.syncFleetEndpointState(for: profileID)
+      enqueueFleetControl { [weak self] monitor in
+        let update = await monitor.confirmPendingEndpointSwitch(for: profileID)
+        await Task { @MainActor [weak self] in
+          guard let self else { return }
+          if let update {
+            self.applyBackgroundFleetSnapshotUpdate(update)
+          }
+          await self.syncFleetEndpointState(for: profileID)
+        }.value
       }
     }
     reconcileFleetMonitor()
@@ -376,6 +448,7 @@ extension AppState {
     let sleepFn = endpointFailoverSleepHandler
     let nowFn = nowProvider
     let transport = rpcTransport
+    let failoverRevision = endpointConfigRevisionByProfileID[profile.id, default: 0]
 
     let outcome = await EndpointFailoverCoordinator.attemptFailover(
       profile: profile,
@@ -387,9 +460,21 @@ extension AppState {
       sleepHandler: sleepFn,
       isCurrent: { @MainActor [weak self] in
         guard let self else { return false }
-        return self.connectionEpoch == epoch
-          && self.refreshGeneration == refreshGen
-          && self.selectedProfileID == profile.id
+        return self.currentAuthorizedFailoverProfile(
+          for: profile,
+          epoch: epoch,
+          refreshGen: refreshGen,
+          failoverRevision: failoverRevision
+        ) != nil
+      },
+      currentProfile: { @MainActor [weak self] in
+        guard let self else { return nil }
+        return self.currentAuthorizedFailoverProfile(
+          for: profile,
+          epoch: epoch,
+          refreshGen: refreshGen,
+          failoverRevision: failoverRevision
+        )
       },
       nowProvider: nowFn,
       backendFactory: { probeProfile in
@@ -398,30 +483,67 @@ extension AppState {
     )
 
     guard !Task.isCancelled,
-      epoch == connectionEpoch,
-      refreshGen == refreshGeneration,
-      selectedProfileID == profile.id
+      let liveProfile = currentAuthorizedFailoverProfile(
+        for: profile,
+        epoch: epoch,
+        refreshGen: refreshGen,
+        failoverRevision: failoverRevision
+      )
     else {
       return .cancelled
     }
 
     switch outcome {
     case .switched(let endpoint, _, _, let identity, _, let records):
+      guard
+        let liveEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+          matching: endpoint,
+          in: liveProfile,
+          currentEndpoint: currentEndpoint
+        ),
+        EndpointFailoverCoordinator.shouldSendStoredCredentials(
+          for: liveProfile,
+          to: liveEndpoint
+        )
+          == EndpointFailoverCoordinator.shouldSendStoredCredentials(
+            for: profile,
+            to: endpoint
+          )
+      else {
+        return .cancelled
+      }
       for record in records {
         recordEndpointConnection(record, for: profile.id)
       }
       pendingEndpointConfirmations.removeValue(forKey: profile.id)
       if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
-        let isPrimary = endpoint.id == profiles[index].primaryEndpoint.id
+        let isPrimary = liveEndpoint.id == profiles[index].primaryEndpoint.id
         var updated = profiles[index]
-        updated.activeEndpointID = isPrimary ? nil : endpoint.id
+        updated.activeEndpointID = isPrimary ? nil : liveEndpoint.id
         profiles[index] = updated
       }
-      switchSelectedProfileEndpoint(to: endpoint, verifiedIdentity: identity)
+      switchSelectedProfileEndpoint(to: liveEndpoint, verifiedIdentity: identity)
       reconcileFleetMonitor()
       return .switched
 
     case .needsConfirmation(let request, let records):
+      guard
+        let liveEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+          matching: request.candidateEndpoint,
+          in: liveProfile,
+          currentEndpoint: currentEndpoint
+        ),
+        EndpointFailoverCoordinator.shouldSendStoredCredentials(
+          for: liveProfile,
+          to: liveEndpoint
+        )
+          == EndpointFailoverCoordinator.shouldSendStoredCredentials(
+            for: profile,
+            to: request.candidateEndpoint
+          )
+      else {
+        return .cancelled
+      }
       for record in records {
         recordEndpointConnection(record, for: profile.id)
       }
@@ -527,12 +649,21 @@ extension AppState {
     // Preserve transferHistory, notificationTracker baseline, pushEventTracker, and Fleet ID.
     let oldClient = client
     let activeProfile = selectedProfile
+    let resolvedEndpoint: ServerEndpoint
+    if endpoint.id == activeProfile.primaryEndpoint.id {
+      resolvedEndpoint = activeProfile.primaryEndpoint
+    } else if let liveAlt = activeProfile.alternativeEndpoints.first(where: { $0.id == endpoint.id }
+    ) {
+      resolvedEndpoint = liveAlt
+    } else {
+      resolvedEndpoint = endpoint
+    }
     let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
       for: activeProfile,
-      to: endpoint
+      to: resolvedEndpoint
     )
     let targetProfile = activeProfile.profile(
-      using: endpoint,
+      using: resolvedEndpoint,
       includeStoredCredentials: sendCredentials
     )
     client = makeBackend(for: targetProfile)

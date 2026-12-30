@@ -256,6 +256,62 @@ public enum EndpointFailoverCoordinator: Sendable {
     return endpoint.isApproved && endpoint.allowStoredCredentials
   }
 
+  /// Resolves `candidate` against `profile` when enabled, approved, and non-downgrading.
+  public static func authorizedEndpoint(
+    matching candidate: ServerEndpoint,
+    in profile: ServerProfile,
+    currentEndpoint: ServerEndpoint
+  ) -> ServerEndpoint? {
+    let requireHTTPS = profile.useHTTPS || currentEndpoint.useHTTPS
+    let liveEndpoint: ServerEndpoint
+    if candidate.id == profile.primaryEndpoint.id {
+      liveEndpoint = profile.primaryEndpoint
+    } else if let alternative = profile.alternativeEndpoints.first(where: { $0.id == candidate.id })
+    {
+      guard alternative.isApproved else { return nil }
+      liveEndpoint = alternative
+    } else {
+      return nil
+    }
+    guard liveEndpoint.isEnabled else { return nil }
+    if requireHTTPS && !liveEndpoint.useHTTPS {
+      return nil
+    }
+    guard
+      liveEndpoint.normalizedEndpointKey(for: profile.engine)
+        == candidate.normalizedEndpointKey(for: profile.engine),
+      liveEndpoint.useHTTPS == candidate.useHTTPS,
+      liveEndpoint.rpcPathIsPercentEncoded == candidate.rpcPathIsPercentEncoded
+    else {
+      return nil
+    }
+    return liveEndpoint
+  }
+
+  private static func isProbeAuthorized(
+    candidate: ServerEndpoint,
+    expectedProfile: ServerProfile,
+    expectedSendCredentials: Bool,
+    currentEndpoint: ServerEndpoint,
+    isCurrent: @Sendable () async -> Bool,
+    currentProfile: (@Sendable () async -> ServerProfile?)?
+  ) async -> Bool {
+    guard !Task.isCancelled, await isCurrent() else { return false }
+    guard let currentProfile else { return true }
+    guard let liveProfile = await currentProfile(),
+      liveProfile.matchesEndpointConfiguration(of: expectedProfile),
+      let liveEndpoint = authorizedEndpoint(
+        matching: candidate,
+        in: liveProfile,
+        currentEndpoint: currentEndpoint
+      )
+    else {
+      return false
+    }
+    return shouldSendStoredCredentials(for: liveProfile, to: liveEndpoint)
+      == expectedSendCredentials
+  }
+
   /// Probes eligible approved endpoints using fresh isolated backends and zero write replay.
   public static func attemptFailover(
     profile: ServerProfile,
@@ -267,7 +323,8 @@ public enum EndpointFailoverCoordinator: Sendable {
     sleepHandler: @Sendable (TimeInterval) async throws -> Void = {
       try await Task.sleep(for: .seconds($0))
     },
-    isCurrent: @Sendable () async -> Bool = { true },
+    isCurrent: @escaping @Sendable () async -> Bool = { true },
+    currentProfile: (@Sendable () async -> ServerProfile?)? = nil,
     nowProvider: @Sendable () -> Date = Date.init,
     backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   ) async -> EndpointFailoverOutcome {
@@ -310,32 +367,96 @@ public enum EndpointFailoverCoordinator: Sendable {
         }
       }
       guard !Task.isCancelled, await isCurrent() else { return .cancelled }
+      let authorizedProfile: ServerProfile
+      let authorizedTarget: ServerEndpoint
+      if let currentProfile {
+        guard let liveProfile = await currentProfile(),
+          liveProfile.matchesEndpointConfiguration(of: profile),
+          let liveEndpoint = authorizedEndpoint(
+            matching: candidate.endpoint,
+            in: liveProfile,
+            currentEndpoint: currentEndpoint
+          )
+        else {
+          return .cancelled
+        }
+        authorizedProfile = liveProfile
+        authorizedTarget = liveEndpoint
+      } else {
+        authorizedProfile = profile
+        authorizedTarget = candidate.endpoint
+      }
       attemptCount += 1
 
       let includeCredentials = shouldSendStoredCredentials(
-        for: profile,
-        to: candidate.endpoint
+        for: authorizedProfile,
+        to: authorizedTarget
       )
-      let probeProfile = profile.profile(
-        using: candidate.endpoint,
+      let probeProfile = authorizedProfile.profile(
+        using: authorizedTarget,
         includeStoredCredentials: includeCredentials
       )
       let backend = backendFactory(probeProfile)
       let errorBox = NetworkErrorObservation.Box()
 
       do {
-        let result = try await NetworkErrorObservation.$current.withValue(errorBox) {
-          let session = try await DaemonSafetyOperations.readSafetySession(
-            using: backend,
-            timeout: policy.probeTimeout
+        let result: (SessionConfig, SessionStats, [Torrent])? =
+          try await NetworkErrorObservation.$current.withValue(errorBox) {
+            try await BackendProfileBinding.withSubmissionCheck {
+              await isProbeAuthorized(
+                candidate: authorizedTarget,
+                expectedProfile: authorizedProfile,
+                expectedSendCredentials: includeCredentials,
+                currentEndpoint: currentEndpoint,
+                isCurrent: isCurrent,
+                currentProfile: currentProfile
+              )
+            } operation: {
+              let session = try await DaemonSafetyOperations.readSafetySession(
+                using: backend,
+                timeout: policy.probeTimeout
+              )
+              guard
+                await isProbeAuthorized(
+                  candidate: authorizedTarget,
+                  expectedProfile: authorizedProfile,
+                  expectedSendCredentials: includeCredentials,
+                  currentEndpoint: currentEndpoint,
+                  isCurrent: isCurrent,
+                  currentProfile: currentProfile
+                )
+              else {
+                return nil
+              }
+              let stats = try await backend.getSessionStats(timeout: policy.probeTimeout)
+              guard
+                await isProbeAuthorized(
+                  candidate: authorizedTarget,
+                  expectedProfile: authorizedProfile,
+                  expectedSendCredentials: includeCredentials,
+                  currentEndpoint: currentEndpoint,
+                  isCurrent: isCurrent,
+                  currentProfile: currentProfile
+                )
+              else {
+                return nil
+              }
+              let torrents = try await backend.getTorrents()
+              return (session, stats, torrents)
+            }
+          }
+        guard let (session, stats, torrents) = result,
+          await isProbeAuthorized(
+            candidate: authorizedTarget,
+            expectedProfile: authorizedProfile,
+            expectedSendCredentials: includeCredentials,
+            currentEndpoint: currentEndpoint,
+            isCurrent: isCurrent,
+            currentProfile: currentProfile
           )
-          let stats = try await backend.getSessionStats(timeout: policy.probeTimeout)
-          let torrents = try await backend.getTorrents()
-          return (session, stats, torrents)
+        else {
+          return .cancelled
         }
-        guard !Task.isCancelled, await isCurrent() else { return .cancelled }
-
-        let (session, stats, torrents) = result
         let identity = ServerIdentitySnapshot.capture(
           engine: profile.engine,
           session: session,
@@ -430,7 +551,18 @@ public enum EndpointFailoverCoordinator: Sendable {
           return .needsConfirmation(request: request, records: records)
         }
       } catch {
-        guard !Task.isCancelled, await isCurrent() else { return .cancelled }
+        guard
+          await isProbeAuthorized(
+            candidate: authorizedTarget,
+            expectedProfile: authorizedProfile,
+            expectedSendCredentials: includeCredentials,
+            currentEndpoint: currentEndpoint,
+            isCurrent: isCurrent,
+            currentProfile: currentProfile
+          )
+        else {
+          return .cancelled
+        }
         let classification = EndpointFailureClassification.classify(
           error: error,
           observedURLErrorCode: errorBox.lastURLErrorCode

@@ -13,20 +13,29 @@ private actor MockAppEndpointTransport: RPCTransport {
   private let handler: @Sendable (URLRequest) async -> Step
   private var addAttempts = 0
   private var hostsHit: [String] = []
+  private var methodsHit: [(host: String, method: String)] = []
+  private var authHostsHit: [String] = []
 
   init(handler: @escaping @Sendable (URLRequest) async -> Step) {
     self.handler = handler
   }
 
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    if let host = request.url?.host {
-      hostsHit.append(host)
+    let host = request.url?.host ?? ""
+    if let urlHost = request.url?.host {
+      hostsHit.append(urlHost)
+    }
+    if let auth = request.value(forHTTPHeaderField: "Authorization"), !auth.isEmpty {
+      authHostsHit.append(host)
     }
     if let body = request.httpBody,
       let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-      (json["method"] as? String) == "torrent-add"
+      let method = json["method"] as? String
     {
-      addAttempts += 1
+      methodsHit.append((host: host, method: method))
+      if method == "torrent-add" {
+        addAttempts += 1
+      }
     }
     switch await handler(request) {
     case .failure(let error):
@@ -52,6 +61,14 @@ private actor MockAppEndpointTransport: RPCTransport {
 
   func recordedHosts() -> [String] {
     hostsHit
+  }
+
+  func recordedMethods(for host: String) -> [String] {
+    methodsHit.filter { $0.host == host }.map(\.method)
+  }
+
+  func recordedAuthenticatedHosts() -> [String] {
+    authHostsHit
   }
 }
 
@@ -878,6 +895,743 @@ struct AppStateEndpointFailoverTests {
     let hitsAfterSecond = await transport.recordedHosts().filter { $0 == "100.64.0.75" }.count
     #expect(hitsAfterSecond == hitsAfterFirst)
     #expect(appState.pendingEndpointConfirmation(for: profile.id)?.id == firstRequestID)
+  }
+
+  @Test(
+    "Revoking credentials, disabling, removing, or ABA toggling during backoff cancels failover"
+  )
+  func revokePermissionsDuringBackoffCancelsFailover() async throws {
+    enum RevocationAction: CaseIterable {
+      case revokeCredentials
+      case disable
+      case remove
+      case revokeApproval
+      case abaToggleCredentials
+    }
+
+    for action in RevocationAction.allCases {
+      let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+        scope: "endpoint-backoff-revoke-\(action)"
+      )
+      defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+      let sharedHash = String(repeating: "a", count: 40)
+      let vpnHost = "100.64.0.91"
+      let sleepGate = AppBarrier()
+
+      let transport = MockAppEndpointTransport { request in
+        if request.url?.host == vpnHost {
+          return appTransmissionStep(for: request, sessionID: "vpn", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+
+      let appState = AppState(
+        transport: transport,
+        userDefaults: defaults,
+        autoStartPolling: false
+      )
+      appState.endpointFailoverSleepHandler = { _ in
+        await sleepGate.arriveAndWaitUntilOpen()
+      }
+
+      let vpnAlt = ServerEndpoint(
+        label: "VPN",
+        host: vpnHost,
+        port: 9091,
+        rpcPath: "/transmission/rpc",
+        useHTTPS: true,
+        isApproved: true,
+        isEnabled: true,
+        allowStoredCredentials: true
+      )
+      let profile = ServerProfile(
+        id: UUID(uuidString: "f7777777-7777-7777-7777-777777777777") ?? UUID(),
+        name: "NAS",
+        host: "lan.example.local",
+        port: 9091,
+        rpcPath: "/transmission/rpc",
+        useHTTPS: true,
+        username: "alice",
+        password: "secret-password",
+        alternativeEndpoints: [vpnAlt]
+      )
+      appState.profiles = [profile]
+      appState.selectedProfileID = profile.id
+      appState.serverIdentitiesByProfileID[profile.id] = ServerIdentitySnapshot(
+        engine: .transmission,
+        daemonVersion: "4.0.6",
+        downloadDir: "/downloads",
+        torrentCount: 1,
+        sampleInfoHashes: [sharedHash]
+      )
+      let initialEpoch = appState.connectionEpoch
+      let initialRefreshGen = appState.refreshGeneration
+
+      let failoverTask = Task { @MainActor in
+        await appState.runActiveServerFailover(
+          from: profile,
+          currentEndpoint: profile.primaryEndpoint,
+          epoch: initialEpoch,
+          refreshGen: initialRefreshGen
+        )
+      }
+
+      await sleepGate.waitUntilEntered()
+      switch action {
+      case .revokeCredentials:
+        appState.setAlternativeEndpointApproval(
+          true,
+          allowStoredCredentials: false,
+          endpointID: vpnAlt.id,
+          for: profile.id
+        )
+      case .disable:
+        appState.setAlternativeEndpointEnabled(false, endpointID: vpnAlt.id, for: profile.id)
+      case .remove:
+        appState.removeAlternativeEndpoint(id: vpnAlt.id, for: profile.id)
+      case .revokeApproval:
+        appState.setAlternativeEndpointApproval(
+          false,
+          allowStoredCredentials: false,
+          endpointID: vpnAlt.id,
+          for: profile.id
+        )
+      case .abaToggleCredentials:
+        appState.setAlternativeEndpointApproval(
+          true,
+          allowStoredCredentials: false,
+          endpointID: vpnAlt.id,
+          for: profile.id
+        )
+        appState.setAlternativeEndpointApproval(
+          true,
+          allowStoredCredentials: true,
+          endpointID: vpnAlt.id,
+          for: profile.id
+        )
+      }
+      // Inactive candidate edits must not advance connectionEpoch or refreshGeneration.
+      #expect(appState.connectionEpoch == initialEpoch)
+      #expect(appState.refreshGeneration == initialRefreshGen)
+
+      await sleepGate.open()
+      let outcome = await failoverTask.value
+
+      #expect(outcome == .cancelled)
+      #expect(appState.selectedProfile.activeEndpointID == nil)
+      #expect(!appState.connectionState.isConnected)
+      #expect(await transport.recordedHosts().isEmpty)
+      #expect(await transport.recordedAuthenticatedHosts().isEmpty)
+      #expect(appState.endpointRecords(for: profile.id)[vpnAlt.id] == nil)
+    }
+  }
+
+  @Test("Revoking credentials or removing endpoint during delayed probe stops follow-up requests")
+  func revokeDuringDelayedProbeDiscardsResult() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-delayed-probe-revoke"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "b", count: 40)
+    let vpnHost = "100.64.0.92"
+    let sleepGate = AppBarrier()
+    let transportGate = AppBarrier()
+
+    let transport = MockAppEndpointTransport { request in
+      if request.url?.host == vpnHost {
+        await transportGate.arriveAndWaitUntilOpen()
+        return appTransmissionStep(for: request, sessionID: "vpn-delayed", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in
+      await sleepGate.arriveAndWaitUntilOpen()
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "f8888888-8888-8888-8888-888888888888") ?? UUID(),
+      name: "NAS",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+    appState.serverIdentitiesByProfileID[profile.id] = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [sharedHash]
+    )
+
+    let failoverTask = Task { @MainActor in
+      await appState.runActiveServerFailover(
+        from: profile,
+        currentEndpoint: profile.primaryEndpoint,
+        epoch: appState.connectionEpoch,
+        refreshGen: appState.refreshGeneration
+      )
+    }
+
+    await sleepGate.waitUntilEntered()
+    await sleepGate.open()
+
+    // Wait for the initial session-get request to enter transport, then revoke credentials.
+    await transportGate.waitUntilEntered()
+    appState.setAlternativeEndpointApproval(
+      true,
+      allowStoredCredentials: false,
+      endpointID: vpnAlt.id,
+      for: profile.id
+    )
+    await transportGate.open()
+
+    let outcome = await failoverTask.value
+    #expect(outcome == .cancelled)
+    #expect(appState.selectedProfile.activeEndpointID == nil)
+    #expect(appState.endpointRecords(for: profile.id)[vpnAlt.id] == nil)
+    #expect(await transport.recordedMethods(for: vpnHost) == ["session-get"])
+  }
+
+  @Test("Revoking approval during delayed mismatch probe discards pending confirmation")
+  func revokeDuringDelayedMismatchProbeDiscardsConfirmation() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-delayed-mismatch-revoke"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let expectedHash = String(repeating: "c", count: 40)
+    let wrongHash = String(repeating: "d", count: 40)
+    let vpnHost = "100.64.0.93"
+    let sleepGate = AppBarrier()
+    let torrentsGate = AppBarrier()
+
+    let transport = MockAppEndpointTransport { request in
+      if request.url?.host == vpnHost,
+        let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        (json["method"] as? String) == "torrent-get"
+      {
+        await torrentsGate.arriveAndWaitUntilOpen()
+      }
+      if request.url?.host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "other", hashes: [wrongHash])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in
+      await sleepGate.arriveAndWaitUntilOpen()
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "f9999999-9999-9999-9999-999999999999") ?? UUID(),
+      name: "NAS",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+    appState.serverIdentitiesByProfileID[profile.id] = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [expectedHash]
+    )
+
+    let failoverTask = Task { @MainActor in
+      await appState.runActiveServerFailover(
+        from: profile,
+        currentEndpoint: profile.primaryEndpoint,
+        epoch: appState.connectionEpoch,
+        refreshGen: appState.refreshGeneration
+      )
+    }
+
+    await sleepGate.waitUntilEntered()
+    await sleepGate.open()
+    await torrentsGate.waitUntilEntered()
+
+    appState.removeAlternativeEndpoint(id: vpnAlt.id, for: profile.id)
+    await torrentsGate.open()
+
+    let outcome = await failoverTask.value
+    #expect(outcome == .cancelled)
+    #expect(appState.selectedProfile.activeEndpointID == nil)
+    #expect(appState.pendingEndpointConfirmation(for: profile.id) == nil)
+    #expect(appState.endpointRecords(for: profile.id)[vpnAlt.id] == nil)
+  }
+
+  @Test("confirmPendingEndpointSwitch honors revoked allowStoredCredentials on live profile")
+  func confirmPendingSwitchUsesLiveCredentialPolicy() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-confirm-live-creds"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "e", count: 40)
+    let transport = MockAppEndpointTransport { request in
+      appTransmissionStep(for: request, sessionID: "vpn", hashes: [sharedHash])
+    }
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: "100.64.0.94",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "faaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa") ?? UUID(),
+      name: "NAS",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+    appState.pendingEndpointConfirmations[profile.id] = ServerEndpointSwitchConfirmationRequest(
+      profileID: profile.id,
+      fromEndpoint: profile.primaryEndpoint,
+      candidateEndpoint: vpnAlt,
+      reason: "Identity check required",
+      candidateVersion: "4.0.6",
+      candidateTorrentCount: 1,
+      baselineTorrentCount: 1,
+      overlappingTorrentCount: 0,
+      isPTSafe: true,
+      candidateIdentity: ServerIdentitySnapshot(
+        engine: .transmission,
+        daemonVersion: "4.0.6",
+        downloadDir: "/downloads",
+        torrentCount: 1,
+        sampleInfoHashes: [sharedHash]
+      )
+    )
+
+    // Revoke credentials while confirmation banner is still holding the old endpoint snapshot.
+    appState.setAlternativeEndpointApproval(
+      true,
+      allowStoredCredentials: false,
+      endpointID: vpnAlt.id,
+      for: profile.id
+    )
+    appState.confirmPendingEndpointSwitch(for: profile.id)
+    await appState.profileSwitchTask?.value
+
+    let clientSnapshot = await appState.client.profileSnapshot
+    #expect(clientSnapshot.profile.host == "100.64.0.94")
+    #expect(clientSnapshot.profile.username.isEmpty)
+    #expect(clientSnapshot.profile.password.isEmpty)
+  }
+
+  @Test("Revoking credentials during Transmission 409 handshake stops credential-bearing retry")
+  func revokeDuringTransmission409HandshakeStopsRetry() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-409-revoke"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "1", count: 40)
+    let vpnHost = "100.64.0.96"
+    let sleepGate = AppBarrier()
+    let transportGate = AppBarrier()
+    let returned409 = AppBoolState(false)
+
+    let transport = MockAppEndpointTransport { request in
+      if request.url?.host == vpnHost {
+        if !(await returned409.get()) {
+          await returned409.set(true)
+          await transportGate.arriveAndWaitUntilOpen()
+          return .http(
+            statusCode: 409,
+            headers: ["X-Transmission-Session-Id": "rotated-sid"],
+            body: Data()
+          )
+        }
+        return appTransmissionStep(for: request, sessionID: "rotated-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in
+      await sleepGate.arriveAndWaitUntilOpen()
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "fbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb") ?? UUID(),
+      name: "NAS",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+    appState.serverIdentitiesByProfileID[profile.id] = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [sharedHash]
+    )
+
+    let failoverTask = Task { @MainActor in
+      await appState.runActiveServerFailover(
+        from: profile,
+        currentEndpoint: profile.primaryEndpoint,
+        epoch: appState.connectionEpoch,
+        refreshGen: appState.refreshGeneration
+      )
+    }
+
+    await sleepGate.waitUntilEntered()
+    await sleepGate.open()
+
+    await transportGate.waitUntilEntered()
+    appState.setAlternativeEndpointApproval(
+      true,
+      allowStoredCredentials: false,
+      endpointID: vpnAlt.id,
+      for: profile.id
+    )
+    await transportGate.open()
+
+    let outcome = await failoverTask.value
+    #expect(outcome == .cancelled)
+    #expect(appState.selectedProfile.activeEndpointID == nil)
+    #expect(await transport.recordedMethods(for: vpnHost) == ["session-get"])
+    #expect(await transport.recordedAuthenticatedHosts().count == 1)
+  }
+
+  @Test("Revoking credentials during qBittorrent login probe stops follow-up requests")
+  func revokeDuringQBitLoginProbeStopsFollowUp() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-qbit-login-revoke"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let vpnHost = "100.64.0.97"
+    let sleepGate = AppBarrier()
+    let transportGate = AppBarrier()
+
+    let transport = MockAppEndpointTransport { request in
+      if request.url?.host == vpnHost {
+        await transportGate.arriveAndWaitUntilOpen()
+        return .http(
+          statusCode: 200,
+          headers: ["Set-Cookie": "SID=qbit-sid; path=/"],
+          body: Data("Ok.".utf8)
+        )
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in
+      await sleepGate.arriveAndWaitUntilOpen()
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 8080,
+      rpcPath: "/",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "fccccccc-cccc-cccc-cccc-cccccccccccc") ?? UUID(),
+      name: "qBit NAS",
+      host: "lan.example.local",
+      port: 8080,
+      rpcPath: "/",
+      useHTTPS: true,
+      username: "admin",
+      password: "secret-password",
+      engine: .qbittorrent,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+    appState.serverIdentitiesByProfileID[profile.id] = ServerIdentitySnapshot(
+      engine: .qbittorrent,
+      daemonVersion: "4.6.5",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [String(repeating: "2", count: 40)]
+    )
+
+    let failoverTask = Task { @MainActor in
+      await appState.runActiveServerFailover(
+        from: profile,
+        currentEndpoint: profile.primaryEndpoint,
+        epoch: appState.connectionEpoch,
+        refreshGen: appState.refreshGeneration
+      )
+    }
+
+    await sleepGate.waitUntilEntered()
+    await sleepGate.open()
+
+    await transportGate.waitUntilEntered()
+    appState.setAlternativeEndpointApproval(
+      true,
+      allowStoredCredentials: false,
+      endpointID: vpnAlt.id,
+      for: profile.id
+    )
+    await transportGate.open()
+
+    let outcome = await failoverTask.value
+    #expect(outcome == .cancelled)
+    #expect(appState.selectedProfile.activeEndpointID == nil)
+    #expect(await transport.recordedHosts().filter { $0 == vpnHost }.count == 1)
+  }
+
+  @Test("Background profile confirmPendingEndpointSwitch serializes after credential revocation")
+  func backgroundProfileConfirmSerializesAfterRevocation() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-bg-confirm-revoke"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let bgHost = "bg.example.local"
+    let vpnHost = "100.64.0.98"
+    let expectedHash = String(repeating: "3", count: 40)
+    let wrongHash = String(repeating: "4", count: 40)
+    let bgUp = AppBoolState(true)
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == bgHost {
+        if await bgUp.get() {
+          return appTransmissionStep(for: request, sessionID: "bg-primary", hashes: [expectedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "bg-vpn", hashes: [wrongHash])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selectedProfile = ServerProfile(
+      id: UUID(uuidString: "fddddddd-dddd-dddd-dddd-dddddddddddd") ?? UUID(),
+      name: "Selected",
+      host: "selected.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let bgProfile = ServerProfile(
+      id: UUID(uuidString: "feeeeeee-eeee-eeee-eeee-eeeeeeeeeeee") ?? UUID(),
+      name: "Background",
+      host: bgHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [selectedProfile, bgProfile]
+    appState.selectedProfileID = selectedProfile.id
+
+    // Register background profile, establish baseline, then trigger a real mismatch confirmation.
+    await appState.fleetMonitor.reconcile(
+      profiles: [bgProfile],
+      selectedProfileID: selectedProfile.id,
+      isRunning: false
+    )
+    _ = await appState.fleetMonitor.pollProfileOnce(bgProfile, forceSessionFetch: true)
+    await bgUp.set(false)
+    _ = await appState.fleetMonitor.pollProfileOnce(bgProfile, forceSessionFetch: true)
+
+    let pending = await appState.fleetMonitor.pendingEndpointConfirmation(for: bgProfile.id)
+    #expect(pending?.candidateEndpoint.id == vpnAlt.id)
+    #expect(pending?.candidateEndpoint.allowStoredCredentials == true)
+    appState.pendingEndpointConfirmations[bgProfile.id] = pending
+
+    let vpnAuthHitsBeforeConfirm = await transport.recordedAuthenticatedHosts()
+      .filter { $0 == vpnHost }
+      .count
+    #expect(vpnAuthHitsBeforeConfirm >= 1)
+
+    // Revoke credentials and enqueue a gated reconcile mirroring reconcileFleetMonitor().
+    appState.setAlternativeEndpointApproval(
+      true,
+      allowStoredCredentials: false,
+      endpointID: vpnAlt.id,
+      for: bgProfile.id
+    )
+    guard let revokedBGProfile = appState.profiles.first(where: { $0.id == bgProfile.id }) else {
+      Issue.record("Expected revoked background profile to remain in appState.profiles")
+      return
+    }
+    let reconcileGate = AppBarrier()
+    appState.enqueueFleetControl { monitor in
+      await reconcileGate.arriveAndWaitUntilOpen()
+      await monitor.reconcile(
+        profiles: [revokedBGProfile],
+        selectedProfileID: selectedProfile.id,
+        isRunning: true
+      )
+    }
+
+    // Confirm immediately; enqueueFleetControl must serialize it behind the gated reconcile.
+    appState.confirmPendingEndpointSwitch(for: bgProfile.id)
+    await reconcileGate.waitUntilEntered()
+    await Task.yield()
+
+    // While reconcile is blocked, confirmPendingEndpointSwitch must not have jumped ahead.
+    #expect(await appState.fleetMonitor.pendingEndpointConfirmation(for: bgProfile.id) != nil)
+    #expect(
+      await transport.recordedAuthenticatedHosts().filter { $0 == vpnHost }.count
+        == vpnAuthHitsBeforeConfirm
+    )
+
+    await reconcileGate.open()
+    await appState.fleetControlTask?.value
+    await appState.fleetMonitor.stopAll()
+
+    #expect(await appState.fleetMonitor.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+    #expect(
+      await transport.recordedAuthenticatedHosts().filter { $0 == vpnHost }.count
+        == vpnAuthHitsBeforeConfirm
+    )
+  }
+}
+
+private actor AppBarrier {
+  private var entered = false
+  private var isOpen = false
+  private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+  private var openWaiters: [CheckedContinuation<Void, Never>] = []
+
+  func arriveAndWaitUntilOpen() async {
+    entered = true
+    let waiters = enteredWaiters
+    enteredWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      openWaiters.append(continuation)
+    }
+  }
+
+  func waitUntilEntered() async {
+    if entered { return }
+    await withCheckedContinuation { continuation in
+      enteredWaiters.append(continuation)
+    }
+  }
+
+  func open() {
+    isOpen = true
+    let waiters = openWaiters
+    openWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
   }
 }
 

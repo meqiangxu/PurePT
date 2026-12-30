@@ -1059,6 +1059,211 @@ struct ServerEndpointAndFailoverTests {
     #expect(finalSnapshot?.displayAddress == "100.64.0.63:9091")
     await monitor.stopAll()
   }
+
+  @Test("attemptFailover rechecks currentProfile after sleep and between RPC calls")
+  func attemptFailoverRechecksLiveProfileDuringBackoffAndProbe() async {
+    let sharedHash = String(repeating: "f", count: 40)
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: "100.64.0.95",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+    let initialProfile = ServerProfile(
+      id: UUID(uuidString: "12345678-1234-1234-1234-1234567890ab") ?? UUID(),
+      name: "NAS",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret",
+      alternativeEndpoints: [vpnAlt]
+    )
+    var revokedCreds = vpnAlt
+    revokedCreds.allowStoredCredentials = false
+    var revokedProfile = initialProfile
+    revokedProfile.alternativeEndpoints = [revokedCreds]
+    let baseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [sharedHash]
+    )
+
+    // Case A: Revoke credentials while suspended in sleepHandler -> zero transport requests.
+    let sleepGateA = CoordinatorBarrier()
+    let liveProfileA = LiveProfileBox(initialProfile)
+    let transportA = MockEndpointTransport { request in
+      transmissionResponse(for: request, sessionID: "vpn-a", hashes: [sharedHash])
+    }
+    let taskA = Task {
+      await EndpointFailoverCoordinator.attemptFailover(
+        profile: initialProfile,
+        currentEndpoint: initialProfile.primaryEndpoint,
+        baselineIdentity: baseline,
+        policy: EndpointFailoverPolicy(backoffSchedule: [0.5], maxAttemptsPerPass: 1),
+        sleepHandler: { _ in
+          await sleepGateA.arriveAndWaitUntilOpen()
+        },
+        currentProfile: {
+          await liveProfileA.get()
+        },
+        backendFactory: { probeProfile in
+          TransmissionRPCClient(profile: probeProfile, transport: transportA)
+        }
+      )
+    }
+    await sleepGateA.waitUntilEntered()
+    await liveProfileA.set(revokedProfile)
+    await sleepGateA.open()
+    let outcomeA = await taskA.value
+    guard case .cancelled = outcomeA else {
+      Issue.record("Expected .cancelled after backoff revocation")
+      return
+    }
+    #expect(await transportA.requests().isEmpty)
+
+    // Case B: Revoke credentials while session-get is in flight -> no follow-up RPCs.
+    let sleepGateB = CoordinatorBarrier()
+    let transportGateB = CoordinatorBarrier()
+    let liveProfileB = LiveProfileBox(initialProfile)
+    let transportB = MockEndpointTransport { request in
+      await transportGateB.arriveAndWaitUntilOpen()
+      return transmissionResponse(for: request, sessionID: "vpn-b", hashes: [sharedHash])
+    }
+    let taskB = Task {
+      await EndpointFailoverCoordinator.attemptFailover(
+        profile: initialProfile,
+        currentEndpoint: initialProfile.primaryEndpoint,
+        baselineIdentity: baseline,
+        policy: EndpointFailoverPolicy(backoffSchedule: [0.5], maxAttemptsPerPass: 1),
+        sleepHandler: { _ in
+          await sleepGateB.arriveAndWaitUntilOpen()
+        },
+        currentProfile: {
+          await liveProfileB.get()
+        },
+        backendFactory: { probeProfile in
+          TransmissionRPCClient(profile: probeProfile, transport: transportB)
+        }
+      )
+    }
+    await sleepGateB.waitUntilEntered()
+    await sleepGateB.open()
+    await transportGateB.waitUntilEntered()
+    await liveProfileB.set(revokedProfile)
+    await transportGateB.open()
+    let outcomeB = await taskB.value
+    guard case .cancelled = outcomeB else {
+      Issue.record("Expected .cancelled after mid-probe revocation")
+      return
+    }
+    #expect(await transportB.requests().count == 1)
+
+    // Case C: Transmission 409 session-ID retry is blocked when credentials are revoked mid-call.
+    let sleepGateC = CoordinatorBarrier()
+    let transportGateC = CoordinatorBarrier()
+    let sent409 = BoolSwitch(false)
+    let liveProfileC = LiveProfileBox(initialProfile)
+    let transportC = MockEndpointTransport { request in
+      if !(await sent409.value()) {
+        await sent409.set(true)
+        await transportGateC.arriveAndWaitUntilOpen()
+        return .http(
+          statusCode: 409,
+          headers: ["X-Transmission-Session-Id": "rotated-sid"],
+          body: Data()
+        )
+      }
+      return transmissionResponse(for: request, sessionID: "rotated-sid", hashes: [sharedHash])
+    }
+    let taskC = Task {
+      await EndpointFailoverCoordinator.attemptFailover(
+        profile: initialProfile,
+        currentEndpoint: initialProfile.primaryEndpoint,
+        baselineIdentity: baseline,
+        policy: EndpointFailoverPolicy(backoffSchedule: [0.5], maxAttemptsPerPass: 1),
+        sleepHandler: { _ in
+          await sleepGateC.arriveAndWaitUntilOpen()
+        },
+        currentProfile: {
+          await liveProfileC.get()
+        },
+        backendFactory: { probeProfile in
+          TransmissionRPCClient(profile: probeProfile, transport: transportC)
+        }
+      )
+    }
+    await sleepGateC.waitUntilEntered()
+    await sleepGateC.open()
+    await transportGateC.waitUntilEntered()
+    await liveProfileC.set(revokedProfile)
+    await transportGateC.open()
+    let outcomeC = await taskC.value
+    guard case .cancelled = outcomeC else {
+      Issue.record("Expected .cancelled after 409 handshake revocation")
+      return
+    }
+    #expect(await transportC.requests().count == 1)
+  }
+}
+
+private actor LiveProfileBox {
+  private var profile: ServerProfile
+
+  init(_ initial: ServerProfile) {
+    self.profile = initial
+  }
+
+  func get() -> ServerProfile {
+    profile
+  }
+
+  func set(_ next: ServerProfile) {
+    profile = next
+  }
+}
+
+private actor CoordinatorBarrier {
+  private var entered = false
+  private var isOpen = false
+  private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+  private var openWaiters: [CheckedContinuation<Void, Never>] = []
+
+  func arriveAndWaitUntilOpen() async {
+    entered = true
+    let waiters = enteredWaiters
+    enteredWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      openWaiters.append(continuation)
+    }
+  }
+
+  func waitUntilEntered() async {
+    if entered { return }
+    await withCheckedContinuation { continuation in
+      enteredWaiters.append(continuation)
+    }
+  }
+
+  func open() {
+    isOpen = true
+    let waiters = openWaiters
+    openWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
+  }
 }
 
 private actor FleetLoopGate {
