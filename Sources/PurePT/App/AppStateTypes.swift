@@ -111,6 +111,8 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case rssManager
   case trackerEditor(TrackerEditorRequest)
   case batchTrackerReplace(Set<TorrentID>)
+  case batchHistory
+  case fleetBatchAction
   case removal(PendingRemovalRequest)
   case pauseConfirmation(PendingPauseConfirmation)
   case quickSwitcher
