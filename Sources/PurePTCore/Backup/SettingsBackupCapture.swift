@@ -39,6 +39,8 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
   public var pushChannelIDsWithSecrets: Set<UUID>
   /// Whether any Keychain read was denied during capture.
   public var hadDeniedKeychainAccess: Bool
+  /// Section IDs explicitly persisted in local storage, or `nil` when constructed directly.
+  public var persistedSectionIDs: Set<String>?
   /// Deterministic SHA-256 fingerprint of this live settings state.
   public var stateFingerprint: String
 
@@ -62,6 +64,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
     rssFeedIDsWithURLs: Set<UUID> = [],
     pushChannelIDsWithSecrets: Set<UUID> = [],
     hadDeniedKeychainAccess: Bool = false,
+    persistedSectionIDs: Set<String>? = nil,
     stateFingerprint: String? = nil
   ) {
     self.serverProfiles = serverProfiles
@@ -82,6 +85,7 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
     self.rssFeedIDsWithURLs = rssFeedIDsWithURLs
     self.pushChannelIDsWithSecrets = pushChannelIDsWithSecrets
     self.hadDeniedKeychainAccess = hadDeniedKeychainAccess
+    self.persistedSectionIDs = persistedSectionIDs
     self.stateFingerprint =
       stateFingerprint
       ?? SettingsBackupCaptureService.computeStateFingerprint(
@@ -98,7 +102,8 @@ public struct LiveSettingsSnapshot: Equatable, Sendable {
         notifications: notifications,
         pushNotifications: pushNotifications,
         generalPreferences: generalPreferences,
-        siteDefaults: siteDefaults
+        siteDefaults: siteDefaults,
+        persistedSectionIDs: persistedSectionIDs
       )
   }
 }
@@ -127,25 +132,29 @@ public enum SettingsBackupCaptureService: Sendable {
     }
 
     let selectedProfileID = profileStore.selectedProfileID()
+    let hasPersistedPTSafeMode = profileStore.hasPersistedPTSafeMode()
     let ptSafeModeEnabled = profileStore.isPTSafeModeEnabled()
-    let hitAndRunPolicy = try profileStore.inspectHitAndRunPolicyReadOnly() ?? HitAndRunPolicy()
+    let rawHitAndRunPolicy = try profileStore.inspectHitAndRunPolicyReadOnly()
+    let hitAndRunPolicy = rawHitAndRunPolicy ?? HitAndRunPolicy()
     let siteDefaults = try profileStore.loadTrackerProfilesStrict()?.map {
       try BackupSiteDefaultEntry(tracker: $0)
     }
-    let trackerQuotaAlertPolicy =
-      try decodeOptionalJSON(
-        TrackerQuotaAlertPolicy.self,
-        key: AppPersistenceKeys.trackerQuotaAlertPolicy,
-        userDefaults: userDefaults,
-        label: "tracker quota alert policy"
-      ) ?? TrackerQuotaAlertPolicy()
-    let reclaimCriteria =
-      try decodeOptionalJSON(
-        ReclaimCriteria.self,
-        key: AppPersistenceKeys.reclaimCriteria,
-        userDefaults: userDefaults,
-        label: "reclaim criteria"
-      ) ?? ReclaimCriteria()
+    let rawTrackerQuotaAlertPolicy = try decodeOptionalJSON(
+      TrackerQuotaAlertPolicy.self,
+      key: AppPersistenceKeys.trackerQuotaAlertPolicy,
+      userDefaults: userDefaults,
+      label: "tracker quota alert policy"
+    )
+    let trackerQuotaAlertPolicy = rawTrackerQuotaAlertPolicy ?? TrackerQuotaAlertPolicy()
+    let rawReclaimCriteria = try decodeOptionalJSON(
+      ReclaimCriteria.self,
+      key: AppPersistenceKeys.reclaimCriteria,
+      userDefaults: userDefaults,
+      label: "reclaim criteria"
+    )
+    let reclaimCriteria = rawReclaimCriteria ?? ReclaimCriteria()
+    let hasPersistedConfirmBeforeDelete =
+      userDefaults.object(forKey: AppPersistenceKeys.confirmBeforeDelete) != nil
     let confirmBeforeDelete =
       userDefaults.object(forKey: AppPersistenceKeys.confirmBeforeDelete) as? Bool ?? true
 
@@ -167,27 +176,45 @@ public enum SettingsBackupCaptureService: Sendable {
     }
     let restoredRSSFeedIDMap = try decodeRestoredRSSFeedIDMap(userDefaults: userDefaults)
 
-    let watchFolder =
-      try decodeOptionalJSON(
-        BackupWatchFolderSettings.self,
-        key: AppPersistenceKeys.watchFolderSettings,
-        userDefaults: userDefaults,
-        label: "watch folder settings"
-      ) ?? BackupWatchFolderSettings()
-    let notifications =
-      try decodeOptionalJSON(
-        NotificationSettings.self,
-        key: AppPersistenceKeys.notificationSettings,
-        userDefaults: userDefaults,
-        label: "notification settings"
-      ) ?? NotificationSettings()
-    let pushNotifications =
-      try decodeOptionalJSON(
-        PushNotificationSettings.self,
-        key: AppPersistenceKeys.pushNotificationSettings,
-        userDefaults: userDefaults,
-        label: "push notification settings"
-      ) ?? PushNotificationSettings()
+    let rawWatchFolder = try decodeOptionalJSON(
+      BackupWatchFolderSettings.self,
+      key: AppPersistenceKeys.watchFolderSettings,
+      userDefaults: userDefaults,
+      label: "watch folder settings"
+    )
+    let watchFolder = rawWatchFolder ?? BackupWatchFolderSettings()
+    let rawNotifications = try decodeOptionalJSON(
+      NotificationSettings.self,
+      key: AppPersistenceKeys.notificationSettings,
+      userDefaults: userDefaults,
+      label: "notification settings"
+    )
+    let notifications = rawNotifications ?? NotificationSettings()
+    let rawPushNotifications = try decodeOptionalJSON(
+      PushNotificationSettings.self,
+      key: AppPersistenceKeys.pushNotificationSettings,
+      userDefaults: userDefaults,
+      label: "push notification settings"
+    )
+    let pushNotifications = rawPushNotifications ?? PushNotificationSettings()
+
+    let hasPersistedGeneralPreferences = Self.generalPreferenceKeys.contains {
+      userDefaults.object(forKey: $0) != nil
+    }
+    var persistedSectionIDs = Set<String>()
+    if hasPersistedPTSafeMode { persistedSectionIDs.insert("policy:ptSafeMode") }
+    if hasPersistedConfirmBeforeDelete {
+      persistedSectionIDs.insert("policy:confirmBeforeDelete")
+    }
+    if rawHitAndRunPolicy != nil || siteDefaults != nil {
+      persistedSectionIDs.insert("policy:hitAndRun")
+    }
+    if rawTrackerQuotaAlertPolicy != nil { persistedSectionIDs.insert("policy:trackerQuota") }
+    if rawReclaimCriteria != nil { persistedSectionIDs.insert("policy:reclaimCriteria") }
+    if rawWatchFolder != nil { persistedSectionIDs.insert("watchFolder") }
+    if rawNotifications != nil { persistedSectionIDs.insert("notifications") }
+    if rawPushNotifications != nil { persistedSectionIDs.insert("pushNotifications") }
+    if hasPersistedGeneralPreferences { persistedSectionIDs.insert("generalPreferences") }
 
     let generalPreferences = BackupGeneralPreferences(
       languageMode: userDefaults.string(forKey: AppPersistenceKeys.languageMode)
@@ -363,7 +390,8 @@ public enum SettingsBackupCaptureService: Sendable {
       profileIDsWithCredentials: profileIDsWithCredentials,
       rssFeedIDsWithURLs: rssFeedIDsWithURLs,
       pushChannelIDsWithSecrets: pushChannelIDsWithSecrets,
-      hadDeniedKeychainAccess: hadDeniedKeychain
+      hadDeniedKeychainAccess: hadDeniedKeychain,
+      persistedSectionIDs: persistedSectionIDs
     )
 
     let payload = SettingsBackupPayload(
@@ -405,9 +433,27 @@ public enum SettingsBackupCaptureService: Sendable {
       notifications: snapshot.notifications,
       pushNotifications: snapshot.pushNotifications,
       generalPreferences: snapshot.generalPreferences,
-      siteDefaults: snapshot.siteDefaults
+      siteDefaults: snapshot.siteDefaults,
+      persistedSectionIDs: snapshot.persistedSectionIDs
     )
   }
+
+  private static let generalPreferenceKeys: [String] = [
+    AppPersistenceKeys.languageMode,
+    AppPersistenceKeys.appearanceMode,
+    AppPersistenceKeys.pollingInterval,
+    AppPersistenceKeys.fleetPollingInterval,
+    AppPersistenceKeys.pausePollingInBackground,
+    AppPersistenceKeys.menuBarDisplayMode,
+    AppPersistenceKeys.isSidebarSparklineExpanded,
+    AppPersistenceKeys.isSidebarTrackersExpanded,
+    AppPersistenceKeys.isSidebarLabelsExpanded,
+    AppPersistenceKeys.torrentViewMode,
+    AppPersistenceKeys.cardDensity,
+    AppPersistenceKeys.dockBadgeMode,
+    AppPersistenceKeys.autoCheckForUpdates,
+    AppPersistenceKeys.updateCheckFrequency,
+  ]
 
   static func computeStateFingerprint(
     serverProfiles: [ServerProfile],
@@ -423,7 +469,8 @@ public enum SettingsBackupCaptureService: Sendable {
     notifications: NotificationSettings,
     pushNotifications: PushNotificationSettings,
     generalPreferences: BackupGeneralPreferences,
-    siteDefaults: [BackupSiteDefaultEntry]?
+    siteDefaults: [BackupSiteDefaultEntry]?,
+    persistedSectionIDs: Set<String>? = nil
   ) -> String {
     struct FingerprintBody: Codable {
       let serverProfiles: [ServerProfile]
@@ -441,6 +488,7 @@ public enum SettingsBackupCaptureService: Sendable {
       let pushNotifications: PushNotificationSettings
       let generalPreferences: BackupGeneralPreferences
       let siteDefaults: [BackupSiteDefaultEntry]?
+      let persistedSectionIDs: [String]?
     }
     var canonicalWatch = watchFolder
     canonicalWatch.discoveredDestinations = nil
@@ -464,7 +512,8 @@ public enum SettingsBackupCaptureService: Sendable {
       notifications: notifications,
       pushNotifications: pushNotifications,
       generalPreferences: generalPreferences,
-      siteDefaults: siteDefaults
+      siteDefaults: siteDefaults,
+      persistedSectionIDs: persistedSectionIDs.map { $0.sorted() }
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]

@@ -1109,13 +1109,29 @@ public enum SettingsBackupRestoreEngine: Sendable {
       }
     }
 
+    func isSectionClean<T: Equatable>(
+      id: String,
+      local: T,
+      defaultValue: T
+    ) -> Bool {
+      guard liveSnapshot.serverProfiles.isEmpty, local == defaultValue else { return false }
+      if let persistedSectionIDs = liveSnapshot.persistedSectionIDs {
+        return !persistedSectionIDs.contains(id)
+      }
+      return true
+    }
+
     appendScalarDiff(
       items: &items,
       id: "policy:ptSafeMode",
       category: "policy",
       title: L10n.string("PT Safe Mode"),
       local: liveSnapshot.ptSafeModeEnabled, incoming: payload.ptSafeModeEnabled,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "policy:ptSafeMode",
+        local: liveSnapshot.ptSafeModeEnabled,
+        defaultValue: true
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1123,7 +1139,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "policy",
       title: L10n.string("Confirm Before Delete"),
       local: liveSnapshot.confirmBeforeDelete, incoming: payload.confirmBeforeDelete,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "policy:confirmBeforeDelete",
+        local: liveSnapshot.confirmBeforeDelete,
+        defaultValue: true
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1131,8 +1151,14 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "policy",
       title: L10n.string("Hit & Run Policy and Tracker Profiles"),
       local: localRules, incoming: incomingRules,
-      isClean: liveSnapshot.serverProfiles.isEmpty && localRules.trackerProfiles?.isEmpty == true
-        && liveSnapshot.hitAndRunPolicy == HitAndRunPolicy()
+      isClean: isSectionClean(
+        id: "policy:hitAndRun",
+        local: localRules,
+        defaultValue: TrackerProfilesArchiveSection(
+          trackerProfiles: [],
+          hitAndRunPolicy: HitAndRunPolicy()
+        )
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1140,7 +1166,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "policy",
       title: L10n.string("Tracker Quota Alerts"),
       local: liveSnapshot.trackerQuotaAlertPolicy, incoming: payload.trackerQuotaAlertPolicy,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "policy:trackerQuota",
+        local: liveSnapshot.trackerQuotaAlertPolicy,
+        defaultValue: TrackerQuotaAlertPolicy()
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1148,7 +1178,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "policy",
       title: L10n.string("Disk Reclaimer Criteria"),
       local: liveSnapshot.reclaimCriteria, incoming: payload.reclaimCriteria,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "policy:reclaimCriteria",
+        local: liveSnapshot.reclaimCriteria,
+        defaultValue: ReclaimCriteria()
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1156,7 +1190,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "automation",
       title: L10n.string("Watch Folder"),
       local: liveSnapshot.watchFolder, incoming: payload.watchFolder,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "watchFolder",
+        local: liveSnapshot.watchFolder,
+        defaultValue: BackupWatchFolderSettings()
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1164,7 +1202,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "notifications",
       title: L10n.string("macOS Notifications"),
       local: liveSnapshot.notifications, incoming: payload.notifications,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "notifications",
+        local: liveSnapshot.notifications,
+        defaultValue: NotificationSettings()
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1173,7 +1215,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       title: L10n.string("Push Notification Channels"),
       local: liveSnapshot.pushNotifications,
       incoming: payload.pushNotifications.toPushNotificationSettings(),
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "pushNotifications",
+        local: liveSnapshot.pushNotifications,
+        defaultValue: PushNotificationSettings()
+      )
     )
     appendScalarDiff(
       items: &items,
@@ -1181,7 +1227,11 @@ public enum SettingsBackupRestoreEngine: Sendable {
       category: "preferences",
       title: L10n.string("General Preferences"),
       local: liveSnapshot.generalPreferences, incoming: payload.generalPreferences,
-      isClean: liveSnapshot.serverProfiles.isEmpty
+      isClean: isSectionClean(
+        id: "generalPreferences",
+        local: liveSnapshot.generalPreferences,
+        defaultValue: BackupGeneralPreferences()
+      )
     )
 
     if let siteDefaults = payload.siteDefaults, !siteDefaults.isEmpty {

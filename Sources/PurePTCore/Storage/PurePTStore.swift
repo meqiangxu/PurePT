@@ -1111,6 +1111,11 @@ public struct PurePTStore: Sendable {
     defaultsBox.defaults.object(forKey: AppPersistenceKeys.ptSafeModeEnabled) as? Bool ?? true
   }
 
+  /// Returns whether PT Safe Mode has been explicitly persisted in `UserDefaults`.
+  func hasPersistedPTSafeMode() -> Bool {
+    defaultsBox.defaults.object(forKey: AppPersistenceKeys.ptSafeModeEnabled) != nil
+  }
+
   /// Persists the PT Safe Mode preference.
   public func setPTSafeModeEnabled(_ enabled: Bool) {
     defaultsBox.defaults.set(enabled, forKey: AppPersistenceKeys.ptSafeModeEnabled)
