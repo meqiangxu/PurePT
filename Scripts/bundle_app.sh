@@ -807,6 +807,8 @@ compile_swiftc_widget_arch() {
     -I "${core_dir}" \
     -I "${widget_dir}" \
     -Xlinker -dead_strip \
+    -Xlinker -e \
+    -Xlinker _NSExtensionMain \
     -module-name PurePTWidgetExtension \
     "${entry_swift}" \
     "${widget_lib}" \
@@ -1571,6 +1573,12 @@ write_info_plist() {
   <string>PurePT</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>DTPlatformName</key>
+  <string>macosx</string>
   <key>CFBundleShortVersionString</key>
   <string>${esc_version}</string>
   <key>CFBundleVersion</key>
