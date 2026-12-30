@@ -435,6 +435,10 @@ final class AppState {
       let oldValue = fleetBridge.backgroundFleetSnapshots
       fleetBridge.backgroundFleetSnapshots = newValue
       if newValue != oldValue {
+        for removedID in oldValue.keys where newValue[removedID] == nil {
+          fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: removedID)
+          fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: removedID)
+        }
         syncFleetTelemetryCaches()
         fleetSearchRevision &+= 1
       }

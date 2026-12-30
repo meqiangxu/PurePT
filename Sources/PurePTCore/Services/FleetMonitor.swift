@@ -54,6 +54,7 @@ public actor FleetMonitor {
         connectionToken: profile.fleetConnectionToken,
         connectionGeneration: pollGeneration,
         snapshot: snapshot,
+        activeEndpoint: activeEndpoint,
         safetyUpdatedAt: safetyUpdatedAt
       )
     }
@@ -433,6 +434,7 @@ public actor FleetMonitor {
       sequence: nextCallbackSequence,
       connectionToken: profile.fleetConnectionToken,
       snapshot: outcome.snapshot,
+      activeEndpoint: activeEndpointForPoll,
       safetyUpdatedAt: outcome.snapshot.lastUpdatedAt ?? Date()
     )
   }
@@ -816,9 +818,36 @@ public actor FleetMonitor {
     return update
   }
 
+  /// Active endpoint, profile configuration, and poll generation tracked for a monitored server.
+  public struct ActiveEndpointBinding: Equatable, Sendable {
+    /// Configured server profile owned by the monitor state.
+    public let profile: ServerProfile
+    /// Verified active endpoint currently targeted by the monitor client.
+    public let endpoint: ServerEndpoint
+    /// Monotonic monitor generation assigned to the active endpoint session.
+    public let generation: UInt64
+
+    /// Creates an active endpoint binding snapshot.
+    public init(profile: ServerProfile, endpoint: ServerEndpoint, generation: UInt64) {
+      self.profile = profile
+      self.endpoint = endpoint
+      self.generation = generation
+    }
+  }
+
   /// Returns the active display address currently tracked for `profileID`, if monitored.
   public func activeDisplayAddress(for profileID: UUID) -> String? {
     states[profileID]?.activeEndpoint.displayAddress
+  }
+
+  /// Returns the active endpoint binding currently tracked for `profileID`, if monitored.
+  public func activeEndpointBinding(for profileID: UUID) -> ActiveEndpointBinding? {
+    guard let state = states[profileID] else { return nil }
+    return ActiveEndpointBinding(
+      profile: state.profile,
+      endpoint: state.activeEndpoint,
+      generation: state.pollGeneration
+    )
   }
 
   /// Returns any pending endpoint identity confirmation request for `profileID`.
@@ -868,7 +897,8 @@ public actor FleetMonitor {
     state.latestAttemptID = advanceAttemptID(for: profileID)
     state.snapshot = FleetServerSnapshot.connecting(
       for: state.profile.profile(using: liveEndpoint),
-      isSelected: false
+      isSelected: false,
+      connectionGeneration: state.pollGeneration
     )
     let update = emitUpdate(for: &state)
     states[profileID] = state
@@ -983,6 +1013,7 @@ public actor FleetMonitor {
         endpoint: endpoint,
         transport: activeTransport
       )
+      latest.pollGeneration = allocatePollGeneration()
       latest.lastIdentity = identity
       latest.pendingEndpointConfirmation = nil
       latest.consecutiveFailures = 0
@@ -1016,6 +1047,7 @@ public actor FleetMonitor {
         unsafeProtocols: session.unsafeProtocols,
         lastErrorMessage: nil,
         lastUpdatedAt: Date(),
+        connectionGeneration: latest.pollGeneration,
         torrentSummaries: summaries
       )
       latest.safetyUpdatedAt = latest.snapshot.lastUpdatedAt
@@ -1050,6 +1082,7 @@ public actor FleetMonitor {
         unsafeProtocols: [],
         lastErrorMessage: message,
         lastUpdatedAt: Date(),
+        connectionGeneration: latest.pollGeneration,
         torrentSummaries: []
       )
       latest.safetyUpdatedAt = latest.snapshot.lastUpdatedAt
@@ -1082,6 +1115,7 @@ public actor FleetMonitor {
         unsafeProtocols: [],
         lastErrorMessage: redactedMessage,
         lastUpdatedAt: Date(),
+        connectionGeneration: latest.pollGeneration,
         torrentSummaries: []
       )
       latest.safetyUpdatedAt = latest.snapshot.lastUpdatedAt

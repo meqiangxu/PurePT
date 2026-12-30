@@ -12,10 +12,10 @@ private actor FleetBatchBackendCache {
 
   func backend(
     for profile: ServerProfile,
+    token: String,
     generation: UInt64,
     transport: any RPCTransport
   ) -> any TorrentBackend {
-    let token = profile.fleetConnectionToken
     if let existing = entries[profile.id],
       existing.token == token,
       existing.generation == generation
@@ -140,6 +140,7 @@ extension AppState {
     maxChunkSizePerRequest: Int = 50,
     beforeChunkDispatch: (@Sendable (UUID, [TorrentID]) async -> Void)? = nil
   ) async -> FleetBatchExecutionResult? {
+    syncFleetConnectionGenerations()
     guard let preview = fleetBridge.activeFleetBatchPreview,
       preview.canExecute,
       !fleetBridge.isFleetBatchRunning,
@@ -193,6 +194,7 @@ extension AppState {
   func dismissFleetBatchSheet() {
     guard !fleetBridge.isFleetBatchRunning else { return }
     fleetBridge.fleetBatchPrepareGeneration &+= 1
+    fleetBridge.fleetBatchReconcileGeneration &+= 1
     fleetBridge.isFleetBatchReconciling = false
     fleetBridge.isFleetBatchSheetPresented = false
     fleetBridge.activeFleetBatchPreview = nil
@@ -218,9 +220,11 @@ extension AppState {
 
     fleetBridge.fleetBatchPrepareGeneration &+= 1
     let prepareGen = fleetBridge.fleetBatchPrepareGeneration
+    fleetBridge.fleetBatchReconcileGeneration &+= 1
+    let reconcileGen = fleetBridge.fleetBatchReconcileGeneration
     fleetBridge.isFleetBatchReconciling = true
     defer {
-      if fleetBridge.fleetBatchPrepareGeneration == prepareGen {
+      if fleetBridge.fleetBatchReconcileGeneration == reconcileGen {
         fleetBridge.isFleetBatchReconciling = false
       }
     }
@@ -293,6 +297,21 @@ extension AppState {
     fleetBridge.fleetBatchRetryBlockedMessage = nil
   }
 
+  func invalidateFleetBatchPreviewIfNeeded(for serverID: UUID) {
+    let previewReferencesServer =
+      fleetBridge.activeFleetBatchPreview?.serverGroups.contains { $0.serverID == serverID }
+      ?? false
+    fleetBridge.fleetBatchPrepareGeneration &+= 1
+    guard !fleetBridge.isFleetBatchRunning, previewReferencesServer else { return }
+    fleetBridge.activeFleetBatchPreview = nil
+    fleetBridge.activeFleetBatchResult = nil
+    fleetBridge.fleetBatchRetryBlockedMessage = nil
+    if fleetBridge.isFleetBatchSheetPresented {
+      fleetBridge.isFleetBatchSheetPresented = false
+      showNotice(L10n.string("Server connection changed"), style: .warning)
+    }
+  }
+
   // MARK: - Private Helpers
 
   private func makeFleetBatchPreviewContexts(
@@ -303,10 +322,12 @@ extension AppState {
     contexts.reserveCapacity(profiles.count)
 
     for profile in profiles {
-      let generation = fleetConnectionGeneration(for: profile.id)
+      let binding = resolvedFleetServerBinding(for: profile)
+      let effectiveProfile = binding?.effectiveProfile ?? effectiveConnectionProfile(for: profile)
+      let generation = binding?.generation ?? fleetConnectionGeneration(for: profile.id)
       let telemetry = fleetTelemetry(for: profile.id)
       let availability: FleetServerAvailability
-      if !isFleetProfileEligible(profile.id) {
+      if !isFleetProfileEligible(profile.id) || binding == nil {
         availability = .disconnected
       } else {
         availability =
@@ -316,7 +337,7 @@ extension AppState {
             : (profile.fleetMonitoringEnabled ? .connecting : .unmonitored))
       }
       contexts[profile.id] = FleetBatchServerPreviewContext(
-        profile: profile,
+        profile: effectiveProfile,
         connectionGeneration: generation,
         availability: availability,
         isPTSafe: telemetry?.isPTSafe,
@@ -332,13 +353,18 @@ extension AppState {
   ) -> FleetBatchDependencies {
     let backendCache = FleetBatchBackendCache()
     let fallbackTransport: any RPCTransport = rpcTransport ?? FleetMonitor.defaultSession
+    let monitor = fleetMonitor
 
     return FleetBatchDependencies(
       resolveServer: { [weak self] serverID in
         let resolved = await MainActor.run {
           () -> (
+            rawProfile: ServerProfile,
             profile: ServerProfile,
+            activeEndpoint: ServerEndpoint,
+            connectionToken: String,
             generation: UInt64,
+            monitorGeneration: UInt64?,
             isSelected: Bool,
             isAvailable: Bool,
             unavailableReason: FleetBatchSkipReason?,
@@ -346,13 +372,31 @@ extension AppState {
           )? in
           guard let self else { return nil }
           self.syncFleetConnectionGenerations()
-          guard let profile = self.profilesByID[serverID] else { return nil }
-          let generation = self.fleetConnectionGeneration(for: serverID)
+          guard let rawProfile = self.profilesByID[serverID] else { return nil }
+          guard let binding = self.resolvedFleetServerBinding(for: rawProfile) else {
+            let effective = self.effectiveConnectionProfile(for: rawProfile)
+            return (
+              rawProfile: rawProfile,
+              profile: effective,
+              activeEndpoint: rawProfile.activeEndpoint,
+              connectionToken: effective.fleetConnectionToken,
+              generation: self.fleetConnectionGeneration(for: serverID),
+              monitorGeneration: nil,
+              isSelected: serverID == self.selectedProfileID,
+              isAvailable: false,
+              unavailableReason: .serverConnectionChanged,
+              activeClient: nil
+            )
+          }
 
           guard self.isFleetProfileEligible(serverID) else {
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: serverID == self.selectedProfileID,
               isAvailable: false,
               unavailableReason: .serverDisconnected,
@@ -363,8 +407,12 @@ extension AppState {
           if serverID == self.selectedProfileID {
             let connected = self.connectionState.isConnected
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: nil,
               isSelected: true,
               isAvailable: connected,
               unavailableReason: connected ? nil : .serverDisconnected,
@@ -372,10 +420,14 @@ extension AppState {
             )
           }
 
-          guard profile.fleetMonitoringEnabled else {
+          guard rawProfile.fleetMonitoringEnabled else {
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: false,
               isAvailable: false,
               unavailableReason: .serverUnmonitored,
@@ -387,8 +439,12 @@ extension AppState {
           let staleAfter = self.fleetBrowserStaleThreshold
           guard let snapshot = self.backgroundFleetSnapshots[serverID] else {
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: false,
               isAvailable: false,
               unavailableReason: .serverDisconnected,
@@ -399,8 +455,12 @@ extension AppState {
           switch availability {
           case .live:
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: false,
               isAvailable: true,
               unavailableReason: nil,
@@ -408,8 +468,12 @@ extension AppState {
             )
           case .stale:
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: false,
               isAvailable: false,
               unavailableReason: .serverStale,
@@ -417,8 +481,12 @@ extension AppState {
             )
           case .unmonitored:
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: false,
               isAvailable: false,
               unavailableReason: .serverUnmonitored,
@@ -426,8 +494,12 @@ extension AppState {
             )
           case .disconnected, .connecting:
             return (
-              profile: profile,
-              generation: generation,
+              rawProfile: rawProfile,
+              profile: binding.effectiveProfile,
+              activeEndpoint: binding.activeEndpoint,
+              connectionToken: binding.connectionToken,
+              generation: binding.generation,
+              monitorGeneration: binding.monitorGeneration,
               isSelected: false,
               isAvailable: false,
               unavailableReason: .serverDisconnected,
@@ -437,15 +509,51 @@ extension AppState {
         }
         guard let resolved else { return nil }
         let backend: (any TorrentBackend)?
+        var isAvailable = resolved.isAvailable
+        var unavailableReason = resolved.unavailableReason
         if resolved.isAvailable {
-          if resolved.isSelected,
-            let activeClient = resolved.activeClient,
-            await activeClient.profileSnapshot.profile.matchesConnection(of: resolved.profile)
-          {
-            backend = activeClient
+          if resolved.isSelected {
+            if let activeClient = resolved.activeClient,
+              await activeClient.profileSnapshot.profile.matchesConnection(of: resolved.profile)
+            {
+              backend = activeClient
+            } else {
+              // Fail closed instead of constructing a side-channel backend to a mismatched host.
+              backend = nil
+              isAvailable = false
+              unavailableReason = .serverConnectionChanged
+            }
           } else {
+            if let monitorBinding = await monitor.activeEndpointBinding(for: serverID) {
+              let expectedMonitorGen = resolved.monitorGeneration ?? 0
+              let matchesMonitor =
+                expectedMonitorGen > 0
+                && monitorBinding.profile.matchesEndpointConfiguration(of: resolved.rawProfile)
+                && monitorBinding.endpoint == resolved.activeEndpoint
+                && monitorBinding.generation == expectedMonitorGen
+              guard matchesMonitor else {
+                return FleetBatchResolvedServer(
+                  profile: resolved.profile,
+                  connectionToken: resolved.connectionToken,
+                  connectionGeneration: resolved.generation,
+                  isAvailable: false,
+                  unavailableReason: .serverConnectionChanged,
+                  backend: nil
+                )
+              }
+            } else if let expectedMonitorGen = resolved.monitorGeneration, expectedMonitorGen > 0 {
+              return FleetBatchResolvedServer(
+                profile: resolved.profile,
+                connectionToken: resolved.connectionToken,
+                connectionGeneration: resolved.generation,
+                isAvailable: false,
+                unavailableReason: .serverConnectionChanged,
+                backend: nil
+              )
+            }
             backend = await backendCache.backend(
               for: resolved.profile,
+              token: resolved.connectionToken,
               generation: resolved.generation,
               transport: fallbackTransport
             )
@@ -455,10 +563,10 @@ extension AppState {
         }
         return FleetBatchResolvedServer(
           profile: resolved.profile,
-          connectionToken: resolved.profile.fleetConnectionToken,
+          connectionToken: resolved.connectionToken,
           connectionGeneration: resolved.generation,
-          isAvailable: resolved.isAvailable,
-          unavailableReason: resolved.unavailableReason,
+          isAvailable: isAvailable,
+          unavailableReason: unavailableReason,
           backend: backend
         )
       },

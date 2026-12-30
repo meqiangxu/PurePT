@@ -459,6 +459,8 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
   public let connectionGeneration: UInt64
   /// Updated server telemetry snapshot.
   public let snapshot: FleetServerSnapshot
+  /// Verified active endpoint targeted when this snapshot was produced.
+  public let activeEndpoint: ServerEndpoint?
 
   /// Time of the session check or connection failure, independent of telemetry-only polls.
   public let safetyUpdatedAt: Date?
@@ -469,6 +471,7 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
     connectionToken: String,
     connectionGeneration: UInt64 = 0,
     snapshot: FleetServerSnapshot,
+    activeEndpoint: ServerEndpoint? = nil,
     safetyUpdatedAt: Date? = nil
   ) {
     self.safetyUpdatedAt = safetyUpdatedAt
@@ -476,6 +479,7 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
     self.connectionToken = connectionToken
     self.connectionGeneration = connectionGeneration
     self.snapshot = snapshot
+    self.activeEndpoint = activeEndpoint
   }
 }
 
