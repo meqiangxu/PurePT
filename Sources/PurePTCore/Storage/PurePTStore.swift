@@ -1062,9 +1062,16 @@ public struct PurePTStore: Sendable {
 
   /// Resolves a specific profile by ID and hydrates its credential from secure storage.
   public func resolveProfile(id: UUID) throws -> ServerProfile {
+    try resolveProfile(id: id, allowDefaultFallback: true)
+  }
+
+  func resolveProfile(id: UUID, allowDefaultFallback: Bool) throws -> ServerProfile {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
-    let profiles = try loadEffectiveProfilesLocked()
+    let profiles =
+      allowDefaultFallback
+      ? try loadEffectiveProfilesLocked()
+      : try loadPersistedProfilesStrict()
     guard let matched = profiles.first(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(id.uuidString)
     }

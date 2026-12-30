@@ -214,17 +214,21 @@ public struct RSSFeedStore: @unchecked Sendable {
     private let lock = NSLock()
     private var replacement: String?
     private var committed = false
+    /// Whether this change replaces or writes a feed URL (as opposed to deleting it).
+    public let writesFeedURL: Bool
     /// Whether this change is an explicit user-initiated replacement allowing ACL reset.
     public let isExplicitReplacement: Bool
 
     private let previousFeed: RSSFeed?
     private var replacementResult: Result<Void, any Error>?
+    private var metadataPublished = false
 
     /// Creates a URL edit, retaining the previous source metadata for recovery on failure.
     public init(
       replacement: String?, isExplicitReplacement: Bool = false, previousFeed: RSSFeed? = nil
     ) {
       self.replacement = replacement
+      self.writesFeedURL = replacement != nil
       self.isExplicitReplacement = isExplicitReplacement
       self.previousFeed = previousFeed
     }
@@ -274,9 +278,19 @@ public struct RSSFeedStore: @unchecked Sendable {
       lock.withLock { committed }
     }
 
+    /// Whether the metadata snapshot covering this change has been durably published.
+    public var isMetadataPublished: Bool {
+      lock.withLock { metadataPublished }
+    }
+
+    fileprivate func markMetadataPublished() {
+      lock.withLock { metadataPublished = true }
+    }
+
     fileprivate func acknowledge() {
       lock.withLock {
         committed = true
+        metadataPublished = true
         replacement = nil
       }
     }
@@ -756,6 +770,9 @@ public struct RSSFeedStore: @unchecked Sendable {
     } else {
       try Self.commitURLs(urlChanges, in: credentials) {
         userDefaults.set(data, forKey: userDefaultsKey)
+        for change in urlChanges.values where !change.writesFeedURL {
+          change.markMetadataPublished()
+        }
       }
       let result = Result {
         try Self.finishURLChanges(urlChanges, in: credentials)
@@ -848,6 +865,9 @@ public struct RSSFeedStore: @unchecked Sendable {
         }
       }
       try writeDataAtomically(JSONEncoder().encode(feeds), to: fileURL)
+      for change in ordinary.values where !change.writesFeedURL {
+        change.markMetadataPublished()
+      }
       for change in replacements.values where change.replacementError == nil {
         change.acknowledge()
       }
@@ -862,6 +882,9 @@ public struct RSSFeedStore: @unchecked Sendable {
     let hasURLWrites = urlChanges.values.contains { $0.pendingURL != nil }
     if !hasURLWrites {
       try Self.writeDataAtomically(data, to: fileURL)
+      for change in urlChanges.values where !change.writesFeedURL {
+        change.markMetadataPublished()
+      }
     } else {
       // Stage the bytes first. A blocked directory must leave the Keychain untouched.
       let directory = fileURL.deletingLastPathComponent()
@@ -873,6 +896,9 @@ public struct RSSFeedStore: @unchecked Sendable {
       try Self.commitURLs(urlChanges, in: credentials) {
         guard Darwin.rename(staged.path, fileURL.path) == 0 else {
           throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        for change in urlChanges.values where !change.writesFeedURL {
+          change.markMetadataPublished()
         }
       }
     }

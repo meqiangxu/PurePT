@@ -395,6 +395,7 @@ extension AppState {
       || isRSSManagerPresented
       || trackerEditorRequest != nil
       || isBatchTrackerReplaceSheetPresented
+      || isBatchHistorySheetPresented
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil

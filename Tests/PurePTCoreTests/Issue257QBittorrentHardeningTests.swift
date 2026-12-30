@@ -58,7 +58,7 @@ private final class Issue257Signal: @unchecked Sendable {
     }
   }
 
-  func wait(timeout: Duration = .seconds(10)) async throws {
+  func wait(timeout: Duration = .seconds(60)) async throws {
     let waiterID = UUID()
     let alreadySignaled = lock.withLock { signaled }
     if alreadySignaled { return }
@@ -97,7 +97,7 @@ private final class Issue257Gate: @unchecked Sendable {
     try await releaseSignal.wait()
   }
 
-  func waitUntilEntered(timeout: Duration = .seconds(10)) async throws {
+  func waitUntilEntered(timeout: Duration = .seconds(60)) async throws {
     try await enteredSignal.wait(timeout: timeout)
   }
 

@@ -49,7 +49,7 @@ jobs:
             exit 0
           fi
 
-          readonly docs_re='^(README(\.[^/]+)?\.md|CHANGELOG\.md|CONTRIBUTING\.md|SECURITY\.md|LICENSE|GEMINI\.md|iOS/README\.md|docs/.*|Assets/readme/.*|Assets/screenshots/.*|\.github/ISSUE_TEMPLATE/.*|\.github/PULL_REQUEST_TEMPLATE\.md)$'
+          readonly docs_re='^([^/]+\.md|LICENSE(\.(md|txt))?|docs/.*|(iOS|Extensions/[^/]+)/(README|CHANGELOG)([^/]*)\.md|iOS/docs/.*|Assets/readme/.*|Assets/screenshots/.*|\.github/ISSUE_TEMPLATE/.*|\.github/PULL_REQUEST_TEMPLATE\.md|\.github/FUNDING\.yml)$'
 
           changed_count=0
           docs_only="true"

@@ -70,6 +70,11 @@ struct PurePTApp: App {
         }
         .keyboardShortcut("k", modifiers: .command)
         .disabled(appState.isAnyModalSheetPresented && !appState.isQuickSwitcherPresented)
+
+        Button(L10n.string("Operation History...")) {
+          appState.openBatchHistorySheet()
+        }
+        .disabled(appState.isAnyModalSheetPresented && !appState.isBatchHistorySheetPresented)
       }
 
       CommandGroup(after: .sidebar) {

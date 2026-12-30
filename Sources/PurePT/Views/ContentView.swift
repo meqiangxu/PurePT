@@ -242,6 +242,19 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      isPresented: $state.isBatchHistorySheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      BatchOperationHistorySheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
       isPresented: $state.isUpdateSheetPresented,
       onDismiss: {
         Task { @MainActor in
@@ -968,6 +981,19 @@ private struct MainWindowToolbar: ToolbarContent {
       }
       .help("RSS Watcher")
       .disabled(appState.isAnyModalSheetPresented)
+
+      Button {
+        appState.openBatchHistorySheet()
+      } label: {
+        Label(
+          L10n.string("History"),
+          systemImage: appState.pendingBatchReconciliationCount > 0
+            ? "exclamationmark.arrow.circlepath"
+            : "clock.arrow.circlepath"
+        )
+      }
+      .help(L10n.string("Operation History"))
+      .disabled(appState.isAnyModalSheetPresented && !appState.isBatchHistorySheetPresented)
 
       Button {
         appState.isInspectorPresented.toggle()

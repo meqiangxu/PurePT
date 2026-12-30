@@ -7,6 +7,7 @@ import PurePTCore
 @MainActor
 final class FleetBridgeStore {
   var isFleetOverviewActive: Bool = false
+  var fleetOverviewTab: FleetOverviewTab = .overview
   var isQuickSwitcherPresented: Bool = false
   var isRefreshingFleet: Bool = false
   var backgroundFleetSnapshots: [UUID: FleetServerSnapshot] = [:]
@@ -15,6 +16,9 @@ final class FleetBridgeStore {
   var fleetSearchRevision: UInt64 = 0
   // Quick Switcher ranks by activity. Keep rate-only updates off Fleet Overview's sync search.
   var fleetActivityRevision: UInt64 = 0
+  var fleetBrowserRevision: UInt64 = 0
+  var fleetBrowserRateRevision: UInt64 = 0
+  var trackerProfilesRevision: UInt64 = 0
   var pendingJumpTarget: PendingFleetJumpTarget?
 
   @ObservationIgnored let fleetMonitor: FleetMonitor
@@ -24,6 +28,12 @@ final class FleetBridgeStore {
   @ObservationIgnored var activeFleetSummariesGeneration: UInt64 = 0
   @ObservationIgnored var activeFleetSummaryBuildCountForTesting: Int = 0
   @ObservationIgnored var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] = [:]
+  @ObservationIgnored var lastAppliedFleetGenerationByProfileID: [UUID: UInt64] = [:]
+  @ObservationIgnored var minAcceptedFleetGenerationByProfileID: [UUID: UInt64] = [:]
+  @ObservationIgnored var pendingFleetResetProfileIDs: Set<UUID> = []
+  @ObservationIgnored var fleetProfileGenerationByID: [UUID: UInt64] = [:]
+  @ObservationIgnored var fleetProfileTokenByID: [UUID: String] = [:]
+  @ObservationIgnored var fleetSessionRotationByID: [UUID: Int] = [:]
   @ObservationIgnored var lastSuccessfulRefreshAt: Date?
 
   init(

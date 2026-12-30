@@ -224,6 +224,8 @@ enum ServerProfileDraftPolicy {
     }
     merged.downloadDirPresets = saved.downloadDirPresets
     merged.remotePathMappings = saved.remotePathMappings
+    merged.alternativeEndpoints = saved.alternativeEndpoints
+    merged.activeEndpointID = saved.activeEndpointID
     return merged
   }
 
@@ -476,6 +478,10 @@ struct ServersSettingsTab: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+          }
+
+          if let savedProfile {
+            ServerEndpointsSection(profile: savedProfile)
           }
 
           Section("Authentication (Optional)") {
@@ -764,6 +770,16 @@ struct ServersSettingsTab: View {
         draftProfile.remotePathMappings = newMappings
       }
     }
+    .onChange(of: savedProfile?.alternativeEndpoints) { _, newEndpoints in
+      if let newEndpoints, newEndpoints != draftProfile.alternativeEndpoints {
+        draftProfile.alternativeEndpoints = newEndpoints
+      }
+    }
+    .onChange(of: savedProfile?.activeEndpointID) { _, newActiveID in
+      if newActiveID != draftProfile.activeEndpointID {
+        draftProfile.activeEndpointID = newActiveID
+      }
+    }
     .onChange(of: hasUnsavedChanges) { _, _ in
       notifyDirtyState()
     }
@@ -980,7 +996,8 @@ struct ServersSettingsTab: View {
     let status = appState.updateProfile(
       profile,
       clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
-      explicitlyReplacePassword: isReplacement
+      explicitlyReplacePassword: isReplacement,
+      confirmRestoredPasswordReentry: passwordEditedInDraft && !profile.password.isEmpty
     )
     // A failed recovery leaves the saved profile untouched. Keep the path inputs
     // until the next attempt has actually installed their metadata.

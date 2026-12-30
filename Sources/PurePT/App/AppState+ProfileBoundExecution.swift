@@ -27,8 +27,9 @@ extension AppState {
 
   func syncClientProfileIfNeeded(for epoch: Int) async -> Bool {
     guard !Task.isCancelled, epoch == connectionEpoch else { return false }
-    let targetProfile = selectedProfile
-    guard !restoreSafetyHold.isProfileHeld(targetProfile.id) else { return false }
+    let baseProfile = selectedProfile
+    guard !restoreSafetyHold.isProfileHeld(baseProfile.id) else { return false }
+    let targetProfile = effectiveConnectionProfile(for: baseProfile)
     if rpcExecutor.isBindingValid(for: epoch, client: client, selectedProfileID: targetProfile.id),
       let binding = rpcExecutor.syncedClientProfileBinding
     {
@@ -307,6 +308,7 @@ extension AppState {
       throw error
     }
 
+    let requestedLabels = TorrentLabelUtility.normalizeList(plan.labels)
     let ptSafeRequired = !plan.paused && ptSafeModeEnabled
     let enforcementCheck = canEnforceSafety == nil ? boundCheck : boundSafetyCheck
     let targetSession: SessionConfig?
@@ -321,7 +323,7 @@ extension AppState {
         try throwBlockedRoutedAdd(unsafeProtocols: verified.unsafeProtocols)
       }
       targetSession = verified
-    } else if liveProfile.engine == .transmission && !plan.labels.isEmpty {
+    } else if liveProfile.engine == .transmission && !requestedLabels.isEmpty {
       targetSession = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
         backend in
         try await BackendProfileBinding.withSubmissionCheck(boundCheck) {
@@ -362,15 +364,50 @@ extension AppState {
 
     let targetSupportsLabels = targetSession?.supportsLabels ?? true
     let targetSupportsLabelsOnAdd = targetSession?.supportsLabelsOnAdd ?? true
-    let normalizedLabels =
-      targetSupportsLabels ? TorrentLabelUtility.normalizeList(plan.labels) : []
+    let normalizedLabels = targetSupportsLabels ? requestedLabels : []
     let addLabels = targetSupportsLabelsOnAdd ? normalizedLabels : []
     let pendingLabels = targetSupportsLabelsOnAdd ? [] : normalizedLabels
+    let droppedLabels = targetSupportsLabels ? [] : requestedLabels
 
     let targetSupportsCategories = liveProfile.capabilities.supportsCategories
     let addCategory =
       targetSupportsCategories ? TorrentCategoryUtility.normalizeName(plan.category) : nil
     let addAutoManaged = targetSupportsCategories ? autoManaged : nil
+    let intentTorrentID: TorrentID
+    let sourceKind: String
+    if metainfoBase64 != nil {
+      intentTorrentID = BatchOperationSanitizer.makePendingImportTorrentID()
+      sourceKind = "routed_metainfo"
+    } else if let filenameOrMagnet,
+      let magnetID = BatchOperationSanitizer.extractInfoHash(fromMagnet: filenameOrMagnet)
+    {
+      intentTorrentID = magnetID
+      sourceKind = "routed_uri_or_magnet"
+    } else {
+      intentTorrentID = BatchOperationSanitizer.makePendingImportTorrentID()
+      sourceKind = "routed_uri_or_magnet"
+    }
+    let importDigest = BatchOperationDigest.forImport(
+      sourceKind: sourceKind,
+      destinationPath: plan.downloadDir
+    )
+    let intentItem = BatchOperationItem(
+      torrentID: intentTorrentID,
+      status: .requested,
+      evidenceDigest: importDigest,
+      updatedAt: nowProvider()
+    )
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: latestLive,
+        kind: .importTorrent,
+        items: [intentItem]
+      )
+    else {
+      throw BatchOperationLogError.writeFailed(
+        batchHistoryLastError ?? L10n.string("Could not record operation intent.")
+      )
+    }
     let result: AddTorrentResult
     do {
       result = try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
@@ -400,8 +437,36 @@ extension AppState {
         )
       }
     } catch is CancellationError where blockedByPTSafe.isRejected {
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: .failed,
+          failureCategory: .ptSafeBlocked
+        )
+      )
       try throwBlockedRoutedAdd(unsafeProtocols: targetSession?.unsafeProtocols ?? [])
+    } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
+      throw error
     }
+    updateBatchItems(
+      recordID: batchRecord.id,
+      updates: Self.uniformBatchItemUpdates(
+        for: batchRecord,
+        status: result.isDuplicate ? .skipped : .confirmed,
+        failureCategory: result.isDuplicate ? .duplicate : nil,
+        resolvedTorrentID: result.id
+      )
+    )
 
     guard isCurrent() else { throw CancellationError() }
     let displayName = SensitiveTextRedactor.redactSensitiveText(result.name)
@@ -425,6 +490,32 @@ extension AppState {
             displayName,
             serverName,
             SensitiveTextRedactor.redactSensitiveText(rawDetail)
+          ),
+          style: .warning
+        )
+      }
+    } else if !droppedLabels.isEmpty {
+      let redactedLabels = SensitiveTextRedactor.redactSensitiveText(
+        droppedLabels.joined(separator: ", ")
+      )
+      if let rpcVersion = targetSession?.rpcVersion, rpcVersion > 0 {
+        showNotice(
+          L10n.format(
+            "Added %@ to %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@",
+            displayName,
+            serverName,
+            rpcVersion,
+            redactedLabels
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Added %@ to %@, but labels were skipped (requires RPC v16+): %@",
+            displayName,
+            serverName,
+            redactedLabels
           ),
           style: .warning
         )

@@ -30,6 +30,7 @@ public actor FleetMonitor {
 
   private struct ProfileState {
     var profile: ServerProfile
+    var activeEndpoint: ServerEndpoint
     var client: any TorrentBackend
     var task: Task<Void, Never>?
     var taskID: UInt64 = 0
@@ -39,6 +40,9 @@ public actor FleetMonitor {
     var foregroundAttemptID: UInt64?
     var tickCount: Int = 0
     var lastSessionConfig: SessionConfig?
+    var lastIdentity: ServerIdentitySnapshot?
+    var endpointRecords: [UUID: ServerEndpointConnectionRecord] = [:]
+    var pendingEndpointConfirmation: ServerEndpointSwitchConfirmationRequest?
     var needsSessionRefresh: Bool = true
     var lastSequence: UInt64 = 0
     var snapshot: FleetServerSnapshot
@@ -47,6 +51,7 @@ public actor FleetMonitor {
       FleetSnapshotUpdate(
         sequence: lastSequence,
         connectionToken: profile.fleetConnectionToken,
+        connectionGeneration: pollGeneration,
         snapshot: snapshot
       )
     }
@@ -62,8 +67,10 @@ public actor FleetMonitor {
   private struct PollOutcome: Sendable {
     let snapshot: FleetServerSnapshot
     let sessionConfig: SessionConfig?
+    let identity: ServerIdentitySnapshot?
     let needsSessionRefresh: Bool
     let succeeded: Bool
+    let failureClassification: EndpointFailureClassification?
   }
 
   private let transport: any RPCTransport
@@ -154,7 +161,8 @@ public actor FleetMonitor {
   public func reconcile(
     profiles: [ServerProfile],
     selectedProfileID: UUID,
-    isRunning: Bool
+    isRunning: Bool,
+    resetProfileIDs: Set<UUID> = []
   ) {
     self.isRunning = isRunning
     let monitoredProfiles = profiles.filter {
@@ -171,25 +179,37 @@ public actor FleetMonitor {
 
     for profile in monitoredProfiles {
       if var existing = states[profile.id] {
-        let endpointOrAuthChanged = !existing.profile.matchesConnection(of: profile)
+        let endpointOrAuthChanged =
+          !existing.profile.matchesEndpointConfiguration(of: profile)
+          || resetProfileIDs.contains(profile.id)
         let nameChanged = existing.profile.name != profile.name
         existing.profile = profile
         if endpointOrAuthChanged {
           existing.task?.cancel()
           existing.task = nil
           existing.taskID = 0
-          existing.client = TorrentBackendFactory.makeBackend(
+          let initialEndpoint = profile.activeEndpoint
+          existing.activeEndpoint = initialEndpoint
+          existing.client = Self.makeEndpointBackend(
             profile: profile,
+            endpoint: initialEndpoint,
             transport: transport
           )
           existing.consecutiveFailures = 0
           existing.foregroundAttemptID = nil
           existing.tickCount = 0
           existing.lastSessionConfig = nil
+          existing.lastIdentity = nil
+          existing.endpointRecords.removeAll()
+          existing.pendingEndpointConfirmation = nil
           existing.needsSessionRefresh = true
           existing.pollGeneration = allocatePollGeneration()
           existing.latestAttemptID = advanceAttemptID(for: profile.id)
-          existing.snapshot = FleetServerSnapshot.connecting(for: profile, isSelected: false)
+          existing.snapshot = FleetServerSnapshot.connecting(
+            for: profile,
+            isSelected: false,
+            connectionGeneration: existing.pollGeneration
+          )
           _ = emitUpdate(for: &existing)
           states[profile.id] = existing
         } else {
@@ -198,7 +218,7 @@ public actor FleetMonitor {
             existing.snapshot = FleetServerSnapshot(
               id: previous.id,
               profileName: profile.name,
-              displayAddress: profile.displayAddress,
+              displayAddress: existing.activeEndpoint.displayAddress,
               engine: profile.engine,
               isSelected: false,
               isMonitoringEnabled: true,
@@ -213,6 +233,7 @@ public actor FleetMonitor {
               unsafeProtocols: previous.unsafeProtocols,
               lastErrorMessage: previous.lastErrorMessage,
               lastUpdatedAt: previous.lastUpdatedAt,
+              connectionGeneration: existing.pollGeneration,
               torrentSummaries: previous.torrentSummaries
             )
             _ = emitUpdate(for: &existing)
@@ -220,12 +241,22 @@ public actor FleetMonitor {
           states[profile.id] = existing
         }
       } else {
-        let initial = FleetServerSnapshot.connecting(for: profile, isSelected: false)
-        let client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+        let initialEndpoint = profile.activeEndpoint
         let generation = allocatePollGeneration()
+        let initial = FleetServerSnapshot.connecting(
+          for: profile,
+          isSelected: false,
+          connectionGeneration: generation
+        )
+        let client = Self.makeEndpointBackend(
+          profile: profile,
+          endpoint: initialEndpoint,
+          transport: transport
+        )
         let attemptID = advanceAttemptID(for: profile.id)
         var state = ProfileState(
           profile: profile,
+          activeEndpoint: initialEndpoint,
           client: client,
           pollGeneration: generation,
           latestAttemptID: attemptID,
@@ -260,7 +291,7 @@ public actor FleetMonitor {
     var trackedUnmonitored = false
 
     if var matchingState = states[profile.id],
-      matchingState.profile.matchesConnection(of: profile)
+      matchingState.profile.matchesEndpointConfiguration(of: profile)
     {
       previousSession = matchingState.lastSessionConfig
       fetchSession =
@@ -279,7 +310,11 @@ public actor FleetMonitor {
       trackedUnmonitored = true
       inFlightUnmonitoredPollsByProfile[profile.id, default: 0] += 1
       let newAttemptID = advanceAttemptID(for: profile.id)
-      client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      client = Self.makeEndpointBackend(
+        profile: profile,
+        endpoint: profile.activeEndpoint,
+        transport: transport
+      )
       generation = nil
       attemptID = newAttemptID
       previousSession = nil
@@ -303,9 +338,11 @@ public actor FleetMonitor {
       }
     }
 
+    let activeEndpointForPoll = states[profile.id]?.activeEndpoint ?? profile.activeEndpoint
     guard
       let outcome = await Self.executePoll(
         profile: profile,
+        activeEndpoint: activeEndpointForPoll,
         client: client,
         timeout: requestTimeout,
         fetchSession: fetchSession,
@@ -320,9 +357,22 @@ public actor FleetMonitor {
       guard let generation,
         current.pollGeneration == generation,
         current.latestAttemptID == attemptID,
-        current.profile.matchesConnection(of: profile)
+        current.profile.matchesEndpointConfiguration(of: profile)
       else {
         return nil
+      }
+      if !outcome.succeeded,
+        outcome.failureClassification == .transportFailure,
+        current.profile.hasApprovedAlternativeEndpoints,
+        current.pendingEndpointConfirmation == nil
+      {
+        return await attemptFailoverIfEligible(
+          for: profile.id,
+          generation: generation,
+          attemptID: attemptID,
+          overlapsEnforcement: overlapsEnforcement,
+          fallbackOutcome: outcome
+        )
       }
       return applyOutcome(
         outcome, to: &current, profileID: profile.id, overlapsEnforcement: overlapsEnforcement
@@ -405,7 +455,7 @@ public actor FleetMonitor {
     let expectedGeneration: UInt64?
     let attemptID: UInt64?
     if var matchingState = states[profile.id],
-      matchingState.profile.matchesConnection(of: profile)
+      matchingState.profile.matchesEndpointConfiguration(of: profile)
     {
       let newAttemptID = advanceAttemptID(for: profile.id)
       matchingState.latestAttemptID = newAttemptID
@@ -420,7 +470,11 @@ public actor FleetMonitor {
         _ = advanceAttemptID(for: profile.id)
         pruneAttemptTrackingIfIdle(for: profile.id)
       }
-      client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      client = Self.makeEndpointBackend(
+        profile: profile,
+        endpoint: profile.activeEndpoint,
+        transport: transport
+      )
       expectedGeneration = nil
       attemptID = nil
     }
@@ -455,7 +509,7 @@ public actor FleetMonitor {
       let attemptID,
       state.pollGeneration == expectedGeneration,
       state.latestAttemptID == attemptID,
-      state.profile.matchesConnection(of: profile)
+      state.profile.matchesEndpointConfiguration(of: profile)
     {
       state.lastSessionConfig = updatedConfig
       state.needsSessionRefresh = pendingEnforcements[token, default: 0] > 1
@@ -470,7 +524,7 @@ public actor FleetMonitor {
       state.snapshot = FleetServerSnapshot(
         id: previous.id,
         profileName: state.profile.name,
-        displayAddress: state.profile.displayAddress,
+        displayAddress: state.activeEndpoint.displayAddress,
         engine: state.profile.engine,
         isSelected: false,
         isMonitoringEnabled: true,
@@ -484,7 +538,8 @@ public actor FleetMonitor {
         isPTSafe: updatedConfig.isPTSafe,
         unsafeProtocols: updatedConfig.unsafeProtocols,
         lastErrorMessage: previous.lastErrorMessage,
-        lastUpdatedAt: Date(),
+        lastUpdatedAt: previous.lastUpdatedAt,
+        connectionGeneration: state.pollGeneration,
         torrentSummaries: previous.torrentSummaries
       )
       _ = emitUpdate(for: &state)
@@ -578,12 +633,12 @@ public actor FleetMonitor {
     if let expectedGeneration {
       guard let current = states[profile.id],
         current.pollGeneration == expectedGeneration,
-        current.profile.matchesConnection(of: profile)
+        current.profile.matchesEndpointConfiguration(of: profile)
       else {
         throw TransmissionRPCError.profileChanged
       }
     } else if let current = states[profile.id],
-      !current.profile.matchesConnection(of: profile)
+      !current.profile.matchesEndpointConfiguration(of: profile)
     {
       throw TransmissionRPCError.profileChanged
     }
@@ -626,11 +681,13 @@ public actor FleetMonitor {
       }
       states[profileID] = state
       let profile = state.profile
+      let activeEndpoint = state.activeEndpoint
       let client = state.client
 
       guard
         let outcome = await Self.executePoll(
           profile: profile,
+          activeEndpoint: activeEndpoint,
           client: client,
           timeout: requestTimeout,
           fetchSession: shouldFetchSession,
@@ -646,22 +703,38 @@ public actor FleetMonitor {
         !isPausedInBackground,
         latest.pollGeneration == generation,
         latest.taskID == taskID,
-        latest.profile.matchesConnection(of: profile)
+        latest.profile.matchesEndpointConfiguration(of: profile)
       else {
         return
       }
 
       if latest.latestAttemptID == attemptID {
-        _ = applyOutcome(
-          outcome, to: &latest, profileID: profileID,
-          overlapsEnforcement: overlapsEnforcement
-        )
+        if !outcome.succeeded,
+          outcome.failureClassification == .transportFailure,
+          latest.profile.hasApprovedAlternativeEndpoints,
+          latest.pendingEndpointConfirmation == nil
+        {
+          _ = await attemptFailoverIfEligible(
+            for: profileID,
+            generation: generation,
+            attemptID: attemptID,
+            overlapsEnforcement: overlapsEnforcement,
+            fallbackOutcome: outcome,
+            requireRunningLoop: true
+          )
+        } else {
+          _ = applyOutcome(
+            outcome, to: &latest, profileID: profileID,
+            overlapsEnforcement: overlapsEnforcement
+          )
+        }
       }
 
+      let currentFailures = states[profileID]?.consecutiveFailures ?? latest.consecutiveFailures
       let delay: TimeInterval
-      if latest.consecutiveFailures > 0 {
+      if currentFailures > 0 {
         let index = min(
-          latest.consecutiveFailures - 1,
+          currentFailures - 1,
           Self.disconnectedBackoffSchedule.count - 1
         )
         delay = max(pollingInterval, Self.disconnectedBackoffSchedule[index])
@@ -683,6 +756,291 @@ public actor FleetMonitor {
     return update
   }
 
+  /// Returns the active display address currently tracked for `profileID`, if monitored.
+  public func activeDisplayAddress(for profileID: UUID) -> String? {
+    states[profileID]?.activeEndpoint.displayAddress
+  }
+
+  /// Returns any pending endpoint identity confirmation request for `profileID`.
+  public func pendingEndpointConfirmation(
+    for profileID: UUID
+  ) -> ServerEndpointSwitchConfirmationRequest? {
+    states[profileID]?.pendingEndpointConfirmation
+  }
+
+  /// Returns recorded endpoint probe outcomes keyed by endpoint UUID for `profileID`.
+  public func endpointRecords(for profileID: UUID) -> [UUID: ServerEndpointConnectionRecord] {
+    states[profileID]?.endpointRecords ?? [:]
+  }
+
+  /// Confirms a pending endpoint identity switch for a background-monitored server profile.
+  public func confirmPendingEndpointSwitch(for profileID: UUID) -> FleetSnapshotUpdate? {
+    guard var state = states[profileID],
+      let request = state.pendingEndpointConfirmation
+    else {
+      return nil
+    }
+    let isPrimary = request.candidateEndpoint.id == state.profile.primaryEndpoint.id
+    guard
+      isPrimary
+        || state.profile.alternativeEndpoints.contains(where: {
+          $0.id == request.candidateEndpoint.id && $0.isEnabled && $0.isApproved
+        })
+    else {
+      return nil
+    }
+    state.pendingEndpointConfirmation = nil
+    state.task?.cancel()
+    state.task = nil
+    state.taskID = 0
+    state.activeEndpoint = request.candidateEndpoint
+    state.client = Self.makeEndpointBackend(
+      profile: state.profile,
+      endpoint: request.candidateEndpoint,
+      transport: transport
+    )
+    state.lastIdentity = request.candidateIdentity
+    state.lastSessionConfig = nil
+    state.needsSessionRefresh = true
+    state.consecutiveFailures = 0
+    state.pollGeneration = allocatePollGeneration()
+    state.latestAttemptID = advanceAttemptID(for: profileID)
+    state.snapshot = FleetServerSnapshot.connecting(
+      for: state.profile.profile(using: request.candidateEndpoint),
+      isSelected: false
+    )
+    let update = emitUpdate(for: &state)
+    states[profileID] = state
+    if isRunning && !isPausedInBackground {
+      startMissingTasks()
+    }
+    return update
+  }
+
+  /// Dismisses a pending endpoint identity confirmation for a background-monitored server profile.
+  public func dismissPendingEndpointSwitch(for profileID: UUID) {
+    states[profileID]?.pendingEndpointConfirmation = nil
+  }
+
+  private func isFailoverCurrent(
+    profileID: UUID,
+    expectedProfile: ServerProfile,
+    generation: UInt64,
+    attemptID: UInt64,
+    requireRunningLoop: Bool
+  ) -> Bool {
+    guard !Task.isCancelled,
+      let current = states[profileID],
+      current.pollGeneration == generation,
+      current.latestAttemptID == attemptID,
+      current.profile.matchesEndpointConfiguration(of: expectedProfile)
+    else {
+      return false
+    }
+    if requireRunningLoop && (!isRunning || isPausedInBackground) {
+      return false
+    }
+    return true
+  }
+
+  private static func makeEndpointBackend(
+    profile: ServerProfile,
+    endpoint: ServerEndpoint,
+    transport: any RPCTransport
+  ) -> any TorrentBackend {
+    let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+      for: profile,
+      to: endpoint
+    )
+    let targetProfile = profile.profile(
+      using: endpoint,
+      includeStoredCredentials: sendCredentials
+    )
+    return TorrentBackendFactory.makeBackend(profile: targetProfile, transport: transport)
+  }
+
+  private func attemptFailoverIfEligible(
+    for profileID: UUID,
+    generation: UInt64,
+    attemptID: UInt64,
+    overlapsEnforcement: Bool,
+    fallbackOutcome: PollOutcome,
+    requireRunningLoop: Bool = false
+  ) async -> FleetSnapshotUpdate? {
+    guard let snapshotState = states[profileID],
+      snapshotState.pollGeneration == generation,
+      snapshotState.latestAttemptID == attemptID
+    else {
+      return nil
+    }
+    let profile = snapshotState.profile
+    let currentEndpoint = snapshotState.activeEndpoint
+    let baselineIdentity = snapshotState.lastIdentity
+    let activeTransport = transport
+    let timeout = requestTimeout
+    let sleepFn = sleepHandler
+
+    let failoverPolicy = EndpointFailoverPolicy(probeTimeout: timeout)
+    let result = await EndpointFailoverCoordinator.attemptFailover(
+      profile: profile,
+      currentEndpoint: currentEndpoint,
+      baselineIdentity: baselineIdentity,
+      policy: failoverPolicy,
+      sleepHandler: sleepFn,
+      isCurrent: { [weak self] in
+        guard let self else { return false }
+        return await self.isFailoverCurrent(
+          profileID: profileID,
+          expectedProfile: profile,
+          generation: generation,
+          attemptID: attemptID,
+          requireRunningLoop: requireRunningLoop
+        )
+      },
+      backendFactory: { probeProfile in
+        TorrentBackendFactory.makeBackend(profile: probeProfile, transport: activeTransport)
+      }
+    )
+
+    guard !Task.isCancelled,
+      var latest = states[profileID],
+      latest.pollGeneration == generation,
+      latest.latestAttemptID == attemptID,
+      latest.profile.matchesEndpointConfiguration(of: profile)
+    else {
+      return nil
+    }
+
+    switch result {
+    case .switched(let endpoint, let session, let stats, let identity, let summaries, let records):
+      for record in records {
+        latest.endpointRecords[record.endpointID] = record
+      }
+      latest.activeEndpoint = endpoint
+      latest.client = Self.makeEndpointBackend(
+        profile: latest.profile,
+        endpoint: endpoint,
+        transport: activeTransport
+      )
+      latest.lastIdentity = identity
+      latest.pendingEndpointConfirmation = nil
+      latest.consecutiveFailures = 0
+      latest.tickCount &+= 1
+      latest.lastSessionConfig = session
+      // Always re-verify PT Safe Mode on the next cycle after switching endpoints.
+      latest.needsSessionRefresh = true
+      let errorCount = summaries.filter(\.hasError).count
+      let health = FleetServerSnapshot.deriveHealth(
+        isMonitoringEnabled: true,
+        isConnected: true,
+        isPTSafe: session.isPTSafe,
+        errorTorrentCount: errorCount,
+        lastErrorMessage: nil
+      )
+      latest.snapshot = FleetServerSnapshot(
+        id: latest.profile.id,
+        profileName: latest.profile.name,
+        displayAddress: endpoint.displayAddress,
+        engine: latest.profile.engine,
+        isSelected: false,
+        isMonitoringEnabled: true,
+        health: health,
+        isConnected: true,
+        downloadSpeed: stats.downloadSpeed,
+        uploadSpeed: stats.uploadSpeed,
+        activeTorrentCount: stats.activeTorrentCount,
+        totalTorrentCount: max(stats.torrentCount, summaries.count),
+        errorTorrentCount: errorCount,
+        isPTSafe: session.isPTSafe,
+        unsafeProtocols: session.unsafeProtocols,
+        lastErrorMessage: nil,
+        lastUpdatedAt: Date(),
+        torrentSummaries: summaries
+      )
+      let update = emitUpdate(for: &latest)
+      states[profileID] = latest
+      return update
+
+    case .needsConfirmation(let request, let records):
+      for record in records {
+        latest.endpointRecords[record.endpointID] = record
+      }
+      latest.pendingEndpointConfirmation = request
+      latest.consecutiveFailures += 1
+      latest.lastSessionConfig = nil
+      latest.needsSessionRefresh = true
+      let message = SensitiveTextRedactor.redactSensitiveText(request.reason)
+      latest.snapshot = FleetServerSnapshot(
+        id: latest.profile.id,
+        profileName: latest.profile.name,
+        displayAddress: latest.activeEndpoint.displayAddress,
+        engine: latest.profile.engine,
+        isSelected: false,
+        isMonitoringEnabled: true,
+        health: .error,
+        isConnected: false,
+        downloadSpeed: 0,
+        uploadSpeed: 0,
+        activeTorrentCount: 0,
+        totalTorrentCount: 0,
+        errorTorrentCount: 0,
+        isPTSafe: nil,
+        unsafeProtocols: [],
+        lastErrorMessage: message,
+        lastUpdatedAt: Date(),
+        torrentSummaries: []
+      )
+      let update = emitUpdate(for: &latest)
+      states[profileID] = latest
+      return update
+
+    case .stopped(_, _, let redactedMessage, let records):
+      for record in records {
+        latest.endpointRecords[record.endpointID] = record
+      }
+      latest.consecutiveFailures += 1
+      latest.lastSessionConfig = nil
+      latest.needsSessionRefresh = true
+      latest.snapshot = FleetServerSnapshot(
+        id: latest.profile.id,
+        profileName: latest.profile.name,
+        displayAddress: latest.activeEndpoint.displayAddress,
+        engine: latest.profile.engine,
+        isSelected: false,
+        isMonitoringEnabled: true,
+        health: .error,
+        isConnected: false,
+        downloadSpeed: 0,
+        uploadSpeed: 0,
+        activeTorrentCount: 0,
+        totalTorrentCount: 0,
+        errorTorrentCount: 0,
+        isPTSafe: nil,
+        unsafeProtocols: [],
+        lastErrorMessage: redactedMessage,
+        lastUpdatedAt: Date(),
+        torrentSummaries: []
+      )
+      let update = emitUpdate(for: &latest)
+      states[profileID] = latest
+      return update
+
+    case .exhausted(let records):
+      for record in records {
+        latest.endpointRecords[record.endpointID] = record
+      }
+      return applyOutcome(
+        fallbackOutcome,
+        to: &latest,
+        profileID: profileID,
+        overlapsEnforcement: overlapsEnforcement
+      )
+
+    case .cancelled:
+      return nil
+    }
+  }
+
   @discardableResult
   private func applyOutcome(
     _ outcome: PollOutcome,
@@ -694,6 +1052,10 @@ public actor FleetMonitor {
       state.consecutiveFailures = 0
       state.tickCount &+= 1
       state.lastSessionConfig = outcome.sessionConfig
+      if let identity = outcome.identity {
+        state.lastIdentity = identity
+      }
+      state.pendingEndpointConfirmation = nil
       // A concurrent session-set may have reached the server after this poll read its config.
       state.needsSessionRefresh = outcome.needsSessionRefresh || overlapsEnforcement
     } else {
@@ -701,7 +1063,29 @@ public actor FleetMonitor {
       state.lastSessionConfig = nil
       state.needsSessionRefresh = true
     }
-    state.snapshot = outcome.snapshot
+    let raw = outcome.snapshot
+    let preservedUpdatedAt = outcome.succeeded ? raw.lastUpdatedAt : state.snapshot.lastUpdatedAt
+    state.snapshot = FleetServerSnapshot(
+      id: raw.id,
+      profileName: raw.profileName,
+      displayAddress: raw.displayAddress,
+      engine: raw.engine,
+      isSelected: raw.isSelected,
+      isMonitoringEnabled: raw.isMonitoringEnabled,
+      health: raw.health,
+      isConnected: raw.isConnected,
+      downloadSpeed: raw.downloadSpeed,
+      uploadSpeed: raw.uploadSpeed,
+      activeTorrentCount: raw.activeTorrentCount,
+      totalTorrentCount: raw.totalTorrentCount,
+      errorTorrentCount: raw.errorTorrentCount,
+      isPTSafe: raw.isPTSafe,
+      unsafeProtocols: raw.unsafeProtocols,
+      lastErrorMessage: raw.lastErrorMessage,
+      lastUpdatedAt: preservedUpdatedAt,
+      connectionGeneration: state.pollGeneration,
+      torrentSummaries: raw.torrentSummaries
+    )
     let update = emitUpdate(for: &state)
     states[profileID] = state
     return update
@@ -709,6 +1093,7 @@ public actor FleetMonitor {
 
   private static func executePoll(
     profile: ServerProfile,
+    activeEndpoint: ServerEndpoint,
     client: any TorrentBackend,
     timeout: TimeInterval,
     fetchSession: Bool,
@@ -717,16 +1102,21 @@ public actor FleetMonitor {
     if Task.isCancelled {
       return nil
     }
+    let errorBox = NetworkErrorObservation.Box()
     do {
-      async let telemetryTask = client.getFleetTelemetry(timeout: timeout)
-      async let sessionOutcomeTask = fetchSessionOutcome(
-        client: client,
-        timeout: timeout,
-        fetchSession: fetchSession
-      )
-
-      let telemetry = try await telemetryTask
-      let sessionOutcome = await sessionOutcomeTask
+      let (telemetry, sessionOutcome) = try await NetworkErrorObservation.$current.withValue(
+        errorBox
+      ) {
+        async let telemetryTask = client.getFleetTelemetry(timeout: timeout)
+        async let sessionOutcomeTask = fetchSessionOutcome(
+          client: client,
+          timeout: timeout,
+          fetchSession: fetchSession
+        )
+        let fetchedTelemetry = try await telemetryTask
+        let fetchedSession = await sessionOutcomeTask
+        return (fetchedTelemetry, fetchedSession)
+      }
       if Task.isCancelled || sessionOutcome == .cancelled {
         return nil
       }
@@ -764,6 +1154,14 @@ public actor FleetMonitor {
 
       let stats = telemetry.stats
       let summaries = telemetry.summaries
+      let identity = resolvedSession.map {
+        ServerIdentitySnapshot.capture(
+          engine: profile.engine,
+          session: $0,
+          stats: stats,
+          summaries: summaries
+        )
+      }
       let errorCount = summaries.filter(\.hasError).count
       let health = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
@@ -775,7 +1173,7 @@ public actor FleetMonitor {
       let snapshot = FleetServerSnapshot(
         id: profile.id,
         profileName: profile.name,
-        displayAddress: profile.displayAddress,
+        displayAddress: activeEndpoint.displayAddress,
         engine: profile.engine,
         isSelected: false,
         isMonitoringEnabled: true,
@@ -795,13 +1193,19 @@ public actor FleetMonitor {
       return PollOutcome(
         snapshot: snapshot,
         sessionConfig: resolvedSession,
+        identity: identity,
         needsSessionRefresh: needsSessionRefresh,
-        succeeded: true
+        succeeded: true,
+        failureClassification: nil
       )
     } catch {
       if isCancellationError(error) {
         return nil
       }
+      let failureClassification = EndpointFailureClassification.classify(
+        error: error,
+        observedURLErrorCode: errorBox.lastURLErrorCode
+      )
       let redactedError = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       let health = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
@@ -813,7 +1217,7 @@ public actor FleetMonitor {
       let snapshot = FleetServerSnapshot(
         id: profile.id,
         profileName: profile.name,
-        displayAddress: profile.displayAddress,
+        displayAddress: activeEndpoint.displayAddress,
         engine: profile.engine,
         isSelected: false,
         isMonitoringEnabled: true,
@@ -827,14 +1231,16 @@ public actor FleetMonitor {
         isPTSafe: nil,
         unsafeProtocols: [],
         lastErrorMessage: redactedError,
-        lastUpdatedAt: Date(),
+        lastUpdatedAt: nil,
         torrentSummaries: []
       )
       return PollOutcome(
         snapshot: snapshot,
         sessionConfig: nil,
+        identity: nil,
         needsSessionRefresh: true,
-        succeeded: false
+        succeeded: false,
+        failureClassification: failureClassification
       )
     }
   }
