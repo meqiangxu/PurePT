@@ -355,7 +355,7 @@ extension AppState {
     }
   }
 
-  func withSerializedLabelMutation<T>(
+  func withSerializedLabelMutation<T: Sendable>(
     epoch: Int,
     defaultResult: T,
     body: () async -> T
