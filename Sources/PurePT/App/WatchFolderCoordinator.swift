@@ -11,6 +11,8 @@ final class WatchFolderCoordinator {
   var isAddTorrentSheetPresented: Bool = false
   var pendingTorrentFileURL: URL?
   var pendingTorrentFromWatchFolder: Bool = false
+  @ObservationIgnored var pendingMultiServerWatchFolderSourceURL: URL?
+  @ObservationIgnored var lastMultiServerWatchFolderCleanupTask: Task<Void, Never>?
   var pendingMagnetURL: String?
   var pendingAddTorrentPrefill: AddTorrentURLPrefill?
   var heldWatchImports: [HeldWatchImport] = []

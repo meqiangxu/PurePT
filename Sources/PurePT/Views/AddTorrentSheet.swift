@@ -2493,6 +2493,16 @@ struct AddTorrentSheet: View {
     }
   }
 
+  static func isWatchFolderSourceForMultiServerReview(
+    source: MultiServerImportSource,
+    sourceCameFromWatchFolder: Bool
+  ) -> Bool {
+    guard sourceCameFromWatchFolder, case .torrentFile = source else {
+      return false
+    }
+    return true
+  }
+
   private func openMultiServerReview() {
     guard let source = multiServerReviewSource else { return }
     let initialPaused = explicitPausedOverride ?? currentRoutingDecision.plan?.paused ?? startPaused
@@ -2501,13 +2511,18 @@ struct AddTorrentSheet: View {
       currentCategoryControls.selectedCategory
     )
     let initialDownloadDir = downloadDirState.explicitInput
+    let fromWatchFolder = Self.isWatchFolderSourceForMultiServerReview(
+      source: source,
+      sourceCameFromWatchFolder: sourceCameFromWatchFolder
+    )
     appState.openMultiServerImportReview(
       source: source,
       initialPaused: initialPaused,
       initialDownloadDir: initialDownloadDir,
       initialCategory: initialCategory,
       initialLabels: initialLabels,
-      transitionFromAddSheet: true
+      transitionFromAddSheet: true,
+      fromWatchFolder: fromWatchFolder
     )
   }
 

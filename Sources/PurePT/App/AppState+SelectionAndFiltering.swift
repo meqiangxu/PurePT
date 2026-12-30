@@ -772,6 +772,7 @@ extension AppState {
       fleetBridge.multiServerImportProbeTask?.cancel()
       fleetBridge.multiServerImportProbeGeneration &+= 1
       fleetBridge.multiServerImportSource = nil
+      watchFolder.pendingMultiServerWatchFolderSourceURL = nil
       fleetBridge.multiServerImportDrafts = []
       fleetBridge.multiServerImportProbes = [:]
       fleetBridge.multiServerImportPlan = nil

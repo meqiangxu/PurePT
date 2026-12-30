@@ -41,7 +41,8 @@ extension AppState {
     initialDownloadDir: String? = nil,
     initialCategory: String? = nil,
     initialLabels: [String] = [],
-    transitionFromAddSheet: Bool = false
+    transitionFromAddSheet: Bool = false,
+    fromWatchFolder: Bool = false
   ) {
     guard !fleetBridge.isMultiServerImportExecuting else {
       showNotice(L10n.string("A multi-server import is already running."), style: .warning)
@@ -63,6 +64,11 @@ extension AppState {
     }
 
     fleetBridge.multiServerImportSource = source
+    watchFolder.pendingMultiServerWatchFolderSourceURL = Self.watchFolderSourceURL(
+      for: source,
+      fromWatchFolder: fromWatchFolder
+    )
+    watchFolder.lastMultiServerWatchFolderCleanupTask = nil
     fleetBridge.multiServerImportDrafts = drafts
     fleetBridge.multiServerImportProbes = [:]
     fleetBridge.multiServerImportResult = nil
@@ -349,6 +355,16 @@ extension AppState {
     fleetBridge.multiServerImportProbeGeneration &+= 1
     fleetBridge.isMultiServerImportExecuting = true
 
+    let watchFolderSourceURL: URL?
+    if let candidate = watchFolder.pendingMultiServerWatchFolderSourceURL,
+      case .torrentFile(let metadata, _) = plan.source,
+      metadata.sourceURL?.standardizedFileURL == candidate
+    {
+      watchFolderSourceURL = candidate
+    } else {
+      watchFolderSourceURL = nil
+    }
+
     let config = currentMultiServerImportConfig()
     let dependencies = MultiServerImportDependencies(
       resolveServer: { [weak self] serverID in
@@ -400,6 +416,16 @@ extension AppState {
       self.fleetBridge.multiServerImportResult = result
       self.fleetBridge.isMultiServerImportExecuting = false
       self.fleetBridge.multiServerImportExecutionTask = nil
+      if let watchFolderSourceURL,
+        self.watchFolder.pendingMultiServerWatchFolderSourceURL == watchFolderSourceURL,
+        Self.shouldTrashWatchFolderSource(for: result, plan: plan)
+      {
+        self.watchFolder.pendingMultiServerWatchFolderSourceURL = nil
+        self.watchFolder.lastMultiServerWatchFolderCleanupTask = self.finishWatchFolderSheetAdd(
+          for: watchFolderSourceURL,
+          fromWatchFolder: true
+        )
+      }
       self.emitMultiServerImportNotice(for: result)
       return result
     }
@@ -431,11 +457,54 @@ extension AppState {
 
   private func clearMultiServerImportState() {
     fleetBridge.multiServerImportSource = nil
+    watchFolder.pendingMultiServerWatchFolderSourceURL = nil
     fleetBridge.multiServerImportDrafts = []
     fleetBridge.multiServerImportProbes = [:]
     fleetBridge.multiServerImportPlan = nil
     fleetBridge.multiServerImportResult = nil
     fleetBridge.isMultiServerImportProbing = false
+  }
+
+  static func watchFolderSourceURL(
+    for source: MultiServerImportSource,
+    fromWatchFolder: Bool
+  ) -> URL? {
+    guard fromWatchFolder,
+      case .torrentFile(let metadata, _) = source,
+      let sourceURL = metadata.sourceURL,
+      sourceURL.isFileURL
+    else {
+      return nil
+    }
+    return sourceURL.standardizedFileURL
+  }
+
+  static func shouldTrashWatchFolderSource(
+    for result: MultiServerImportExecutionResult,
+    plan: MultiServerImportReviewPlan
+  ) -> Bool {
+    let intendedTargets = plan.targets.filter { $0.disposition != .excludedByUser }
+    guard !intendedTargets.isEmpty,
+      result.targetOutcomes.count == intendedTargets.count,
+      result.totalCounts.confirmed > 0
+    else {
+      return false
+    }
+    let intendedServerIDs = Set(intendedTargets.map(\.serverID))
+    let outcomeServerIDs = Set(result.targetOutcomes.map(\.serverID))
+    guard intendedServerIDs == outcomeServerIDs else {
+      return false
+    }
+    return result.targetOutcomes.allSatisfy { outcome in
+      switch outcome.status {
+      case .confirmed:
+        return true
+      case .skipped:
+        return outcome.failureCategory == .duplicate || outcome.failureCategory == .noChange
+      case .requested, .failed, .unknown:
+        return false
+      }
+    }
   }
 
   private func defaultMultiServerImportSelectionOrder() -> [UUID] {
