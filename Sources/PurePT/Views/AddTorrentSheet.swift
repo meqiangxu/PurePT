@@ -680,28 +680,129 @@ enum AddTorrentSheetPolicy {
     TorrentLabelUtility.normalizeList(prefill.labels)
   }
 
-  /// Resolves whether label controls and submitted labels are enabled for `targetPlan`.
+  enum TargetLabelSupport: Equatable, Sendable {
+    case supported
+    case unknown
+    case unsupported(rpcVersion: Int?)
+
+    var allowsLabels: Bool {
+      switch self {
+      case .supported, .unknown:
+        true
+      case .unsupported:
+        false
+      }
+    }
+  }
+
+  enum LabelPreviewNotice: Equatable, Sendable {
+    case unverified(serverName: String)
+    case unsupported(serverName: String, rpcVersion: Int?, skippedLabels: [String])
+
+    var localizedMessage: String {
+      switch self {
+      case .unverified(let serverName):
+        return L10n.format(
+          "Label support on %@ hasn't been checked yet. Labels require Transmission 3.0+ "
+            + "(RPC v16+) and will be skipped with a warning if unsupported.",
+          SensitiveTextRedactor.redactSensitiveText(serverName)
+        )
+      case .unsupported(let serverName, let rpcVersion, let skippedLabels):
+        let redactedServer = SensitiveTextRedactor.redactSensitiveText(serverName)
+        let redactedLabels = SensitiveTextRedactor.redactSensitiveText(
+          skippedLabels.joined(separator: ", ")
+        )
+        if let rpcVersion, rpcVersion > 0 {
+          return L10n.format(
+            "%@ reports RPC v%lld (requires RPC v16+). Requested labels will not be applied: %@",
+            redactedServer,
+            rpcVersion,
+            redactedLabels
+          )
+        }
+        return L10n.format(
+          "%@ does not support labels (requires RPC v16+). "
+            + "Requested labels will not be applied: %@",
+          redactedServer,
+          redactedLabels
+        )
+      }
+    }
+  }
+
+  /// Resolves label capability for `targetPlan` without discarding labels when capability is
+  /// unknown.
   ///
-  /// Uses the selected session's capability when the route stays on the selected profile
-  /// (or is held without a target). Routed destinations and qBittorrent targets stay enabled
-  /// here; `AppState.addTorrentRouted` verifies non-selected Transmission RPC versions on submit.
-  static func targetSupportsLabels(
+  /// Uses the selected session's capability when the route stays on the selected profile (or is
+  /// held without a target). Returns `.supported` for qBittorrent targets and `.unknown` for
+  /// non-selected Transmission targets; `AppState.addTorrentRouted` verifies their RPC version on
+  /// submit and warns if labels are skipped.
+  static func targetLabelSupport(
     targetPlan: ImportRoutingPlan?,
     selectedProfile: ServerProfile,
-    selectedSupportsLabels: Bool
-  ) -> Bool {
+    selectedSupportsLabels: Bool,
+    selectedRPCVersion: Int? = nil
+  ) -> TargetLabelSupport {
+    func selectedTransmissionSupport() -> TargetLabelSupport {
+      if !selectedSupportsLabels {
+        let reportedVersion = selectedRPCVersion.flatMap { $0 > 0 ? $0 : nil }
+        return .unsupported(rpcVersion: reportedVersion)
+      }
+      guard let selectedRPCVersion, selectedRPCVersion > 0 else {
+        return .unknown
+      }
+      return .supported
+    }
+
     guard let targetPlan else {
-      return selectedSupportsLabels
+      return selectedProfile.engine == .qbittorrent ? .supported : selectedTransmissionSupport()
     }
     if targetPlan.targetServer.engine == .qbittorrent {
-      return true
+      return .supported
     }
     if !targetPlan.routesAwayFromFallbackServer
       && targetPlan.targetServer.id == selectedProfile.id
     {
-      return selectedSupportsLabels
+      return selectedTransmissionSupport()
     }
-    return true
+    return .unknown
+  }
+
+  /// Resolves whether label controls and submitted labels are enabled for `targetPlan`.
+  static func targetSupportsLabels(
+    targetPlan: ImportRoutingPlan?,
+    selectedProfile: ServerProfile,
+    selectedSupportsLabels: Bool,
+    selectedRPCVersion: Int? = nil
+  ) -> Bool {
+    targetLabelSupport(
+      targetPlan: targetPlan,
+      selectedProfile: selectedProfile,
+      selectedSupportsLabels: selectedSupportsLabels,
+      selectedRPCVersion: selectedRPCVersion
+    ).allowsLabels
+  }
+
+  /// Returns a preview notice when requested labels target an unverified or unsupported daemon.
+  static func labelPreviewNotice(
+    for support: TargetLabelSupport,
+    targetServerName: String,
+    requestedLabels: [String]
+  ) -> LabelPreviewNotice? {
+    let normalizedLabels = TorrentLabelUtility.normalizeList(requestedLabels)
+    guard !normalizedLabels.isEmpty else { return nil }
+    switch support {
+    case .supported:
+      return nil
+    case .unknown:
+      return .unverified(serverName: targetServerName)
+    case .unsupported(let rpcVersion):
+      return .unsupported(
+        serverName: targetServerName,
+        rpcVersion: rpcVersion,
+        skippedLabels: normalizedLabels
+      )
+    }
   }
 
   static func makeSubmission(
@@ -1208,12 +1309,19 @@ struct AddTorrentSheet: View {
     categoryControls(for: routingTargetPlan)
   }
 
-  private func targetSupportsLabels(for plan: ImportRoutingPlan?) -> Bool {
-    AddTorrentSheetPolicy.targetSupportsLabels(
+  private func targetLabelSupport(
+    for plan: ImportRoutingPlan?
+  ) -> AddTorrentSheetPolicy.TargetLabelSupport {
+    AddTorrentSheetPolicy.targetLabelSupport(
       targetPlan: plan,
       selectedProfile: appState.selectedProfile,
-      selectedSupportsLabels: appState.supportsLabels
+      selectedSupportsLabels: appState.supportsLabels,
+      selectedRPCVersion: appState.sessionConfig?.rpcVersion
     )
+  }
+
+  private func targetSupportsLabels(for plan: ImportRoutingPlan?) -> Bool {
+    targetLabelSupport(for: plan).allowsLabels
   }
 
   private var currentTargetSupportsLabels: Bool {
@@ -2246,9 +2354,16 @@ struct AddTorrentSheet: View {
       )
 
     case .ready(let plan):
+      let labelSupport = targetLabelSupport(for: plan)
+      let labelNotice = AddTorrentSheetPolicy.labelPreviewNotice(
+        for: labelSupport,
+        targetServerName: plan.targetServer.name,
+        requestedLabels: plan.labels
+      )
       let showDetail =
         plan.matchedProfile != nil || plan.routesAwayFromFallbackServer || plan.category != nil
         || explicitServerOverride != nil || effectiveExplicitTargetServerID != nil
+        || labelNotice != nil
       if showDetail {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
@@ -2280,7 +2395,7 @@ struct AddTorrentSheet: View {
             } ?? L10n.string("Server default folder")
           let pausedText =
             plan.paused ? L10n.string("Paused") : L10n.string("Started")
-          let effectiveLabels = targetSupportsLabels(for: plan) ? plan.labels : []
+          let effectiveLabels = labelSupport.allowsLabels ? plan.labels : []
           let labelsText =
             effectiveLabels.isEmpty ? L10n.string("None") : effectiveLabels.joined(separator: ", ")
           let effectiveCategory =
@@ -2309,6 +2424,9 @@ struct AddTorrentSheet: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(2)
+          if let labelNotice {
+            labelPreviewNoticeRow(labelNotice)
+          }
           if effectiveExplicitTargetServerID != nil {
             Divider()
               .padding(.vertical, 2)
@@ -2325,6 +2443,27 @@ struct AddTorrentSheet: View {
             .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
         )
       }
+    }
+  }
+
+  private func labelPreviewNoticeRow(
+    _ notice: AddTorrentSheetPolicy.LabelPreviewNotice
+  ) -> some View {
+    let iconName: String =
+      switch notice {
+      case .unverified:
+        "exclamationmark.circle.fill"
+      case .unsupported:
+        "exclamationmark.triangle.fill"
+      }
+    return HStack(alignment: .top, spacing: 5) {
+      Image(systemName: iconName)
+        .font(.system(size: 11))
+        .foregroundStyle(.orange)
+      Text(notice.localizedMessage)
+        .font(.caption2)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
     }
   }
 

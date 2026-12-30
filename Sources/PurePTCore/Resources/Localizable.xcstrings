@@ -56716,6 +56716,160 @@
           }
         }
       }
+    },
+    "%@ does not support labels (requires RPC v16+). Requested labels will not be applied: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ does not support labels (requires RPC v16+). Requested labels will not be applied: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no admite etiquetas (requiere RPC v16+). No se aplicarán las etiquetas solicitadas: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 不支持标签（需要 RPC v16+）。请求的标签不会被应用：%@"
+          }
+        }
+      }
+    },
+    "%@ reports RPC v%lld (requires RPC v16+). Requested labels will not be applied: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ reports RPC v%lld (requires RPC v16+). Requested labels will not be applied: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ reporta RPC v%lld (requiere RPC v16+). No se aplicarán las etiquetas solicitadas: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 报告 RPC v%lld（需要 RPC v16+）。请求的标签不会被应用：%@"
+          }
+        }
+      }
+    },
+    "Added %@ to %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@ to %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agregó %@ a %@, pero se omitieron las etiquetas (RPC v%lld; requiere RPC v16+): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 添加到 %@，但已跳过标签（RPC v%lld；需要 RPC v16+）：%@"
+          }
+        }
+      }
+    },
+    "Added %@ to %@, but labels were skipped (requires RPC v16+): %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@ to %@, but labels were skipped (requires RPC v16+): %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agregó %@ a %@, pero se omitieron las etiquetas (requiere RPC v16+): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 添加到 %@，但已跳过标签（需要 RPC v16+）：%@"
+          }
+        }
+      }
+    },
+    "Added %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agregó %@, pero se omitieron las etiquetas (RPC v%lld; requiere RPC v16+): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加 %@，但已跳过标签（RPC v%lld；需要 RPC v16+）：%@"
+          }
+        }
+      }
+    },
+    "Added %@, but labels were skipped (requires RPC v16+): %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %@, but labels were skipped (requires RPC v16+): %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agregó %@, pero se omitieron las etiquetas (requiere RPC v16+): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加 %@，但已跳过标签（需要 RPC v16+）：%@"
+          }
+        }
+      }
+    },
+    "Label support on %@ hasn't been checked yet. Labels require Transmission 3.0+ (RPC v16+) and will be skipped with a warning if unsupported.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Label support on %@ hasn't been checked yet. Labels require Transmission 3.0+ (RPC v16+) and will be skipped with a warning if unsupported."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La compatibilidad de etiquetas en %@ aún no se ha verificado. Las etiquetas requieren Transmission 3.0+ (RPC v16+) y se omitirán con una advertencia si no se admiten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未检查 %@ 是否支持标签。标签需要 Transmission 3.0+（RPC v16+），若不支持将跳过并发出警告。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
