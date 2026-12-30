@@ -840,12 +840,12 @@ public actor FleetMonitor {
     else {
       return nil
     }
-    let isPrimary = request.candidateEndpoint.id == state.profile.primaryEndpoint.id
     guard
-      isPrimary
-        || state.profile.alternativeEndpoints.contains(where: {
-          $0.id == request.candidateEndpoint.id && $0.isEnabled && $0.isApproved
-        })
+      let liveEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+        matching: request.candidateEndpoint,
+        in: state.profile,
+        currentEndpoint: state.activeEndpoint
+      )
     else {
       return nil
     }
@@ -853,10 +853,10 @@ public actor FleetMonitor {
     state.task?.cancel()
     state.task = nil
     state.taskID = 0
-    state.activeEndpoint = request.candidateEndpoint
+    state.activeEndpoint = liveEndpoint
     state.client = makeEndpointBackend(
       profile: state.profile,
-      endpoint: request.candidateEndpoint,
+      endpoint: liveEndpoint,
       transport: transport
     )
     state.lastIdentity = request.candidateIdentity
@@ -867,7 +867,7 @@ public actor FleetMonitor {
     state.pollGeneration = allocatePollGeneration()
     state.latestAttemptID = advanceAttemptID(for: profileID)
     state.snapshot = FleetServerSnapshot.connecting(
-      for: state.profile.profile(using: request.candidateEndpoint),
+      for: state.profile.profile(using: liveEndpoint),
       isSelected: false
     )
     let update = emitUpdate(for: &state)
