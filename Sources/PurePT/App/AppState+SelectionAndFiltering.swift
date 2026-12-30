@@ -397,6 +397,7 @@ extension AppState {
       || isBatchTrackerReplaceSheetPresented
       || isBatchHistorySheetPresented
       || fleetBridge.isFleetBatchSheetPresented
+      || fleetBridge.isMultiServerImportSheetPresented
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
@@ -766,6 +767,17 @@ extension AppState {
     }
     fleetBridge.fleetBatchPrepareGeneration &+= 1
     fleetBridge.isFleetBatchReconciling = false
+    fleetBridge.isMultiServerImportSheetPresented = false
+    if !fleetBridge.isMultiServerImportExecuting {
+      fleetBridge.multiServerImportProbeTask?.cancel()
+      fleetBridge.multiServerImportProbeGeneration &+= 1
+      fleetBridge.multiServerImportSource = nil
+      fleetBridge.multiServerImportDrafts = []
+      fleetBridge.multiServerImportProbes = [:]
+      fleetBridge.multiServerImportPlan = nil
+      fleetBridge.multiServerImportResult = nil
+      fleetBridge.isMultiServerImportProbing = false
+    }
     isUpdateSheetPresented = false
     isKeyboardShortcutsPresented = false
     feedbackSheetKind = nil
@@ -834,6 +846,16 @@ extension AppState {
     case .fleetBatchAction:
       if fleetBridge.activeFleetBatchPreview != nil || fleetBridge.activeFleetBatchResult != nil {
         fleetBridge.isFleetBatchSheetPresented = true
+        requestMainWindowFocus()
+      } else {
+        presentNextQueuedAddTorrentIfNeeded()
+      }
+    case .multiServerImportReview:
+      if fleetBridge.multiServerImportSource != nil
+        || fleetBridge.multiServerImportPlan != nil
+        || fleetBridge.multiServerImportResult != nil
+      {
+        fleetBridge.isMultiServerImportSheetPresented = true
         requestMainWindowFocus()
       } else {
         presentNextQueuedAddTorrentIfNeeded()

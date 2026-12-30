@@ -1,0 +1,1254 @@
+import Foundation
+import Testing
+
+@testable import PurePTCore
+
+private actor ImportMockBackend: TorrentBackend {
+  struct AddCall: Sendable {
+    let sourceKind: String
+    let downloadDir: String?
+    let paused: Bool
+    let labels: [String]
+    let category: String?
+    let filesUnwanted: [Int]
+  }
+
+  nonisolated let engineKind: EngineKind
+  private var profile: ServerProfile
+  private var epoch: UInt64 = 1
+  private var sessionConfig: SessionConfig
+  private(set) var addCalls: [AddCall] = []
+  private var addHandler: (@Sendable () async throws -> AddTorrentResult)?
+  private var enforceHandler: (@Sendable () async throws -> SessionConfig)?
+  private var getSessionHandler: (@Sendable () async throws -> SessionConfig)?
+  private var summariesHandler: (@Sendable () async throws -> [FleetTorrentSummary])?
+  private(set) var enforceCalls = 0
+  private(set) var setLabelsCalls: [[String]] = []
+
+  init(
+    profile: ServerProfile,
+    sessionConfig: SessionConfig = SessionConfig(
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    ),
+    addHandler: (@Sendable () async throws -> AddTorrentResult)? = nil,
+    enforceHandler: (@Sendable () async throws -> SessionConfig)? = nil,
+    getSessionHandler: (@Sendable () async throws -> SessionConfig)? = nil,
+    summariesHandler: (@Sendable () async throws -> [FleetTorrentSummary])? = nil
+  ) {
+    self.engineKind = profile.engine
+    self.profile = profile
+    self.sessionConfig = sessionConfig
+    self.addHandler = addHandler
+    self.enforceHandler = enforceHandler
+    self.getSessionHandler = getSessionHandler
+    self.summariesHandler = summariesHandler
+  }
+
+  var currentProfile: ServerProfile { profile }
+  var currentProfileEpoch: UInt64 { epoch }
+  var sessionSyncState: BackendSessionSyncState {
+    BackendSessionSyncState(sessionID: nil, rotationCount: 0)
+  }
+
+  var profileSnapshot: BackendProfileSnapshot {
+    BackendProfileSnapshot(profile: profile, epoch: epoch)
+  }
+
+  func updateProfile(_ newProfile: ServerProfile) {
+    profile = newProfile
+    epoch &+= 1
+  }
+
+  func clearSession() {}
+
+  func enforcePTSafeMode() async throws {
+    try await setSession(SessionUpdate(dhtEnabled: false, pexEnabled: false, lpdEnabled: false))
+  }
+
+  func getSession() async throws -> SessionConfig {
+    if let getSessionHandler {
+      return try await getSessionHandler()
+    }
+    return sessionConfig
+  }
+  func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+    try await getSession()
+  }
+
+  func setSession(_ update: SessionUpdate) async throws {
+    enforceCalls += 1
+    if let enforceHandler {
+      sessionConfig = try await enforceHandler()
+      return
+    }
+    sessionConfig = SessionConfig(
+      version: sessionConfig.version,
+      rpcVersion: sessionConfig.rpcVersion,
+      downloadDir: sessionConfig.downloadDir,
+      dhtEnabled: update.dhtEnabled ?? sessionConfig.dhtEnabled,
+      pexEnabled: update.pexEnabled ?? sessionConfig.pexEnabled,
+      lpdEnabled: update.lpdEnabled ?? sessionConfig.lpdEnabled
+    )
+  }
+
+  func getSessionStats() async throws -> SessionStats {
+    SessionStats(
+      activeTorrentCount: 0,
+      downloadSpeed: 0,
+      pausedTorrentCount: 0,
+      torrentCount: 0,
+      uploadSpeed: 0
+    )
+  }
+
+  func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
+    try await getSessionStats()
+  }
+
+  func getFleetTorrentSummaries(timeout: TimeInterval) async throws -> [FleetTorrentSummary] {
+    if let summariesHandler {
+      return try await summariesHandler()
+    }
+    return []
+  }
+
+  func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+    FleetPollTelemetry(stats: try await getSessionStats(), summaries: [])
+  }
+
+  func portTest() async throws -> Bool { true }
+
+  func getFreeSpace(path: String) async throws -> FreeSpaceResult {
+    FreeSpaceResult(path: path, sizeBytes: 100_000_000_000)
+  }
+
+  func getTorrents(
+    ids: [TorrentID]?,
+    includeFiles: Bool,
+    includeFileStats: Bool?,
+    includePeers: Bool,
+    includePieces: Bool
+  ) async throws -> [Torrent] { [] }
+
+  func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
+    TorrentDeltaResponse(torrents: [], removedIDs: [])
+  }
+
+  func getTorrentDelta(
+    target: TorrentQueryTarget,
+    includeFiles: Bool,
+    includeFileStats: Bool?,
+    includePeers: Bool,
+    includePieces: Bool
+  ) async throws -> TorrentDeltaResponse {
+    TorrentDeltaResponse(torrents: [], removedIDs: [])
+  }
+
+  func getTorrentFileLists(ids: [TorrentID]) async throws -> [TorrentID: [TorrentFile]] { [:] }
+
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    try await addTorrent(
+      metainfoBase64: metainfoBase64,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      category: nil,
+      autoManaged: nil,
+      filesUnwanted: filesUnwanted,
+      canSubmit: canSubmit
+    )
+  }
+
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    try await addTorrent(
+      filenameOrMagnet: filenameOrMagnet,
+      downloadDir: downloadDir,
+      paused: paused,
+      labels: labels,
+      category: nil,
+      autoManaged: nil,
+      canSubmit: canSubmit
+    )
+  }
+
+  func addTorrent(
+    metainfoBase64: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    filesUnwanted: [Int],
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    if let canSubmit, !(await canSubmit()) {
+      throw CancellationError()
+    }
+    addCalls.append(
+      AddCall(
+        sourceKind: "metainfo",
+        downloadDir: downloadDir,
+        paused: paused,
+        labels: labels,
+        category: category,
+        filesUnwanted: filesUnwanted
+      )
+    )
+    if let addHandler {
+      return try await addHandler()
+    }
+    let sampleHash = String(repeating: "a", count: 40)
+    return AddTorrentResult(
+      id: TorrentID(sampleHash),
+      transmissionID: 1,
+      name: "Sample Torrent",
+      hashString: sampleHash,
+      isDuplicate: false
+    )
+  }
+
+  func addTorrent(
+    filenameOrMagnet: String,
+    downloadDir: String?,
+    paused: Bool,
+    labels: [String],
+    category: String?,
+    autoManaged: Bool?,
+    canSubmit: TorrentAddCheck?
+  ) async throws -> AddTorrentResult {
+    if let canSubmit, !(await canSubmit()) {
+      throw CancellationError()
+    }
+    addCalls.append(
+      AddCall(
+        sourceKind: "magnet",
+        downloadDir: downloadDir,
+        paused: paused,
+        labels: labels,
+        category: category,
+        filesUnwanted: []
+      )
+    )
+    if let addHandler {
+      return try await addHandler()
+    }
+    let sampleHash = String(repeating: "a", count: 40)
+    return AddTorrentResult(
+      id: TorrentID(sampleHash),
+      transmissionID: 1,
+      name: "Sample Magnet",
+      hashString: sampleHash,
+      isDuplicate: false
+    )
+  }
+
+  func startTorrents(ids: [TorrentID]?) async throws {}
+  func stopTorrents(ids: [TorrentID]?) async throws {}
+  func verifyTorrents(ids: [TorrentID]) async throws {}
+  func reannounceTorrents(ids: [TorrentID]) async throws {}
+  func removeTorrents(ids: [TorrentID], deleteLocalData: Bool) async throws {}
+  func setFilesWanted(torrentID: TorrentID, fileIndices: [Int], wanted: Bool) async throws {}
+  func setFilesPriority(
+    torrentID: TorrentID,
+    fileIndices: [Int],
+    priority: TorrentFilePriority
+  ) async throws {}
+  func setTorrentSeedingLimits(ids: [TorrentID], update: TorrentSeedingLimitsUpdate) async throws {}
+  func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {
+    setLabelsCalls.append(labels)
+  }
+  func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {}
+  func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {}
+  func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {}
+  func setTorrentTrackers(ids: [TorrentID], update: TorrentTrackerUpdate) async throws {}
+  func updateTorrentTrackers(
+    ids: [TorrentID],
+    trackerList: String?,
+    fallbackUpdate: TorrentTrackerUpdate,
+    preferTrackerList: Bool
+  ) async throws {}
+}
+
+private final class FailingBatchLogStore: BatchOperationLogStoring, @unchecked Sendable {
+  let failOnIntent: Bool
+  let failOnUpdate: Bool
+  private let inner = InMemoryBatchOperationLogStore()
+
+  init(failOnIntent: Bool = false, failOnUpdate: Bool = false) {
+    self.failOnIntent = failOnIntent
+    self.failOnUpdate = failOnUpdate
+  }
+
+  func loadAll() -> [BatchOperationRecord] { inner.loadAll() }
+  func loadRetentionPolicy() -> BatchHistoryRetentionPolicy { inner.loadRetentionPolicy() }
+  func updateRetentionPolicy(_ policy: BatchHistoryRetentionPolicy, now: Date) throws {
+    try inner.updateRetentionPolicy(policy, now: now)
+  }
+  func recordIntent(_ record: BatchOperationRecord, now: Date) throws {
+    if failOnIntent { throw BatchOperationLogError.writeFailed("disk full") }
+    try inner.recordIntent(record, now: now)
+  }
+  func updateItemStatuses(
+    recordID: UUID,
+    updates: [UUID: BatchOperationItemUpdate],
+    now: Date
+  ) throws {
+    if failOnUpdate { throw BatchOperationLogError.writeFailed("disk full") }
+    try inner.updateItemStatuses(recordID: recordID, updates: updates, now: now)
+  }
+  func replaceRecord(_ record: BatchOperationRecord, now: Date) throws {
+    try inner.replaceRecord(record, now: now)
+  }
+  @discardableResult
+  func markRestartPendingAsUnknown(now: Date) throws -> Int {
+    try inner.markRestartPendingAsUnknown(now: now)
+  }
+  func clearAll() throws { try inner.clearAll() }
+  func clear(olderThan cutoff: Date) throws { try inner.clear(olderThan: cutoff) }
+  func pruneExpired(now: Date) throws { try inner.pruneExpired(now: now) }
+}
+
+@Suite("Issue #340 Multi-Server Import Review Core")
+struct Issue340MultiServerImportTests {
+  private static let hashV1 = String(repeating: "a", count: 40)
+  private static let hashV2 = String(repeating: "b", count: 64)
+
+  private static func makeMetadata(
+    infoHash: String = hashV1,
+    hybridV2: String? = nil,
+    isPrivate: Bool = true,
+    trackerHosts: [String] = ["tracker.example.org"],
+    files: [TorrentParsedFile] = [
+      TorrentParsedFile(index: 0, pathComponents: ["movie.mkv"], length: 4_000_000_000),
+      TorrentParsedFile(index: 1, pathComponents: ["sample.mkv"], length: 50_000_000),
+    ]
+  ) -> TorrentFileMetadata {
+    let total = files.reduce(Int64(0)) { $0 + $1.length }
+    return TorrentFileMetadata(
+      sourceURL: nil,
+      name: "Example Release",
+      totalSize: total,
+      fileCount: files.count,
+      files: files,
+      announceURL: trackerHosts.first.map { "https://\($0)/announce" },
+      trackerHost: trackerHosts.first,
+      isPrivate: isPrivate,
+      torrentFileBytes: 1024,
+      metainfoBase64: Data("d4:test4:teste".utf8).base64EncodedString(),
+      infoHash: infoHash,
+      hybridInfoHashV2: hybridV2,
+      hasKnownFileLayout: true,
+      trackerHosts: trackerHosts
+    )
+  }
+
+  private static func makeServer(
+    name: String,
+    host: String,
+    port: Int = 9091,
+    engine: EngineKind = .transmission,
+    mappings: [RemotePathMapping] = [],
+    alternatives: [ServerEndpoint] = []
+  ) -> ServerProfile {
+    ServerProfile(
+      id: UUID(),
+      name: name,
+      host: host,
+      port: port,
+      rpcPath: engine.defaultRPCPath,
+      useHTTPS: false,
+      downloadDirPresets: [],
+      remotePathMappings: mappings,
+      engine: engine,
+      alternativeEndpoints: alternatives
+    )
+  }
+
+  @Test("Two distinct servers: additional copy defaults paused, metadata and categories accurate")
+  func twoDistinctServersDefaultsAndExecution() async {
+    let nas = Self.makeServer(name: "NAS", host: "nas.lan", port: 9091, engine: .transmission)
+    let seedbox = Self.makeServer(
+      name: "Seedbox",
+      host: "seedbox.example.com",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let meta = Self.makeMetadata()
+    let source = MultiServerImportSource.torrentFile(metadata: meta, selectedFileIndices: [0])
+    let probes: [UUID: MultiServerImportServerProbe] = [
+      nas.id: MultiServerImportServerProbe(
+        profile: nas,
+        connectionGeneration: 1,
+        isAvailable: true,
+        sessionDownloadDir: "/volume1/pt",
+        isPTSafe: true,
+        availableSpace: .known(bytes: 50_000_000_000, path: "/volume1/pt")
+      ),
+      seedbox.id: MultiServerImportServerProbe(
+        profile: seedbox,
+        connectionGeneration: 2,
+        isAvailable: true,
+        sessionDownloadDir: "/home/user/downloads",
+        isPTSafe: true,
+        availableSpace: .unknown(reason: nil),
+        supportedCategories: [TorrentCategory(name: "movies", savePath: "/home/user/movies")],
+        categoriesLoaded: true
+      ),
+    ]
+    let drafts = [
+      MultiServerImportTargetDraft(serverID: nas.id, isIncluded: true),
+      MultiServerImportTargetDraft(
+        serverID: seedbox.id,
+        isIncluded: true,
+        categoryOverride: "movies"
+      ),
+    ]
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: drafts,
+      probesByServerID: probes,
+      allServers: [nas, seedbox],
+      config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: false)
+    )
+
+    #expect(plan.targets.count == 2)
+    #expect(plan.readyCount == 2)
+    #expect(
+      plan.globalWarnings.contains {
+        if case .siteSimultaneousUseWarning(let isPrivate) = $0 { return isPrivate }
+        return false
+      }
+    )
+
+    let nasReview = plan.targets[0]
+    let seedboxReview = plan.targets[1]
+    #expect(nasReview.isAdditionalCopy == false)
+    #expect(nasReview.proposedPaused == false)
+    #expect(nasReview.supportsCategories == false)
+    #expect(nasReview.effectiveCategory == nil)
+    #expect(nasReview.unwantedFileIndices == [1])
+    #expect(seedboxReview.isAdditionalCopy == true)
+    #expect(seedboxReview.proposedPaused == true)
+    #expect(seedboxReview.supportsCategories == true)
+    #expect(seedboxReview.effectiveCategory == "movies")
+    #expect(seedboxReview.availableSpace == .unknown(reason: nil))
+
+    let nasBackend = ImportMockBackend(profile: nas)
+    let seedboxBackend = ImportMockBackend(profile: seedbox)
+    let logStore = InMemoryBatchOperationLogStore()
+    let deps = MultiServerImportDependencies(
+      resolveServer: { id in
+        if id == nas.id {
+          return MultiServerImportResolvedServer(
+            profile: nas,
+            connectionGeneration: 1,
+            isAvailable: true,
+            backend: nasBackend
+          )
+        }
+        return MultiServerImportResolvedServer(
+          profile: seedbox,
+          connectionGeneration: 2,
+          isAvailable: true,
+          backend: seedboxBackend
+        )
+      },
+      logStore: logStore
+    )
+
+    let result = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: false),
+      dependencies: deps
+    )
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.failed == 0)
+    #expect(await nasBackend.addCalls.count == 1)
+    #expect(await seedboxBackend.addCalls.count == 1)
+    #expect(await nasBackend.addCalls.first?.paused == false)
+    #expect(await seedboxBackend.addCalls.first?.paused == true)
+    #expect(await seedboxBackend.addCalls.first?.category == "movies")
+    let records = logStore.loadAll()
+    #expect(records.count == 2)
+    #expect(Set(records.compactMap(\.parentBatchID)) == [result.parentBatchID])
+  }
+
+  @Test("Two addresses for the same server are deduplicated (loopback, DNS dot, alias)")
+  func duplicateAddressesDeduplicated() async {
+    let primary = Self.makeServer(name: "Local A", host: "127.0.0.1", port: 9091)
+    let loopbackAlias = Self.makeServer(name: "Local B", host: "localhost", port: 9091)
+    let loopbackDotAlias = Self.makeServer(name: "Local C", host: "localhost.", port: 9091)
+    let nasPrimary = Self.makeServer(
+      name: "NAS LAN",
+      host: "nas.local.",
+      port: 9092,
+      alternatives: [
+        ServerEndpoint(label: "VPN", host: "10.8.0.5", port: 9092, isApproved: true)
+      ]
+    )
+    let nasSameDNS = Self.makeServer(name: "NAS Upper", host: "NAS.LOCAL", port: 9092)
+    let nasVPN = Self.makeServer(name: "NAS VPN", host: "10.8.0.5", port: 9092)
+
+    let all = [primary, loopbackAlias, loopbackDotAlias, nasPrimary, nasSameDNS, nasVPN]
+    let probes = Dictionary(
+      uniqueKeysWithValues: all.enumerated().map { index, server in
+        (
+          server.id,
+          MultiServerImportServerProbe(
+            profile: server,
+            connectionGeneration: 1,
+            isAvailable: true,
+            sessionDownloadDir: "/downloads-\(index)",
+            isPTSafe: true
+          )
+        )
+      }
+    )
+    let drafts = all.map { MultiServerImportTargetDraft(serverID: $0.id, isIncluded: true) }
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: drafts,
+      probesByServerID: probes,
+      allServers: all,
+      config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: true)
+    )
+
+    #expect(plan.targets[0].disposition == .ready)
+    #expect(plan.targets[1].disposition == .skippedDuplicateEndpoint)
+    #expect(plan.targets[2].disposition == .skippedDuplicateEndpoint)
+    #expect(plan.targets[3].disposition == .ready)
+    #expect(plan.targets[4].disposition == .skippedDuplicateEndpoint)
+    #expect(plan.targets[5].disposition == .skippedDuplicateEndpoint)
+
+    let primaryBackend = ImportMockBackend(profile: primary)
+    let aliasBackend = ImportMockBackend(profile: loopbackAlias)
+    let dotBackend = ImportMockBackend(profile: loopbackDotAlias)
+    let nasBackend = ImportMockBackend(profile: nasPrimary)
+    let vpnBackend = ImportMockBackend(profile: nasVPN)
+    let result = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { id in
+          switch id {
+          case primary.id:
+            return MultiServerImportResolvedServer(
+              profile: primary, connectionGeneration: 1, isAvailable: true, backend: primaryBackend
+            )
+          case loopbackAlias.id:
+            return MultiServerImportResolvedServer(
+              profile: loopbackAlias, connectionGeneration: 1, isAvailable: true,
+              backend: aliasBackend
+            )
+          case loopbackDotAlias.id:
+            return MultiServerImportResolvedServer(
+              profile: loopbackDotAlias, connectionGeneration: 1, isAvailable: true,
+              backend: dotBackend
+            )
+          case nasPrimary.id:
+            return MultiServerImportResolvedServer(
+              profile: nasPrimary, connectionGeneration: 1, isAvailable: true, backend: nasBackend
+            )
+          case nasVPN.id:
+            return MultiServerImportResolvedServer(
+              profile: nasVPN, connectionGeneration: 1, isAvailable: true, backend: vpnBackend
+            )
+          default:
+            return nil
+          }
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    )
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.skipped == 4)
+    #expect(await primaryBackend.addCalls.count == 1)
+    #expect(await aliasBackend.addCalls.count == 0)
+    #expect(await dotBackend.addCalls.count == 0)
+    #expect(await nasBackend.addCalls.count == 1)
+    #expect(await vpnBackend.addCalls.count == 0)
+  }
+
+  @Test("Suspected same daemon via matching identity snapshot requires review")
+  func suspectedSameDaemonRequiresReview() {
+    let a = Self.makeServer(name: "NAS LAN", host: "192.168.1.10", port: 9091)
+    let b = Self.makeServer(name: "NAS WireGuard", host: "10.0.0.2", port: 9091)
+    let sharedIdentity = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/volume1/data",
+      torrentCount: 2,
+      sampleInfoHashes: [Self.hashV1, String(repeating: "c", count: 40)]
+    )
+    let probes = [
+      a.id: MultiServerImportServerProbe(
+        profile: a, isAvailable: true, sessionDownloadDir: "/volume1/a", isPTSafe: true,
+        identitySnapshot: sharedIdentity
+      ),
+      b.id: MultiServerImportServerProbe(
+        profile: b, isAvailable: true, sessionDownloadDir: "/volume1/b", isPTSafe: true,
+        identitySnapshot: sharedIdentity
+      ),
+    ]
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: a.id),
+        MultiServerImportTargetDraft(serverID: b.id),
+      ],
+      probesByServerID: probes,
+      allServers: [a, b],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(plan.targets[0].disposition == .ready)
+    #expect(plan.targets[1].disposition == .needsReview)
+    #expect(
+      plan.targets[1].warnings.contains {
+        if case .suspectedSameServer = $0 { return true }
+        return false
+      }
+    )
+  }
+
+  @Test("Duplicate hashes (v1, hybrid v2, base32 magnet) and daemon duplicate skip cleanly")
+  func duplicateHashChecks() async {
+    let a = Self.makeServer(name: "NAS", host: "nas.lan")
+    let b = Self.makeServer(name: "Seedbox", host: "seedbox.lan")
+    // Base32 encoding of 20 bytes all 0xAA.
+    let base32AA = "VKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVK"
+    let magnet = MultiServerImportSource.makeMagnet(
+      uri: "magnet:?xt=urn:btih:\(base32AA)&dn=Test&tr=https://tracker.example.org/announce"
+    )
+    #expect(magnet != nil)
+    #expect(magnet?.canonicalInfoHashes == [Self.hashV1])
+
+    let hybridSource = MultiServerImportSource.torrentFile(
+      metadata: Self.makeMetadata(infoHash: Self.hashV1, hybridV2: Self.hashV2),
+      selectedFileIndices: [0, 1]
+    )
+    let probes = [
+      a.id: MultiServerImportServerProbe(
+        profile: a, isAvailable: true, sessionDownloadDir: "/a", isPTSafe: true,
+        existingTorrentNamesByHash: [Self.hashV2: "Existing Hybrid"]
+      ),
+      b.id: MultiServerImportServerProbe(
+        profile: b, isAvailable: true, sessionDownloadDir: "/b", isPTSafe: true
+      ),
+    ]
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: hybridSource,
+      drafts: [
+        MultiServerImportTargetDraft(serverID: a.id),
+        MultiServerImportTargetDraft(serverID: b.id),
+      ],
+      probesByServerID: probes,
+      allServers: [a, b],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(plan.targets[0].disposition == .skippedDuplicate)
+    #expect(plan.targets[1].disposition == .ready)
+
+    let backendA = ImportMockBackend(profile: a)
+    let backendB = ImportMockBackend(
+      profile: b,
+      addHandler: {
+        AddTorrentResult(
+          id: TorrentID(Self.hashV1),
+          transmissionID: 1,
+          name: "Already There",
+          hashString: Self.hashV1,
+          isDuplicate: true
+        )
+      }
+    )
+    let result = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { id in
+          MultiServerImportResolvedServer(
+            profile: id == a.id ? a : b,
+            connectionGeneration: 0,
+            isAvailable: true,
+            backend: id == a.id ? backendA : backendB
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    )
+    #expect(result.totalCounts.skipped == 2)
+    #expect(await backendA.addCalls.count == 0)
+    #expect(await backendB.addCalls.count == 1)
+    #expect(result.targetOutcomes[1].wasDuplicate == true)
+    #expect(result.targetOutcomes[1].submissionAttemptCount == 1)
+  }
+
+  @Test("Shared volume and uncertain raw paths require explicit acknowledgement")
+  func sharedVolumeRequiresReview() {
+    let nas = Self.makeServer(
+      name: "NAS",
+      host: "nas.lan",
+      mappings: [
+        RemotePathMapping(remotePrefix: "/volume1/media", localMountPrefix: "/Volumes/Media")
+      ]
+    )
+    let seedbox = Self.makeServer(
+      name: "Seedbox",
+      host: "seedbox.lan",
+      mappings: [
+        RemotePathMapping(remotePrefix: "/mnt/nas", localMountPrefix: "/Volumes/Media")
+      ]
+    )
+    let probes = [
+      nas.id: MultiServerImportServerProbe(
+        profile: nas, isAvailable: true, sessionDownloadDir: "/volume1/media/movies",
+        isPTSafe: true
+      ),
+      seedbox.id: MultiServerImportServerProbe(
+        profile: seedbox, isAvailable: true, sessionDownloadDir: "/mnt/nas/movies/4k",
+        isPTSafe: true
+      ),
+    ]
+    let unackPlan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: nas.id),
+        MultiServerImportTargetDraft(serverID: seedbox.id),
+      ],
+      probesByServerID: probes,
+      allServers: [nas, seedbox],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(unackPlan.targets[0].disposition == .needsReview)
+    #expect(unackPlan.targets[1].disposition == .needsReview)
+    #expect(
+      unackPlan.targets[0].warnings.contains {
+        if case .knownSharedPath(_, _, let exact) = $0 { return !exact }
+        return false
+      }
+    )
+
+    let nasAckWarnings = Set(
+      unackPlan.targets[0].warnings.filter { $0.severity == .requiresReview })
+    let sbAckWarnings = Set(unackPlan.targets[1].warnings.filter { $0.severity == .requiresReview })
+    let ackPlan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: nas.id, acknowledgedWarnings: nasAckWarnings),
+        MultiServerImportTargetDraft(serverID: seedbox.id, acknowledgedWarnings: sbAckWarnings),
+      ],
+      probesByServerID: probes,
+      allServers: [nas, seedbox],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(ackPlan.readyCount == 2)
+
+    // Acknowledging an earlier warning must not pre-acknowledge a newly introduced warning.
+    let staleAckPlan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(
+          serverID: nas.id,
+          downloadDirOverride: "/volume1/media/new",
+          acknowledgedWarnings: nasAckWarnings
+        ),
+        MultiServerImportTargetDraft(
+          serverID: seedbox.id,
+          downloadDirOverride: "/mnt/nas/new",
+          acknowledgedWarnings: sbAckWarnings
+        ),
+      ],
+      probesByServerID: probes,
+      allServers: [nas, seedbox],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(staleAckPlan.targets[0].disposition == .needsReview)
+    #expect(staleAckPlan.targets[1].disposition == .needsReview)
+
+    // Non-local profiles sharing same raw POSIX path without mappings => uncertainSharedPath.
+    let remoteA = Self.makeServer(name: "Remote A", host: "a.example.com")
+    let remoteB = Self.makeServer(name: "Remote B", host: "b.example.com")
+    let rawPlan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: remoteA.id),
+        MultiServerImportTargetDraft(serverID: remoteB.id),
+      ],
+      probesByServerID: [
+        remoteA.id: MultiServerImportServerProbe(
+          profile: remoteA, isAvailable: true, sessionDownloadDir: "/data/movies", isPTSafe: true
+        ),
+        remoteB.id: MultiServerImportServerProbe(
+          profile: remoteB, isAvailable: true, sessionDownloadDir: "/data/movies", isPTSafe: true
+        ),
+      ],
+      allServers: [remoteA, remoteB],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(rawPlan.targets[0].disposition == .needsReview)
+    #expect(
+      rawPlan.targets[0].warnings.contains {
+        if case .uncertainSharedPath = $0 { return true }
+        return false
+      }
+    )
+  }
+
+  @Test("Magnet lacking metadata skips false space warning and reports missing metadata")
+  func magnetLackingMetadata() throws {
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(Self.hashV1)&dn=Linux%20ISO"
+      )
+    )
+    let nas = Self.makeServer(name: "NAS", host: "nas.lan")
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: nas.id)],
+      probesByServerID: [
+        nas.id: MultiServerImportServerProbe(
+          profile: nas,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: true,
+          availableSpace: .known(bytes: 10, path: "/downloads")
+        )
+      ],
+      allServers: [nas],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(source.hasFileMetadata == false)
+    #expect(source.requiredBytes == nil)
+    #expect(source.unwantedFileIndices.isEmpty)
+    #expect(plan.globalWarnings.contains(.magnetMetadataMissing))
+    #expect(
+      !plan.targets[0].warnings.contains {
+        if case .insufficientDiskSpace = $0 { return true }
+        return false
+      }
+    )
+  }
+
+  @Test("Independent PT Safe Mode, identity mismatch, and mixed failure without resubmit")
+  func independentSafetyAndMixedFailure() async {
+    let safeServer = Self.makeServer(name: "Safe NAS", host: "nas.lan")
+    let unsafeServer = Self.makeServer(name: "Unsafe Box", host: "box.lan")
+    let mismatchServer = Self.makeServer(name: "Rotated", host: "rotated.lan")
+    let failServer = Self.makeServer(name: "Flaky", host: "flaky.lan")
+
+    let baseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.0",
+      downloadDir: "/expected",
+      torrentCount: 1,
+      sampleInfoHashes: [String(repeating: "d", count: 40)]
+    )
+    let mismatched = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.0",
+      downloadDir: "/other",
+      torrentCount: 1,
+      sampleInfoHashes: [String(repeating: "e", count: 40)]
+    )
+
+    let all = [safeServer, unsafeServer, mismatchServer, failServer]
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: safeServer.id, pausedOverride: false),
+        MultiServerImportTargetDraft(serverID: unsafeServer.id, pausedOverride: false),
+        MultiServerImportTargetDraft(serverID: mismatchServer.id, pausedOverride: true),
+        MultiServerImportTargetDraft(serverID: failServer.id, pausedOverride: true),
+      ],
+      probesByServerID: [
+        safeServer.id: MultiServerImportServerProbe(
+          profile: safeServer, isAvailable: true, sessionDownloadDir: "/safe",
+          isPTSafe: true, identitySnapshot: baseline, baselineIdentity: baseline
+        ),
+        unsafeServer.id: MultiServerImportServerProbe(
+          profile: unsafeServer, isAvailable: true, sessionDownloadDir: "/unsafe",
+          isPTSafe: false, unsafeProtocols: ["DHT"]
+        ),
+        mismatchServer.id: MultiServerImportServerProbe(
+          profile: mismatchServer, isAvailable: true, sessionDownloadDir: "/rot",
+          isPTSafe: true, identitySnapshot: mismatched, baselineIdentity: baseline
+        ),
+        failServer.id: MultiServerImportServerProbe(
+          profile: failServer, isAvailable: true, sessionDownloadDir: "/flaky",
+          isPTSafe: true
+        ),
+      ],
+      allServers: all,
+      config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: false)
+    )
+
+    #expect(plan.targets[0].disposition == .ready)
+    #expect(plan.targets[0].identityStatus == .verified(overlapCount: 1))
+    if case .blocked = plan.targets[1].disposition {
+    } else {
+      Issue.record("Expected unsafeServer to be blocked")
+    }
+    if case .blocked = plan.targets[2].disposition {
+    } else {
+      Issue.record("Expected mismatchServer to be blocked")
+    }
+    #expect(plan.targets[3].disposition == .ready)
+
+    let safeBackend = ImportMockBackend(
+      profile: safeServer,
+      summariesHandler: {
+        [
+          FleetTorrentSummary(
+            id: TorrentID(String(repeating: "d", count: 40)),
+            name: "Baseline Torrent",
+            status: .seed,
+            percentDone: 1.0,
+            totalSize: 1024,
+            rateDownload: 0,
+            rateUpload: 0,
+            hasError: false
+          )
+        ]
+      }
+    )
+    let unsafeBackend = ImportMockBackend(profile: unsafeServer)
+    let mismatchBackend = ImportMockBackend(profile: mismatchServer)
+    let failBackend = ImportMockBackend(
+      profile: failServer,
+      addHandler: { throw TransmissionRPCError.rpcError(result: "rejected by daemon") }
+    )
+    let logStore = InMemoryBatchOperationLogStore()
+    let result = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: false),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { id in
+          switch id {
+          case safeServer.id:
+            return MultiServerImportResolvedServer(
+              profile: safeServer, connectionGeneration: 0, isAvailable: true, backend: safeBackend
+            )
+          case unsafeServer.id:
+            return MultiServerImportResolvedServer(
+              profile: unsafeServer, connectionGeneration: 0, isAvailable: true,
+              backend: unsafeBackend
+            )
+          case mismatchServer.id:
+            return MultiServerImportResolvedServer(
+              profile: mismatchServer, connectionGeneration: 0, isAvailable: true,
+              backend: mismatchBackend
+            )
+          default:
+            return MultiServerImportResolvedServer(
+              profile: failServer, connectionGeneration: 0, isAvailable: true, backend: failBackend
+            )
+          }
+        },
+        logStore: logStore
+      )
+    )
+    #expect(result.isMixedResult == true)
+    #expect(result.totalCounts.confirmed == 1)
+    #expect(result.totalCounts.failed == 1)
+    #expect(result.totalCounts.skipped == 2)
+    #expect(await safeBackend.addCalls.count == 1)
+    #expect(await unsafeBackend.addCalls.count == 0)
+    #expect(await mismatchBackend.addCalls.count == 0)
+    #expect(await failBackend.addCalls.count == 1)
+  }
+
+  @Test("Tracker profile hold and server mismatch surface site warnings")
+  func trackerProfileRestrictions() {
+    let home = Self.makeServer(name: "Home", host: "home.lan")
+    let other = Self.makeServer(name: "Other", host: "other.lan")
+    let heldTracker = TrackerProfile(
+      displayName: "PrivateHD",
+      hostRules: [TrackerHostRule(host: "tracker.example.org")],
+      serverID: home.id,
+      routingHoldReasons: [.restoredPendingReview]
+    )
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: home.id),
+        MultiServerImportTargetDraft(serverID: other.id),
+      ],
+      probesByServerID: [
+        home.id: MultiServerImportServerProbe(
+          profile: home, isAvailable: true, sessionDownloadDir: "/home", isPTSafe: true
+        ),
+        other.id: MultiServerImportServerProbe(
+          profile: other, isAvailable: true, sessionDownloadDir: "/other", isPTSafe: true
+        ),
+      ],
+      allServers: [home, other],
+      config: MultiServerImportConfig(trackerProfiles: [heldTracker], defaultPaused: true)
+    )
+    #expect(plan.targets[0].disposition == .needsReview)
+    #expect(plan.targets[1].disposition == .needsReview)
+    #expect(
+      plan.targets[1].warnings.contains {
+        if case .trackerProfileServerMismatch = $0 { return true }
+        return false
+      }
+    )
+  }
+
+  @Test("Write-ahead intent failure stops submission; post-submit failure marks unknown")
+  func logFailureHandling() async {
+    let server = Self.makeServer(name: "NAS", host: "nas.lan")
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [MultiServerImportTargetDraft(serverID: server.id)],
+      probesByServerID: [
+        server.id: MultiServerImportServerProbe(
+          profile: server, isAvailable: true, sessionDownloadDir: "/nas", isPTSafe: true
+        )
+      ],
+      allServers: [server],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+
+    let backend1 = ImportMockBackend(profile: server)
+    let failIntentStore = FailingBatchLogStore(failOnIntent: true)
+    let result1 = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server, connectionGeneration: 0, isAvailable: true, backend: backend1
+          )
+        },
+        logStore: failIntentStore
+      )
+    )
+    #expect(result1.targetOutcomes[0].status == .failed)
+    #expect(result1.targetOutcomes[0].failureCategory == .loggingFailed)
+    #expect(await backend1.addCalls.count == 0)
+
+    let backend2 = ImportMockBackend(profile: server)
+    let failUpdateStore = FailingBatchLogStore(failOnUpdate: true)
+    let result2 = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server, connectionGeneration: 0, isAvailable: true, backend: backend2
+          )
+        },
+        logStore: failUpdateStore
+      )
+    )
+    #expect(result2.targetOutcomes[0].status == .unknown)
+    #expect(result2.targetOutcomes[0].failureCategory == .loggingFailed)
+    #expect(await backend2.addCalls.count == 1)
+  }
+
+  @Test("Inventory error requires review; mismatched free-space path downgrades to unknown")
+  func inventoryErrorAndStaleFreeSpacePath() {
+    let nas = Self.makeServer(name: "NAS", host: "nas.lan")
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [MultiServerImportTargetDraft(serverID: nas.id, downloadDirOverride: "/other-vol")],
+      probesByServerID: [
+        nas.id: MultiServerImportServerProbe(
+          profile: nas,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: true,
+          availableSpace: .known(bytes: 100, path: "/downloads"),
+          inventoryError: "timeout"
+        )
+      ],
+      allServers: [nas],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    #expect(plan.targets[0].disposition == .needsReview)
+    #expect(
+      plan.targets[0].warnings.contains {
+        if case .duplicateCheckUnverified = $0 { return true }
+        return false
+      }
+    )
+    #expect(plan.targets[0].availableSpace == .unknown(reason: nil))
+    #expect(
+      !plan.targets[0].warnings.contains {
+        if case .insufficientDiskSpace = $0 { return true }
+        return false
+      }
+    )
+  }
+
+  @Test("Execution revalidates guard, detects identity drift, and fails closed on session error")
+  func executionGuardsAndLabelSessionFailure() async {
+    let server = Self.makeServer(name: "NAS", host: "nas.lan")
+    let baseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.0",
+      downloadDir: "/expected",
+      torrentCount: 1,
+      sampleInfoHashes: [String(repeating: "d", count: 40)]
+    )
+    let drifted = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.0",
+      downloadDir: "/different",
+      torrentCount: 1,
+      sampleInfoHashes: [String(repeating: "e", count: 40)]
+    )
+    let source = MultiServerImportSource.torrentFile(
+      metadata: Self.makeMetadata(),
+      selectedFileIndices: [0, 1]
+    )
+
+    // 1. Mid-flight profile hold caught by submissionGuard before addTorrent.
+    let heldFlag = LockedFlag()
+    let guardBackend = ImportMockBackend(profile: server)
+    let guardPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: server.id)],
+      probesByServerID: [
+        server.id: MultiServerImportServerProbe(
+          profile: server, isAvailable: true, sessionDownloadDir: "/nas", isPTSafe: true
+        )
+      ],
+      allServers: [server],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    let guardResult = await MultiServerImportCoordinator.execute(
+      plan: guardPlan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server,
+            connectionGeneration: 0,
+            isAvailable: true,
+            isHeld: heldFlag.value,
+            backend: guardBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore(),
+        beforeAddDispatch: { _ in
+          heldFlag.set(true)
+        }
+      )
+    )
+    #expect(guardResult.targetOutcomes[0].status == .skipped)
+    #expect(guardResult.targetOutcomes[0].failureCategory == .staleTarget)
+    #expect(guardResult.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(await guardBackend.addCalls.count == 0)
+
+    // 2. Live identity drift between review and execute fails closed.
+    let driftBackend = ImportMockBackend(
+      profile: server,
+      summariesHandler: {
+        [
+          FleetTorrentSummary(
+            id: TorrentID(drifted.sampleInfoHashes.first ?? String(repeating: "e", count: 40)),
+            name: "Other",
+            status: .seed,
+            percentDone: 1.0,
+            totalSize: 1024,
+            rateDownload: 0,
+            rateUpload: 0,
+            hasError: false
+          )
+        ]
+      }
+    )
+    let driftPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: server.id)],
+      probesByServerID: [
+        server.id: MultiServerImportServerProbe(
+          profile: server,
+          isAvailable: true,
+          sessionDownloadDir: "/expected",
+          isPTSafe: true,
+          identitySnapshot: baseline,
+          baselineIdentity: baseline
+        )
+      ],
+      allServers: [server],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    let driftResult = await MultiServerImportCoordinator.execute(
+      plan: driftPlan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server,
+            connectionGeneration: 0,
+            isAvailable: true,
+            identitySnapshot: nil,
+            backend: driftBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    )
+    #expect(driftResult.targetOutcomes[0].status == .failed)
+    #expect(driftResult.targetOutcomes[0].failureCategory == .staleTarget)
+    #expect(driftResult.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(await driftBackend.addCalls.count == 0)
+
+    // 3. Failing getSession during Transmission label check fails closed (no silent add).
+    let labelBackend = ImportMockBackend(
+      profile: server,
+      getSessionHandler: { throw TransmissionRPCError.unauthorized }
+    )
+    let labelPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: server.id, labelsOverride: ["PT"])],
+      probesByServerID: [
+        server.id: MultiServerImportServerProbe(
+          profile: server, isAvailable: true, sessionDownloadDir: "/nas", isPTSafe: true
+        )
+      ],
+      allServers: [server],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+    let labelResult = await MultiServerImportCoordinator.execute(
+      plan: labelPlan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: server, connectionGeneration: 0, isAvailable: true, backend: labelBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    )
+    #expect(labelResult.targetOutcomes[0].status == .failed)
+    #expect(labelResult.targetOutcomes[0].failureCategory == .unauthorized)
+    #expect(labelResult.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(await labelBackend.addCalls.count == 0)
+  }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var state = false
+  var value: Bool { lock.withLock { state } }
+  func set(_ next: Bool) { lock.withLock { state = next } }
+}

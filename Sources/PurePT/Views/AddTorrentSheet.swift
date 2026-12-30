@@ -1671,6 +1671,18 @@ struct AddTorrentSheet: View {
       }
 
       HStack {
+        if appState.profiles.count > 1 {
+          Button(L10n.string("Review on Multiple Servers…")) {
+            openMultiServerReview()
+          }
+          .buttonStyle(.bordered)
+          .disabled(
+            multiServerReviewSource == nil
+              || isSubmitting
+              || isParsingTorrentFile
+              || appState.isMultiServerImportExecuting
+          )
+        }
         Spacer()
         Button("Cancel", role: .cancel) {
           clearPendingAndDismiss()
@@ -2465,6 +2477,38 @@ struct AddTorrentSheet: View {
         .foregroundStyle(.orange)
         .fixedSize(horizontal: false, vertical: true)
     }
+  }
+
+  private var multiServerReviewSource: MultiServerImportSource? {
+    switch mode {
+    case .torrentFile:
+      guard let meta = parsedMetadata,
+        meta.files.isEmpty || !selectedFileIndices.isEmpty
+      else {
+        return nil
+      }
+      return .torrentFile(metadata: meta, selectedFileIndices: selectedFileIndices)
+    case .magnetOrURL:
+      return MultiServerImportSource.makeMagnet(uri: magnetInput)
+    }
+  }
+
+  private func openMultiServerReview() {
+    guard let source = multiServerReviewSource else { return }
+    let initialPaused = explicitPausedOverride ?? currentRoutingDecision.plan?.paused ?? startPaused
+    let initialLabels = TorrentLabelUtility.parseInput(labelsInput)
+    let initialCategory = TorrentCategoryUtility.normalizeName(
+      currentCategoryControls.selectedCategory
+    )
+    let initialDownloadDir = downloadDirState.explicitInput
+    appState.openMultiServerImportReview(
+      source: source,
+      initialPaused: initialPaused,
+      initialDownloadDir: initialDownloadDir,
+      initialCategory: initialCategory,
+      initialLabels: initialLabels,
+      transitionFromAddSheet: true
+    )
   }
 
   private var canSubmit: Bool {
