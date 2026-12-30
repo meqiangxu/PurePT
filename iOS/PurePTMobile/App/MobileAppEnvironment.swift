@@ -83,13 +83,21 @@ struct MobileAppEnvironment: Sendable {
   /// Builds the live environment, or switches to stub mode when launch flags request it.
   static func live(
     processArguments: [String] = ProcessInfo.processInfo.arguments,
-    environment: [String: String] = ProcessInfo.processInfo.environment
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    groupContainer: (String) -> URL? = {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+    },
+    makeMirror: (String) -> MobileProEntitlementMirror = MobileProEntitlementMirror.suite
   ) -> MobileAppEnvironment {
     if processArguments.contains(stubBackendLaunchArgument)
       || environment[stubBackendEnvKey] == "1"
     {
       return .stub()
     }
+    // iOS cannot enumerate signing entitlements. Only use a suite the host can access.
+    let group = PurePTStore.resolveAppGroupIdentifier(environment: environment)
+    let mirror: MobileProEntitlementMirror =
+      groupContainer(group) == nil ? .disabled : makeMirror(group)
     return MobileAppEnvironment(
       store: PurePTStore(userDefaults: .standard, credentialStore: KeychainCredentialStore()),
       backendFactory: { profile in TorrentBackendFactory.makeBackend(profile: profile) },
@@ -97,7 +105,7 @@ struct MobileAppEnvironment: Sendable {
       localNetworkProber: SystemLocalNetworkPermissionProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
       proStoreClient: StoreKitMobileProClient(),
-      sharedEntitlementMirror: MobileProEntitlementMirror.liveAppGroup(),
+      sharedEntitlementMirror: mirror,
       usesStubBackendByDefault: false,
       syncGlobalLanguageMode: true
     )

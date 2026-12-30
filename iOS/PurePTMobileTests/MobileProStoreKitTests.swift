@@ -55,6 +55,29 @@ struct MobileProStoreKitTests {
     return MobileProEntitlementMirror(defaultsBox: UserDefaultsBox(defaults))
   }
 
+  @Test("The live host mirrors Pro only when its App Group container is accessible")
+  func testLiveHostMirror() throws {
+    let mirror = try Self.makeMirror()
+    let group = PurePTStore.sharedAppGroupIdentifier
+    for accessible in [false, true] {
+      let host = MobileAppEnvironment.live(
+        processArguments: [],
+        environment: [:],
+        groupContainer: { identifier in
+          #expect(identifier == group)
+          return accessible ? URL(fileURLWithPath: "/mock-group") : nil
+        },
+        makeMirror: { identifier in
+          #expect(identifier == group)
+          return mirror
+        }
+      )
+      host.sharedEntitlementMirror.saveSnapshot(.defaultFree)
+      #expect((mirror.loadSnapshot() != nil) == accessible)
+      mirror.clearSnapshot()
+    }
+  }
+
   @Test("StoreKit 2 loads localized pricing for US and China storefronts")
   @MainActor
   func testLocalizedStorefrontPricing() async throws {
@@ -142,6 +165,27 @@ struct MobileProStoreKitTests {
     await afterPriceChange.refreshEntitlements()
     #expect(afterPriceChange.product?.displayPrice.contains("5.99") == true)
     #expect(afterPriceChange.isProUnlocked)
+  }
+
+  @Test("A changed StoreKit price requires a new tap before checkout")
+  @MainActor
+  func testChangedPriceRequiresConfirmation() async throws {
+    let session = try Self.makeSession()
+    defer { session.clearTransactions() }
+    let (store, _) = try Self.makeStore()
+    let controller = MobileProEntitlementController(
+      store: store, storeClient: StoreKitMobileProClient()
+    )
+    await controller.loadProduct()
+    #expect(controller.product?.displayPrice.contains("2.99") == true)
+    let standard = try Self.makeSession(configName: "PurePTMobileStandardPrice")
+    defer { standard.clearTransactions() }
+    await controller.purchase()
+    #expect(!controller.isProUnlocked)
+    #expect(controller.product?.displayPrice.contains("5.99") == true)
+    #expect(standard.allTransactions().isEmpty)
+    await controller.purchase()
+    #expect(controller.isProUnlocked)
   }
 
   @Test("Ask to Buy pending purchase unlocks after approval and allows retry after decline")
@@ -343,6 +387,11 @@ struct MobileProStoreKitTests {
     // Unlock Pro and add the second server.
     await model.proEntitlement.purchase()
     #expect(model.isProUnlocked)
+    let editor = ServerEditorPresentation.addAdditional
+    let probe = await model.testDraftConnection(
+      secondDraft, mode: editor.saveMode, expectedProfile: editor.expectedProfile)
+    #expect((try? probe.get().serverName) == secondDraft.name)
+    #expect(model.savedServer?.profile.id == first.id)
     let second = try await model.saveAdditionalServer(draft: secondDraft).get().state.profile
     #expect(model.savedProfiles.count == 2)
     #expect(credentials.snapshot()[first.id] == "secret-one")
@@ -377,6 +426,24 @@ struct MobileProStoreKitTests {
     #expect(model.proEntitlement.snapshot.hasAccess(to: .hitAndRunProtection))
     #expect(credentials.snapshot()[first.id] == "secret-one")
     #expect(credentials.snapshot()[second.id] == "secret-two")
+    #expect(!model.needsFreeServerSelection)
+    let relaunched = MobileShellModel(environment: env)
+    defer { relaunched.transferBrowser.stopPolling() }
+    #expect(!relaunched.needsFreeServerSelection)
+    #expect(!relaunched.selectSavedServer(id: second.id))
+    #expect(relaunched.savedServer?.profile.id == first.id)
+    #expect(store.selectedProfileID() == first.id)
+
+    await relaunched.proEntitlement.purchase()
+    #expect(relaunched.selectSavedServer(id: second.id))
+    // A different window confirmed removal of the formerly active server.
+    #expect(!relaunched.removeSavedServer(confirmedID: first.id))
+    #expect(credentials.snapshot()[first.id] == "secret-one")
+    #expect(relaunched.savedProfiles.count == 2)
+    await relaunched.proEntitlement.refreshEntitlements()
+    #expect(relaunched.needsFreeServerSelection)
+    #expect(relaunched.selectSavedServer(id: second.id))
+    #expect(!relaunched.needsFreeServerSelection)
   }
 
   @Test("StoreKit fixtures validate pricing, localizations, and app-bundle isolation")

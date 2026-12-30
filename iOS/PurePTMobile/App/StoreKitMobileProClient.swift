@@ -14,7 +14,11 @@ struct StoreKitMobileProClient: MobileProStoreClient {
     guard let product = products.first(where: { $0.id == productID }) else {
       throw MobileProStoreError.productUnavailable
     }
-    return MobileProStoreProduct(
+    return Self.snapshot(product)
+  }
+
+  private static func snapshot(_ product: Product) -> MobileProStoreProduct {
+    MobileProStoreProduct(
       id: product.id,
       displayName: product.displayName,
       description: product.description,
@@ -24,7 +28,9 @@ struct StoreKitMobileProClient: MobileProStoreClient {
     )
   }
 
-  func purchase(productID: String) async throws -> MobileProPurchaseOutcome {
+  func purchase(
+    productID: String, displayedProduct: MobileProStoreProduct?
+  ) async throws -> MobileProPurchaseOutcome {
     let products: [Product]
     do {
       products = try await Product.products(for: [productID])
@@ -33,6 +39,16 @@ struct StoreKitMobileProClient: MobileProStoreClient {
     }
     guard let product = products.first(where: { $0.id == productID }) else {
       throw MobileProStoreError.productUnavailable
+    }
+
+    // Compare the exact Product that will be passed to StoreKit with the tapped quote.
+    let current = Self.snapshot(product)
+    if let displayedProduct,
+      displayedProduct.price != current.price
+        || displayedProduct.currencyCode != current.currencyCode
+        || displayedProduct.displayPrice != current.displayPrice
+    {
+      return .priceChanged(current)
     }
 
     let result: Product.PurchaseResult
@@ -257,7 +273,9 @@ actor StubMobileProStoreClient: MobileProStoreClient {
     return product
   }
 
-  func purchase(productID: String) async throws -> MobileProPurchaseOutcome {
+  func purchase(
+    productID: String, displayedProduct: MobileProStoreProduct?
+  ) async throws -> MobileProPurchaseOutcome {
     if let purchaseError { throw purchaseError }
     return purchaseOutcome
   }

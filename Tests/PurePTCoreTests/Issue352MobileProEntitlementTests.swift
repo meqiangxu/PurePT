@@ -72,6 +72,7 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
   }
 
   func waitForRefreshEntry() async {
+    if refreshGateContinuation != nil { return }
     await withCheckedContinuation { continuation in
       refreshEnteredContinuation = continuation
     }
@@ -87,6 +88,7 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
   }
 
   func waitForPurchaseEntry() async {
+    if purchaseGateContinuation != nil { return }
     await withCheckedContinuation { continuation in
       purchaseEnteredContinuation = continuation
     }
@@ -102,7 +104,15 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
     return product
   }
 
-  func purchase(productID: String) async throws -> MobileProPurchaseOutcome {
+  func purchase(
+    productID: String, displayedProduct: MobileProStoreProduct?
+  ) async throws -> MobileProPurchaseOutcome {
+    await pauseActionIfArmed()
+    if let purchaseError { throw purchaseError }
+    return purchaseOutcome
+  }
+
+  private func pauseActionIfArmed() async {
     if pauseNextPurchase {
       pauseNextPurchase = false
       purchaseEnteredContinuation?.resume()
@@ -111,11 +121,10 @@ private actor MockMobileProStoreClient: MobileProStoreClient {
         purchaseGateContinuation = continuation
       }
     }
-    if let purchaseError { throw purchaseError }
-    return purchaseOutcome
   }
 
   func restorePurchases(productID: String) async throws -> MobileProEntitlementCheckResult {
+    await pauseActionIfArmed()
     if let restoreError { throw restoreError }
     return restoreResult
   }
@@ -414,6 +423,64 @@ struct Issue352MobileProEntitlementTests {
     await refreshTask.value
 
     #expect(controller.isProUnlocked)
+  }
+
+  @Test("Refresh begun during purchase or restore cannot undo success", arguments: [false, true])
+  @MainActor
+  func testOverlappingRefresh(restore: Bool) async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-overlap")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let client = MockMobileProStoreClient(
+      purchaseOutcome: .verified(Self.sampleTransaction()),
+      restoreResult: .entitled(Self.sampleTransaction())
+    )
+    let controller = MobileProEntitlementController(store: store, storeClient: client)
+    await client.armPurchaseGate()
+    let action = Task {
+      if restore {
+        await controller.restorePurchases()
+      } else {
+        await controller.purchase()
+      }
+    }
+    await client.waitForPurchaseEntry()
+    await client.armRefreshGate()
+    let refresh = Task { await controller.refreshEntitlements() }
+    await client.waitForRefreshEntry()
+    await client.releasePurchaseGate()
+    await action.value
+    #expect(controller.isProUnlocked)
+    await client.releaseRefreshGate()
+    await refresh.value
+    #expect(controller.isProUnlocked)
+    #expect(store.loadMobileProEntitlementSnapshot()?.isProUnlocked == true)
+  }
+
+  @Test("Appending a profile finishes interrupted replacement cleanup first")
+  func testAppendAfterInterruptedReplacement() async throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue352-cleanup")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let controller = SingleServerProfileController(store: store)
+    let draft = ServerEndpointDraft(name: "NAS", host: "192.168.1.10", password: "original")
+    let original = try await controller.saveServer(
+      draft: draft, mode: .add, verifyConnection: false
+    ).get().state.profile
+    let abandoned = UUID()
+    try credentials.savePassword("abandoned", for: abandoned)
+    defaults.set(
+      [original.id.uuidString, abandoned.uuidString],
+      forKey: "PurePT.pendingReplacementCredential"
+    )
+    let added = try await controller.saveAdditionalServer(
+      draft: ServerEndpointDraft(name: "Other", host: "192.168.1.11"), verifyConnection: false
+    ).get().state.profile
+    #expect(credentials.snapshot()[abandoned] == nil)
+    #expect(defaults.object(forKey: "PurePT.pendingReplacementCredential") == nil)
+    try controller.removeServer(id: added.id)
+    #expect(credentials.snapshot()[original.id] == "original")
   }
 
   @Test("Restore handles entitled, nothing found, cancelled, and revoked")

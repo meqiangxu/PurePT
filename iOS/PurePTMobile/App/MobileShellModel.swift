@@ -58,6 +58,7 @@ final class MobileShellModel {
   private(set) var paywallTriggerFeature: MobileProFeature?
 
   private var importServerGeneration: UInt64 = 0
+  private var freeServerID: UUID?
   private(set) var savedProfiles: [SavedServerState] = []
   private(set) var savedServer: SavedServerState? {
     didSet {
@@ -137,6 +138,11 @@ final class MobileShellModel {
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    self.proEntitlement.onEntitlementStatusChange = { [weak self] status in
+      guard case .pro = status, let self else { return }
+      self.freeServerID = nil
+      self.environment.store.mobileFreeProfileID = nil
+    }
     self.taskController.safetyGuardProvider = { [weak self] in
       self?.makeSafetyGuard() ?? MobileSafetyGuard()
     }
@@ -175,7 +181,7 @@ final class MobileShellModel {
 
   /// True when multiple saved profiles exist on Free or revoked Pro and the user can pick one.
   var needsFreeServerSelection: Bool {
-    !isProUnlocked && savedProfiles.count > 1
+    !isProUnlocked && savedProfiles.count > 1 && freeServerID == nil
   }
 
   /// Starts StoreKit transaction monitoring, loads localized product pricing, and checks status.
@@ -627,17 +633,28 @@ final class MobileShellModel {
       savedServer = nil
       storeLoadError = detail
     }
+    let choice = environment.store.mobileFreeProfileID
+    freeServerID = !isProUnlocked && choice == savedServer?.profile.id ? choice : nil
     syncTransferBrowserServer()
   }
 
-  /// Switches the active server without removing any preserved profile (works on Free and Pro).
+  /// Allows unlimited Pro switching or one Free choice from preserved profiles.
   @discardableResult
   func selectSavedServer(id: UUID) -> Bool {
     guard savedProfiles.contains(where: { $0.profile.id == id }) else {
       return false
     }
     do {
+      guard isProUnlocked || needsFreeServerSelection else {
+        if id == savedServer?.profile.id { return true }
+        presentProUpgrade(for: .multipleServers)
+        return false
+      }
       let selected = try serverController.selectActiveServer(id: id)
+      if !isProUnlocked {
+        freeServerID = id
+        environment.store.mobileFreeProfileID = id
+      }
       serverTestGeneration &+= 1
       serverTestState = .idle
       savedServer = selected
@@ -731,6 +748,11 @@ final class MobileShellModel {
     mode: SingleServerSaveMode,
     expectedProfile: ServerProfile?
   ) async -> Result<ServerConnectionTestSummary, SingleServerSaveError> {
+    // A new draft has its own credentials even when another profile is active.
+    if mode == .add && expectedProfile == nil {
+      return await serverController.testConnection(
+        draft: draft, mode: .add, existingProfile: nil, usedStubBackend: usesStubBackend)
+    }
     let snapshot: ServerProfile?
     do {
       snapshot = try editorProfile(
@@ -869,7 +891,7 @@ final class MobileShellModel {
   /// Removes a saved server profile and only its associated Keychain credentials.
   @discardableResult
   func removeSavedServer(confirmedID: UUID) -> Bool {
-    guard let current = savedProfiles.first(where: { $0.profile.id == confirmedID }) else {
+    guard let current = savedServer, current.profile.id == confirmedID else {
       lastActionError = L10n.string("Server Changed")
       return false
     }

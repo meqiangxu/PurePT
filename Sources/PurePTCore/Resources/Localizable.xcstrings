@@ -56585,6 +56585,28 @@
         }
       }
     },
+    "The price changed. Review the new price before continuing.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The price changed. Review the new price before continuing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El precio ha cambiado. Revisa el nuevo precio antes de continuar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "价格已变更，请确认新价格后再继续。"
+          }
+        }
+      }
+    },
     "Displayed price (%@) comes directly from the App Store for your current storefront.": {
       "localizations": {
         "en": {

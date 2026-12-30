@@ -511,6 +511,8 @@ public struct MobileProStoreProduct: Equatable, Hashable, Sendable {
 
 /// Outcome returned by initiating a non-consumable purchase via StoreKit 2.
 public enum MobileProPurchaseOutcome: Equatable, Sendable {
+  /// The storefront quote changed before checkout. No purchase was initiated.
+  case priceChanged(MobileProStoreProduct)
   /// StoreKit returned a cryptographically verified transaction.
   case verified(MobileProTransactionRecord)
   /// StoreKit returned a transaction whose signature failed verification.
@@ -668,7 +670,9 @@ public protocol MobileProStoreClient: Sendable {
   /// Loads the localized StoreKit product metadata for `productID`.
   func loadProduct(productID: String) async throws -> MobileProStoreProduct
   /// Initiates a purchase for `productID` and returns its verified outcome.
-  func purchase(productID: String) async throws -> MobileProPurchaseOutcome
+  func purchase(
+    productID: String, displayedProduct: MobileProStoreProduct?
+  ) async throws -> MobileProPurchaseOutcome
   /// Synchronizes with the App Store and checks verified entitlement status for `productID`.
   func restorePurchases(productID: String) async throws -> MobileProEntitlementCheckResult
   /// Checks current verified entitlement status without prompting for App Store authentication.
@@ -886,6 +890,7 @@ public final class MobileProEntitlementController {
   /// Loads localized StoreKit product metadata without disturbing existing verified access.
   public func loadProduct() async {
     guard !isLoadingProduct else { return }
+    product = nil
     isLoadingProduct = true
     defer { isLoadingProduct = false }
 
@@ -923,7 +928,7 @@ public final class MobileProEntitlementController {
   }
 
   /// Starts a non-consumable purchase flow and updates persisted verified state.
-  public func purchase() async {
+  public func purchase(displaying quote: MobileProStoreProduct? = nil) async {
     guard !isPurchasing && !isRestoring else { return }
     entitlementGeneration &+= 1
     let generation = entitlementGeneration
@@ -932,10 +937,18 @@ public final class MobileProEntitlementController {
     defer { isPurchasing = false }
 
     do {
-      let outcome = try await storeClient.purchase(productID: productID)
+      let outcome = try await storeClient.purchase(
+        productID: productID, displayedProduct: quote ?? product)
       guard generation == entitlementGeneration else { return }
       switch outcome {
+      case .priceChanged(let updated):
+        product = updated
+        storeAvailability = .available
+        feedback = .failed(
+          L10n.string("The price changed. Review the new price before continuing."))
       case .verified(let record):
+        // A foreground refresh may have started while the purchase sheet was open.
+        entitlementGeneration &+= 1
         storeAvailability = .available
         if record.isActiveEntitlement {
           updateSnapshot(status: .pro(record.unlockRecord), verifiedAt: nowProvider())
@@ -994,6 +1007,8 @@ public final class MobileProEntitlementController {
     do {
       let result = try await storeClient.restorePurchases(productID: productID)
       guard generation == entitlementGeneration else { return }
+      // Invalidate silent checks started during App Store synchronization.
+      entitlementGeneration &+= 1
       applyCheckResult(result, source: .restore)
     } catch let error as MobileProStoreError {
       guard generation == entitlementGeneration else { return }

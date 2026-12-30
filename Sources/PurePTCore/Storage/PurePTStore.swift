@@ -63,6 +63,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let updateCheckFrequency = "PurePT.updateCheckFrequency"
   /// Persisted onboarding completion toggle.
   public static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
+  /// Profile explicitly chosen after losing multi-server access.
+  public static let mobileFreeProfileID = "PurePT.mobileFreeProfileID"
   /// Persisted credential-free Mobile Pro entitlement snapshot.
   public static let mobileProEntitlementSnapshot = "PurePT.mobileProEntitlementSnapshot"
 }
@@ -797,7 +799,8 @@ public struct PurePTStore: Sendable {
         at: index,
         migratingLegacyPassword: !current.password.isEmpty
       )
-      setSelectedProfileID(candidate.id)
+      // An edit finishing after a switch in another window must not undo that switch.
+      if profiles.count == 1 { setSelectedProfileID(candidate.id) }
       return
     case .replace(let id):
       guard profiles.count == 1, let current = profiles.first, current.id == id,
@@ -833,6 +836,8 @@ public struct PurePTStore: Sendable {
     defer { Self.persistenceLock.unlock() }
     try recoverMembershipChange()
     try recoverPendingEdit()
+    // Replacement recovery needs a single survivor before the inventory can grow.
+    try finishPendingReplacement()
     let profiles = try loadPersistedProfilesStrict()
     guard !profiles.contains(where: { $0.id == candidate.id }) else {
       throw SingleServerSaveError.persistenceFailed(
@@ -1409,6 +1414,22 @@ public struct PurePTStore: Sendable {
   /// Persists the selected appearance mode raw value.
   public func setAppearanceModeRawValue(_ rawValue: String) {
     defaultsBox.defaults.set(rawValue, forKey: AppPersistenceKeys.appearanceMode)
+  }
+
+  /// The explicit Free choice is distinct from the last server used while on Pro.
+  public var mobileFreeProfileID: UUID? {
+    get {
+      defaultsBox.defaults.string(forKey: AppPersistenceKeys.mobileFreeProfileID)
+        .flatMap(UUID.init(uuidString:))
+    }
+    nonmutating set {
+      if let newValue {
+        defaultsBox.defaults.set(
+          newValue.uuidString, forKey: AppPersistenceKeys.mobileFreeProfileID)
+      } else {
+        defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.mobileFreeProfileID)
+      }
+    }
   }
 
   /// Loads the persisted credential-free Mobile Pro entitlement snapshot, if available.

@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Modal upgrade and status screen for the one-time PurePT Mobile Pro purchase.
 struct MobileProUpgradeSheet: View {
+  @Environment(\.scenePhase) private var scenePhase
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
 
@@ -53,8 +54,8 @@ struct MobileProUpgradeSheet: View {
           }
         }
       }
-      .task {
-        if entitlement.product == nil {
+      .task(id: scenePhase) {
+        if scenePhase == .active {
           await entitlement.loadProduct()
         }
       }
@@ -218,7 +219,7 @@ struct MobileProUpgradeSheet: View {
         if let product = entitlement.product {
           Button {
             Task {
-              await entitlement.purchase()
+              await entitlement.purchase(displaying: product)
             }
           } label: {
             MobileAdaptiveStack(spacing: 8) {
