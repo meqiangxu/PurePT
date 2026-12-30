@@ -1,0 +1,137 @@
+name: CI (iOS)
+
+on:
+  pull_request:
+    branches: [main, master]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "iOS/**"
+      - "Sources/PurePTCore/**"
+      - "Tests/PurePTCoreTests/**"
+      - "Package.swift"
+      - "Package.resolved"
+      - ".github/workflows/ci-ios.yml"
+  schedule:
+    # Daily post-merge health check on main without competing with PR merges.
+    - cron: "30 10 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  simulator-build-and-test:
+    name: Build & Test (iOS / iPadOS Simulator)
+    runs-on: macos-15
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.draft == false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Show Xcode & Swift version
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Resolve available iPhone & iPad simulator destinations
+        id: sim
+        shell: bash
+        run: |
+          set -euo pipefail
+          devices_json="$(xcrun simctl list devices available -j)"
+          resolved="$(
+            printf '%s' "${devices_json}" | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          def parse_ver(runtime):
+              m = re.search(r"iOS[- ](\d+)(?:[-.](\d+))?(?:[-.](\d+))?", runtime)
+              if not m:
+                  return None
+              return tuple(int(g or 0) for g in m.groups())
+          runtimes = []
+          for rt, devs in data.get("devices", {}).items():
+              ver = parse_ver(rt)
+              if ver is not None:
+                  runtimes.append((ver, rt, devs))
+          runtimes.sort(key=lambda item: item[0], reverse=True)
+          iphone = ""
+          ipad = ""
+          for _, _, devs in runtimes:
+              for dev in devs:
+                  if not dev.get("isAvailable"):
+                      continue
+                  name = dev.get("name", "")
+                  if not iphone and "iPhone" in name:
+                      iphone = dev["udid"]
+                  if not ipad and "iPad" in name:
+                      ipad = dev["udid"]
+              if iphone and ipad:
+                  break
+          print(f"{iphone}|{ipad}")
+          '
+          )"
+          iphone_id="${resolved%%|*}"
+          ipad_id="${resolved#*|}"
+          if [[ -z "${iphone_id}" || -z "${ipad_id}" ]]; then
+            echo "Error: failed to resolve iOS Simulator destinations (iphone=${iphone_id:-none}, ipad=${ipad_id:-none})." >&2
+            xcrun simctl list runtimes available >&2 || true
+            xcrun simctl list devices available >&2 || true
+            exit 1
+          fi
+          echo "Resolved iPhone Simulator UDID: ${iphone_id}"
+          echo "Resolved iPad Simulator UDID: ${ipad_id}"
+          {
+            echo "iphone_id=${iphone_id}"
+            echo "ipad_id=${ipad_id}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Build PurePTMobile for testing (generic iOS Simulator)
+        run: >-
+          xcodebuild
+          -project iOS/PurePTMobile.xcodeproj
+          -scheme PurePTMobile
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
+          build-for-testing
+
+      - name: Run PurePTMobile unit tests (iPhone Simulator)
+        run: >-
+          xcodebuild
+          -project iOS/PurePTMobile.xcodeproj
+          -scheme PurePTMobile
+          -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.iphone_id }}"
+          CODE_SIGNING_ALLOWED=NO
+          test
+
+      - name: Run PurePTMobile unit tests (iPad Simulator)
+        run: >-
+          xcodebuild
+          -project iOS/PurePTMobile.xcodeproj
+          -scheme PurePTMobile
+          -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.ipad_id }}"
+          CODE_SIGNING_ALLOWED=NO
+          test
+
+      - name: Run PurePTCoreTests on iOS Simulator
+        run: >-
+          xcodebuild
+          -scheme PurePTCoreTests
+          -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.iphone_id }}"
+          CODE_SIGNING_ALLOWED=NO
+          test
+
+      - name: Verify unsigned device compilation (generic iOS)
+        run: >-
+          xcodebuild
+          -project iOS/PurePTMobile.xcodeproj
+          -scheme PurePTMobile
+          -destination 'generic/platform=iOS'
+          CODE_SIGNING_ALLOWED=NO
+          build
