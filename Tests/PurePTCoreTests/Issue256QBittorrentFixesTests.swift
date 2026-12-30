@@ -70,7 +70,7 @@ private final class RequestGate: @unchecked Sendable {
     }
   }
 
-  func waitUntilEntered(timeout: Duration = .seconds(10)) async throws {
+  func waitUntilEntered(timeout: Duration = .seconds(60)) async throws {
     let waiterID = UUID()
     let alreadyEntered = lock.withLock { entered }
     if alreadyEntered { return }

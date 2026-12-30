@@ -31,7 +31,7 @@ private struct SnippetHeaderView: View {
   }
 
   private var availabilityBadge: some View {
-    let style = Self.badgeStyle(for: availability, locale: locale)
+    let style = MobileIntentSnippetLocalization.badgeStyle(for: availability, locale: locale)
     return Text(style.label)
       .font(.caption2.weight(.semibold))
       .padding(.horizontal, 8)
@@ -39,7 +39,10 @@ private struct SnippetHeaderView: View {
       .background(style.surface.color(for: colorScheme), in: Capsule())
       .foregroundStyle(style.foreground.color(for: colorScheme))
   }
+}
 
+/// Exposes localized badge styles and labels for testing without rendering SwiftUI views.
+enum MobileIntentSnippetLocalization {
   static func badgeStyle(
     for availability: MobileQueryAvailability,
     locale: String
@@ -95,12 +98,9 @@ private struct SnippetHeaderView: View {
       )
     }
   }
-}
 
-/// Exposes localized badge labels for testing availability distinction without rendering UI.
-enum MobileIntentSnippetLocalization {
   static func badgeLabel(for availability: MobileQueryAvailability, locale: String) -> String {
-    SnippetHeaderView.badgeStyle(for: availability, locale: locale).label
+    badgeStyle(for: availability, locale: locale).label
   }
 }
 
