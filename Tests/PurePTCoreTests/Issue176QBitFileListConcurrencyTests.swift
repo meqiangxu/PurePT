@@ -58,7 +58,7 @@ private final class DelayedQBitFileListTransport: RPCTransport, @unchecked Senda
   func waitUntilFileListInFlight(reaches count: Int) async throws {
     // Gated requests stay in flight, so the newest count also covers earlier arrivals.
     let timeout = Task {
-      try await Task.sleep(for: .seconds(60))
+      try await Task.sleep(for: qBitRequestBarrierTimeout)
       inFlightCounts.continuation.finish()
     }
     defer { timeout.cancel() }
@@ -200,7 +200,7 @@ private func makeIssue176Profile(
   )
 }
 
-@Suite("Issue #176 qBittorrent File-List Bounded Concurrency Tests")
+@Suite("Issue #176 qBittorrent File-List Bounded Concurrency Tests", .serialized)
 struct Issue176QBitFileListConcurrencyTests {
   @Test("201 IDs complete with bounded concurrency, sorted mapping, and deduplication")
   func boundedConcurrencyAndCompleteMappingFor201IDs() async throws {
