@@ -56,10 +56,66 @@ public struct StringCatalog: Codable, Equatable, Sendable {
     self.strings = strings
   }
 
-  /// Loads and decodes a `.xcstrings` JSON catalog from disk.
+  /// Loads a catalog from a `.xcstrings` file or compiled `<locale>.lproj/Localizable.strings`.
   public static func load(from url: URL) throws -> StringCatalog {
+    var isDirectory: ObjCBool = false
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+      isDirectory.boolValue
+    {
+      return try loadCompiledBundle(at: url)
+    }
     let data = try Data(contentsOf: url)
     return try JSONDecoder().decode(StringCatalog.self, from: data)
+  }
+
+  /// Loads a `StringCatalog` from compiled `<locale>.lproj/Localizable.strings` tables.
+  public static func loadCompiledBundle(
+    at bundleURL: URL,
+    locales: [String] = L10n.supportedLocales
+  ) throws -> StringCatalog {
+    let fileManager = FileManager.default
+    let searchDirs = [
+      bundleURL,
+      bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true),
+    ]
+    var localizationsByKey: [String: [String: LocalizationValue]] = [:]
+    var foundAnyTable = false
+
+    for locale in locales {
+      let relativePath = "\(locale).lproj/Localizable.strings"
+      guard
+        let tableURL =
+          searchDirs
+          .map({ $0.appendingPathComponent(relativePath) })
+          .first(where: { fileManager.fileExists(atPath: $0.path) })
+      else {
+        continue
+      }
+      foundAnyTable = true
+      let data = try Data(contentsOf: tableURL)
+      guard !data.isEmpty else { continue }
+      let plist = try PropertyListSerialization.propertyList(
+        from: data,
+        options: [],
+        format: nil
+      )
+      guard let table = plist as? [String: String] else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      for (key, value) in table {
+        let unit = StringUnit(state: "translated", value: value)
+        localizationsByKey[key, default: [:]][locale] = LocalizationValue(stringUnit: unit)
+      }
+    }
+
+    guard foundAnyTable else {
+      throw CocoaError(.fileReadNoSuchFile)
+    }
+
+    let entries = localizationsByKey.mapValues {
+      StringEntry(extractionState: nil, localizations: $0)
+    }
+    return StringCatalog(sourceLanguage: "en", version: "1.0", strings: entries)
   }
 
   /// Returns the localized string for `key` in `locale`, falling back to `sourceLanguage`.
@@ -465,6 +521,69 @@ public enum BundleResourceLocator: Sendable {
     [Bundle(for: CatalogBundleMarker.self)] + Bundle.allBundles + Bundle.allFrameworks
   }
 
+  private static func candidateResourceBundleRoots(
+    mainBundle: Bundle,
+    bundles: [Bundle]
+  ) -> [URL] {
+    var candidateRoots: [URL] = []
+    for resourceBundleName in resourceBundleNames {
+      if let resourceURL = mainBundle.resourceURL {
+        candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
+      }
+      candidateRoots.append(mainBundle.bundleURL.appendingPathComponent(resourceBundleName))
+      candidateRoots.append(
+        mainBundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
+      )
+      if let execDir = mainBundle.executableURL?.deletingLastPathComponent() {
+        candidateRoots.append(execDir.appendingPathComponent(resourceBundleName))
+      }
+
+      for bundle in bundles {
+        if let resourceURL = bundle.resourceURL {
+          candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
+        }
+        let bundlePath = bundle.bundlePath
+        guard !bundlePath.isEmpty else { continue }
+        let bundleURL = URL(fileURLWithPath: bundlePath)
+        candidateRoots.append(bundleURL.appendingPathComponent(resourceBundleName))
+        candidateRoots.append(
+          bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
+        )
+      }
+    }
+    return candidateRoots
+  }
+
+  /// Locates a PurePT resource bundle containing compiled `<locale>.lproj/Localizable.strings`.
+  public static func compiledLocalizationBundleURL(
+    mainBundle: Bundle = .main,
+    bundles: [Bundle] = defaultSearchBundles(),
+    locales: [String] = L10n.supportedLocales
+  ) -> URL? {
+    var candidateRoots = candidateResourceBundleRoots(mainBundle: mainBundle, bundles: bundles)
+    for bundle in bundles where resourceBundleNames.contains(bundle.bundleURL.lastPathComponent) {
+      candidateRoots.append(bundle.bundleURL)
+    }
+
+    let fileManager = FileManager.default
+    for root in candidateRoots {
+      let searchDirs = [
+        root,
+        root.appendingPathComponent("Contents/Resources", isDirectory: true),
+      ]
+      let hasStringsTable = searchDirs.contains { dir in
+        locales.contains { locale in
+          let tableURL = dir.appendingPathComponent("\(locale).lproj/Localizable.strings")
+          return fileManager.fileExists(atPath: tableURL.path)
+        }
+      }
+      if hasStringsTable {
+        return root
+      }
+    }
+    return nil
+  }
+
   /// Resolves the URL for a bundled resource across `.app` and SwiftPM resource bundles.
   public static func url(
     forResource name: String,
@@ -493,32 +612,7 @@ public enum BundleResourceLocator: Sendable {
         }
       }
     }
-    var candidateRoots: [URL] = []
-    for resourceBundleName in resourceBundleNames {
-      if let resourceURL = mainBundle.resourceURL {
-        candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
-      }
-      candidateRoots.append(mainBundle.bundleURL.appendingPathComponent(resourceBundleName))
-      candidateRoots.append(
-        mainBundle.bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
-      )
-      if let execDir = mainBundle.executableURL?.deletingLastPathComponent() {
-        candidateRoots.append(execDir.appendingPathComponent(resourceBundleName))
-      }
-
-      for bundle in bundles {
-        if let resourceURL = bundle.resourceURL {
-          candidateRoots.append(resourceURL.appendingPathComponent(resourceBundleName))
-        }
-        let bundlePath = bundle.bundlePath
-        guard !bundlePath.isEmpty else { continue }
-        let bundleURL = URL(fileURLWithPath: bundlePath)
-        candidateRoots.append(bundleURL.appendingPathComponent(resourceBundleName))
-        candidateRoots.append(
-          bundleURL.deletingLastPathComponent().appendingPathComponent(resourceBundleName)
-        )
-      }
-    }
+    let candidateRoots = candidateResourceBundleRoots(mainBundle: mainBundle, bundles: bundles)
 
     for root in candidateRoots {
       let directFile = root.appendingPathComponent(fileName)
@@ -704,14 +798,20 @@ public enum L10n: Sendable {
     runtime.resolvedLocale(overrideMode: scopedLanguageMode)
   }
 
-  /// Locates `Localizable.xcstrings` across app, SwiftPM resource bundle, and test bundles.
+  /// Locates `Localizable.xcstrings` or a compiled localization bundle.
   public static func catalogURL(
     mainBundle: Bundle = .main,
     bundles: [Bundle] = BundleResourceLocator.defaultSearchBundles()
   ) -> URL? {
-    BundleResourceLocator.url(
+    if let xcstringsURL = BundleResourceLocator.url(
       forResource: "Localizable",
       withExtension: "xcstrings",
+      mainBundle: mainBundle,
+      bundles: bundles
+    ) {
+      return xcstringsURL
+    }
+    return BundleResourceLocator.compiledLocalizationBundleURL(
       mainBundle: mainBundle,
       bundles: bundles
     )

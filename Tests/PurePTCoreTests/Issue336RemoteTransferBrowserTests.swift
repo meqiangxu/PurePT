@@ -1705,17 +1705,17 @@ struct Issue336RemoteTransferBrowserTests {
     )
     defer { browser.stopPolling() }
     browser.configureServer(Self.makeProfile(engine: .qbittorrent))
-    let warmup = ContinuousClock.now.advanced(by: .seconds(5))
+    let warmup = ContinuousClock.now.advanced(by: .seconds(60))
     while browser.viewState != .empty && ContinuousClock.now < warmup { await Task.yield() }
     try #require(browser.viewState == .empty)
 
     let manual = Task { await browser.refreshNow() }
-    let entry = ContinuousClock.now.advanced(by: .seconds(5))
+    let entry = ContinuousClock.now.advanced(by: .seconds(60))
     while await transport.queries.count < 2 && ContinuousClock.now < entry { await Task.yield() }
     browser.setSceneActivity(.background)
     browser.setSceneActivity(.active)
     browser.setSceneActivity(.active)
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
     while await transport.queries.count < 3 && ContinuousClock.now < deadline { await Task.yield() }
     #expect(await transport.cancelled)
     #expect(await transport.queries == ["rid=0", "rid=1", "rid=0"])

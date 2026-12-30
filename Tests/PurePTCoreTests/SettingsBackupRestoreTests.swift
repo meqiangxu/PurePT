@@ -1533,6 +1533,153 @@ struct SettingsBackupRestoreTests {
     #expect(!secrets.redactedDestinationSummary(for: .pushover).contains("PO_APP_SECRET"))
   }
 
+  @Test(
+    "Push destination inspection validates provider/auth mode and requires re-entry when opaque")
+  func pushDestinationInspectionValidationAndFingerprinting() throws {
+    let channelID = UUID()
+    let encoder = JSONEncoder()
+    func rawJSON(_ value: PushChannelSecrets) throws -> String {
+      let data = try encoder.encode(value)
+      return try #require(String(data: data, encoding: .utf8))
+    }
+
+    // Two Telegram chat IDs produce the same opaque summary and require re-entry.
+    let tgChatA = PushChannelSecrets(telegramBotToken: "111:TOKEN_A", telegramChatID: "100001")
+    let tgChatB = PushChannelSecrets(telegramBotToken: "111:TOKEN_A", telegramChatID: "200002")
+    let inspectA = try tgChatA.inspectDestination(
+      channelID: channelID, kind: .telegram, rawSecretJSON: rawJSON(tgChatA)
+    )
+    let inspectB = try tgChatB.inspectDestination(
+      channelID: channelID, kind: .telegram, rawSecretJSON: rawJSON(tgChatB)
+    )
+    #expect(inspectA.summary == inspectB.summary)
+    #expect(!inspectA.canConfirmStoredDestination)
+    #expect(!inspectB.canConfirmStoredDestination)
+    #expect(inspectA.approvalFingerprint == nil)
+    #expect(inspectB.approvalFingerprint == nil)
+    #expect(!inspectA.summary.contains("TOKEN_A"))
+    #expect(!inspectA.summary.contains("100001"))
+
+    // Pushover is likewise opaque and requires fresh entry.
+    let pushover = PushChannelSecrets(pushoverAppToken: "PO_TOK", pushoverUserKey: "PO_USR")
+    let inspectPushover = try pushover.inspectDestination(
+      channelID: channelID, kind: .pushover, rawSecretJSON: rawJSON(pushover)
+    )
+    #expect(!inspectPushover.canConfirmStoredDestination)
+    #expect(inspectPushover.approvalFingerprint == nil)
+    #expect(!inspectPushover.summary.contains("PO_TOK"))
+    #expect(!inspectPushover.summary.contains("PO_USR"))
+
+    // Provider mismatches fail closed with invalidConfiguration.
+    let tgRaw = try rawJSON(tgChatA)
+    for mismatchedKind in [PushProviderKind.bark, .ntfy, .pushover, .genericWebhook] {
+      #expect(throws: PushDeliveryError.self) {
+        try tgChatA.inspectDestination(
+          channelID: channelID, kind: mismatchedKind, rawSecretJSON: tgRaw
+        )
+      }
+    }
+
+    // ntfy auth mode mismatches fail closed; valid auth modes still require re-entry.
+    let ntfyBearer = PushChannelSecrets(
+      ntfyServerURL: "https://ntfy.example.com",
+      ntfyTopic: "alerts",
+      ntfyPasswordOrToken: "secret-bearer"
+    )
+    let ntfyBearerRaw = try rawJSON(ntfyBearer)
+    #expect(throws: PushDeliveryError.self) {
+      try ntfyBearer.inspectDestination(
+        channelID: channelID, kind: .ntfy, ntfyAuthMode: .basic, rawSecretJSON: ntfyBearerRaw
+      )
+    }
+    let ntfyNoneInspect = try ntfyBearer.inspectDestination(
+      channelID: channelID, kind: .ntfy, ntfyAuthMode: .none, rawSecretJSON: ntfyBearerRaw
+    )
+    let ntfyBearerInspect = try ntfyBearer.inspectDestination(
+      channelID: channelID, kind: .ntfy, ntfyAuthMode: .bearer, rawSecretJSON: ntfyBearerRaw
+    )
+    #expect(!ntfyNoneInspect.canConfirmStoredDestination)
+    #expect(!ntfyBearerInspect.canConfirmStoredDestination)
+    #expect(ntfyNoneInspect.approvalFingerprint == nil)
+    #expect(ntfyBearerInspect.approvalFingerprint == nil)
+    let ntfyNoneFP = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: channelID, kind: .ntfy, ntfyAuthMode: .none, rawSecretJSON: ntfyBearerRaw
+    )
+    let ntfyBearerFP = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: channelID, kind: .ntfy, ntfyAuthMode: .bearer, rawSecretJSON: ntfyBearerRaw
+    )
+    #expect(ntfyNoneFP != ntfyBearerFP)
+
+    // Missing bearer token fails validation.
+    let ntfyNoCreds = PushChannelSecrets(
+      ntfyServerURL: "https://ntfy.example.com",
+      ntfyTopic: "alerts"
+    )
+    #expect(throws: PushDeliveryError.self) {
+      try ntfyNoCreds.inspectDestination(
+        channelID: channelID, kind: .ntfy, ntfyAuthMode: .bearer,
+        rawSecretJSON: rawJSON(ntfyNoCreds)
+      )
+    }
+
+    // Default-server Bark device keys share an identical origin summary and require re-entry.
+    let barkA = PushChannelSecrets(barkServerURL: "https://api.day.app", barkDeviceKey: "DEV_A")
+    let barkB = PushChannelSecrets(barkServerURL: "https://api.day.app", barkDeviceKey: "DEV_B")
+    let barkInspectA = try barkA.inspectDestination(
+      channelID: channelID, kind: .bark, rawSecretJSON: rawJSON(barkA)
+    )
+    let barkInspectB = try barkB.inspectDestination(
+      channelID: channelID, kind: .bark, rawSecretJSON: rawJSON(barkB)
+    )
+    #expect(barkInspectA.summary == barkInspectB.summary)
+    #expect(!barkInspectA.canConfirmStoredDestination)
+    #expect(!barkInspectB.canConfirmStoredDestination)
+    #expect(barkInspectA.approvalFingerprint == nil)
+    #expect(barkInspectB.approvalFingerprint == nil)
+    #expect(!barkInspectA.summary.contains("DEV_A"))
+
+    // Default-server ntfy topics share an identical origin summary and require re-entry.
+    let ntfyA = PushChannelSecrets(ntfyServerURL: "https://ntfy.sh", ntfyTopic: "topic-a")
+    let ntfyB = PushChannelSecrets(ntfyServerURL: "https://ntfy.sh", ntfyTopic: "topic-b")
+    let ntfyInspectA = try ntfyA.inspectDestination(
+      channelID: channelID, kind: .ntfy, rawSecretJSON: rawJSON(ntfyA)
+    )
+    let ntfyInspectB = try ntfyB.inspectDestination(
+      channelID: channelID, kind: .ntfy, rawSecretJSON: rawJSON(ntfyB)
+    )
+    #expect(ntfyInspectA.summary == ntfyInspectB.summary)
+    #expect(!ntfyInspectA.canConfirmStoredDestination)
+    #expect(!ntfyInspectB.canConfirmStoredDestination)
+    #expect(ntfyInspectA.approvalFingerprint == nil)
+    #expect(ntfyInspectB.approvalFingerprint == nil)
+    #expect(!ntfyInspectA.summary.contains("topic-a"))
+
+    // Same-origin webhooks with different paths share an identical summary and require re-entry.
+    let hookA = PushChannelSecrets(webhookURL: "https://hooks.example.com/hook-a")
+    let hookB = PushChannelSecrets(webhookURL: "https://hooks.example.com/hook-b")
+    let hookARaw = try rawJSON(hookA)
+    let hookBRaw = try rawJSON(hookB)
+    let hookInspectA = try hookA.inspectDestination(
+      channelID: channelID, kind: .genericWebhook, rawSecretJSON: hookARaw
+    )
+    let hookInspectB = try hookB.inspectDestination(
+      channelID: channelID, kind: .genericWebhook, rawSecretJSON: hookBRaw
+    )
+    #expect(hookInspectA.summary == hookInspectB.summary)
+    #expect(!hookInspectA.canConfirmStoredDestination)
+    #expect(!hookInspectB.canConfirmStoredDestination)
+    #expect(hookInspectA.approvalFingerprint == nil)
+    #expect(hookInspectB.approvalFingerprint == nil)
+    #expect(
+      PushChannelSecrets.destinationApprovalFingerprint(
+        channelID: channelID, kind: .genericWebhook, ntfyAuthMode: .none, rawSecretJSON: hookARaw
+      )
+        != PushChannelSecrets.destinationApprovalFingerprint(
+          channelID: channelID, kind: .genericWebhook, ntfyAuthMode: .none, rawSecretJSON: hookBRaw
+        )
+    )
+  }
+
   @Test("Unchanged-metadata push channel in channelIDsRequiringSecrets is held on Use Backup")
   func unchangedMetadataSecretChannelHeldOnUseBackup() throws {
     let dir = try makeTempDir("push-secret-unchanged-meta")
@@ -2334,5 +2481,32 @@ struct SettingsBackupRestoreTests {
     #expect(existingPlan.finalConfirmBeforeDelete == true)
     #expect(existingPlan.finalWatchFolder == BackupWatchFolderSettings())
     #expect(existingPlan.safetyHoldState.holdWatchFolder == false)
+  }
+
+  @Test("Pending RSS URL re-entry keeps feed held even when heldRSSFeedIDs is empty")
+  func pendingRSSURLReentryFailsClosed() {
+    let feedA = UUID()
+    let feedB = UUID()
+    let hold = RestoreSafetyHoldState(
+      credentialsRequiringReentry: [
+        CredentialReentryItem(kind: .rssFeedURL, targetID: feedA, displayName: "Tracker A")
+      ]
+    )
+    #expect(hold.hasPendingRSSFeedURLReentry(feedA))
+    #expect(!hold.hasPendingRSSFeedURLReentry(feedB))
+    #expect(hold.pendingRSSFeedURLReentryIDs == [feedA])
+    #expect(hold.isRSSFeedHeld(feedA))
+    #expect(!hold.isRSSFeedHeld(feedB))
+    #expect(hold.hasAnyActiveHold)
+  }
+
+  @Test("RSS URLChange tracks whether it writes a feed URL versus deleting it")
+  func rssURLChangeTracksWriteFlag() {
+    let replacement = RSSFeedStore.URLChange(
+      replacement: "https://tracker.example/rss.php?passkey=SECRET"
+    )
+    let deletion = RSSFeedStore.URLChange(replacement: nil)
+    #expect(replacement.writesFeedURL)
+    #expect(!deletion.writesFeedURL)
   }
 }

@@ -19,6 +19,15 @@ final class AppState {
   @ObservationIgnored let notificationsPush = NotificationPushStore()
   @ObservationIgnored let fleetBridge: FleetBridgeStore
   @ObservationIgnored let removalReclaimer = RemovalReclaimerStore()
+  var endpointRecordsByProfileID: [UUID: [UUID: ServerEndpointConnectionRecord]] = [:]
+  var pendingEndpointConfirmations: [UUID: ServerEndpointSwitchConfirmationRequest] = [:]
+  var isProbingEndpointsForProfileID: Set<UUID> = []
+  @ObservationIgnored var serverIdentitiesByProfileID: [UUID: ServerIdentitySnapshot] = [:]
+  @ObservationIgnored var endpointFailoverPolicy = EndpointFailoverPolicy()
+  @ObservationIgnored
+  var endpointFailoverSleepHandler: @Sendable (TimeInterval) async throws -> Void = {
+    try await Task.sleep(for: .seconds($0))
+  }
 
   // MARK: - Persisted Settings
 
@@ -142,6 +151,7 @@ final class AppState {
   var trackerProfiles: [TrackerProfile] {
     didSet {
       if trackerProfiles != oldValue {
+        trackerProfilesRevision &+= 1
         reclaimInputsRevision &+= 1
         cachedReclaimReport = nil
         cancelActiveReclaimReportBuild()
@@ -404,6 +414,10 @@ final class AppState {
     get { fleetBridge.isFleetOverviewActive }
     set { fleetBridge.isFleetOverviewActive = newValue }
   }
+  var fleetOverviewTab: FleetOverviewTab {
+    get { fleetBridge.fleetOverviewTab }
+    set { fleetBridge.fleetOverviewTab = newValue }
+  }
   var isQuickSwitcherPresented: Bool {
     get { fleetBridge.isQuickSwitcherPresented }
     set { fleetBridge.isQuickSwitcherPresented = newValue }
@@ -439,6 +453,18 @@ final class AppState {
     get { fleetBridge.fleetActivityRevision }
     set { fleetBridge.fleetActivityRevision = newValue }
   }
+  var fleetBrowserRevision: UInt64 {
+    get { fleetBridge.fleetBrowserRevision }
+    set { fleetBridge.fleetBrowserRevision = newValue }
+  }
+  var fleetBrowserRateRevision: UInt64 {
+    get { fleetBridge.fleetBrowserRateRevision }
+    set { fleetBridge.fleetBrowserRateRevision = newValue }
+  }
+  var trackerProfilesRevision: UInt64 {
+    get { fleetBridge.trackerProfilesRevision }
+    set { fleetBridge.trackerProfilesRevision = newValue }
+  }
   var pendingJumpTarget: PendingFleetJumpTarget? {
     get { fleetBridge.pendingJumpTarget }
     set { fleetBridge.pendingJumpTarget = newValue }
@@ -458,6 +484,30 @@ final class AppState {
   var lastAppliedFleetSequenceByProfileID: [UUID: UInt64] {
     get { fleetBridge.lastAppliedFleetSequenceByProfileID }
     set { fleetBridge.lastAppliedFleetSequenceByProfileID = newValue }
+  }
+  var lastAppliedFleetGenerationByProfileID: [UUID: UInt64] {
+    get { fleetBridge.lastAppliedFleetGenerationByProfileID }
+    set { fleetBridge.lastAppliedFleetGenerationByProfileID = newValue }
+  }
+  var minAcceptedFleetGenerationByProfileID: [UUID: UInt64] {
+    get { fleetBridge.minAcceptedFleetGenerationByProfileID }
+    set { fleetBridge.minAcceptedFleetGenerationByProfileID = newValue }
+  }
+  var pendingFleetResetProfileIDs: Set<UUID> {
+    get { fleetBridge.pendingFleetResetProfileIDs }
+    set { fleetBridge.pendingFleetResetProfileIDs = newValue }
+  }
+  var fleetProfileGenerationByID: [UUID: UInt64] {
+    get { fleetBridge.fleetProfileGenerationByID }
+    set { fleetBridge.fleetProfileGenerationByID = newValue }
+  }
+  var fleetProfileTokenByID: [UUID: String] {
+    get { fleetBridge.fleetProfileTokenByID }
+    set { fleetBridge.fleetProfileTokenByID = newValue }
+  }
+  var fleetSessionRotationByID: [UUID: Int] {
+    get { fleetBridge.fleetSessionRotationByID }
+    set { fleetBridge.fleetSessionRotationByID = newValue }
   }
   var lastSuccessfulRefreshAt: Date? {
     get { fleetBridge.lastSuccessfulRefreshAt }
@@ -1162,6 +1212,7 @@ final class AppState {
   @ObservationIgnored var pollingBackoff = PollingBackoffPolicy()
   @ObservationIgnored var pendingCredentialMigrationIDs: Set<UUID> = []
   @ObservationIgnored var pendingCredentialSaveIDs: Set<UUID> = []
+  @ObservationIgnored var pendingServerPasswordReplacementIDs: Set<UUID> = []
   var serverCredentialFailures: [UUID: KeychainAccessFailure] = [:]
   var failedCredentialLoadIDs: Set<UUID> {
     Set(serverCredentialFailures.keys)
@@ -1244,6 +1295,12 @@ final class AppState {
   )
   internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
   @ObservationIgnored let transferHistoryStore: any TransferHistoryStoring
+  @ObservationIgnored let batchOperationLogStore: any BatchOperationLogStoring
+  var batchOperationRecords: [BatchOperationRecord] = []
+  var batchHistoryRetention: BatchHistoryRetentionPolicy = .default
+  var isBatchHistorySheetPresented: Bool = false
+  var pendingLabelUndoPreview: BatchLabelUndoPreview?
+  var batchHistoryLastError: String?
   let widgetSnapshotStore: WidgetSnapshotStore?
   let widgetCenterReloader: any WidgetCenterReloading
   @ObservationIgnored var widgetSnapshotWriteTask: Task<Void, Never>?
@@ -1342,6 +1399,7 @@ final class AppState {
     nowProvider: @escaping @Sendable () -> Date = Date.init,
     mainWindowOpener: (@MainActor () -> Void)? = nil,
     transferHistoryStore: (any TransferHistoryStoring)? = nil,
+    batchOperationLogStore: (any BatchOperationLogStoring)? = nil,
     widgetSnapshotStore: WidgetSnapshotStore? = nil,
     widgetCenterReloader: (any WidgetCenterReloading)? = nil,
     backupStorage: SettingsBackupStorage? = nil,
@@ -1361,6 +1419,12 @@ final class AppState {
       ?? (autoStartPolling
         ? FileTransferHistoryStore(loadSynchronously: false)
         : InMemoryTransferHistoryStore())
+    let usesLiveBatchLogStorage = autoStartPolling && userDefaults === UserDefaults.standard
+    self.batchOperationLogStore =
+      batchOperationLogStore
+      ?? (usesLiveBatchLogStorage
+        ? FileBatchOperationLogStore()
+        : InMemoryBatchOperationLogStore())
     self.notificationDeliverer =
       notificationDeliverer
       ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
@@ -1584,6 +1648,20 @@ final class AppState {
     self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)
     self.trackerQuotaAlertPolicy = Self.loadTrackerQuotaAlertPolicy(from: userDefaults)
     self.transferHistory = self.transferHistoryStore.history(for: resolvedProfileID)
+    if let loadError = self.batchOperationLogStore.loadError {
+      self.batchHistoryLastError = SensitiveTextRedactor.redactSensitiveText(loadError)
+    } else {
+      do {
+        try self.batchOperationLogStore.markRestartPendingAsUnknown(now: nowProvider())
+        try self.batchOperationLogStore.pruneExpired(now: nowProvider())
+      } catch {
+        self.batchHistoryLastError = SensitiveTextRedactor.redactSensitiveText(
+          error.localizedDescription
+        )
+      }
+    }
+    self.batchHistoryRetention = self.batchOperationLogStore.loadRetentionPolicy()
+    self.batchOperationRecords = self.batchOperationLogStore.loadAll()
     if let rawMode = userDefaults.string(forKey: Keys.menuBarDisplayMode),
       let mode = MenuBarDisplayMode(rawValue: rawMode)
     {
@@ -1651,7 +1729,18 @@ final class AppState {
         }.count
       )
     )
-    self.client = TorrentBackendFactory.makeBackend(profile: activeProfile, transport: transport)
+    let activeEndpoint = activeProfile.activeEndpoint
+    let effectiveActiveProfile = activeProfile.profile(
+      using: activeEndpoint,
+      includeStoredCredentials: EndpointFailoverCoordinator.shouldSendStoredCredentials(
+        for: activeProfile,
+        to: activeEndpoint
+      )
+    )
+    self.client = TorrentBackendFactory.makeBackend(
+      profile: effectiveActiveProfile,
+      transport: transport
+    )
 
     if let restoreRecoveryFailureDetail {
       showNotice(
@@ -1770,6 +1859,7 @@ final class AppState {
       clipboardWriter: NoopClipboardWriter(),
       externalURLOpener: NoopExternalURLOpener(),
       transferHistoryStore: InMemoryTransferHistoryStore(),
+      batchOperationLogStore: InMemoryBatchOperationLogStore(),
       widgetSnapshotStore: nil,
       widgetCenterReloader: NoopWidgetCenterReloader()
     )
@@ -1783,6 +1873,7 @@ final class AppState {
       && notificationDeliverer is NoopNotificationDeliverer
       && languageApplier is NoopLanguageApplier
       && transferHistoryStore is InMemoryTransferHistoryStore
+      && batchOperationLogStore is InMemoryBatchOperationLogStore
       && widgetSnapshotStore == nil
       && widgetCenterReloader is NoopWidgetCenterReloader
       && pollingTask == nil

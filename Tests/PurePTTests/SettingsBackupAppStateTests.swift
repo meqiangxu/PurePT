@@ -698,6 +698,17 @@ struct SettingsBackupAppStateTests {
       "Restore settings…",
       "Restore Settings from Backup…",
       "Post-restore safety hold active",
+      "Paused after restore",
+      "Paused after restore. Re-enter the feed URL or inspect and confirm the saved "
+        + "source before polling.",
+      "Review Source",
+      "Post-restore source review",
+      "Paused after restore. Re-enter the feed URL below and save, or inspect and "
+        + "confirm the saved local Keychain source.",
+      "Inspect Stored Source",
+      "Confirm Stored Source",
+      "The stored RSS feed URL changed before confirmation. Inspect it again.",
+      "The stored RSS feed URL could not be confirmed. Inspect it again.",
     ]
     for mode in [
       AppLanguageMode.english, AppLanguageMode.spanish, AppLanguageMode.simplifiedChinese,
@@ -707,6 +718,14 @@ struct SettingsBackupAppStateTests {
           let localized = L10n.string(key)
           #expect(!localized.isEmpty)
         }
+        #expect(!L10n.format("Source fingerprint: %@", "abcdef123456").isEmpty)
+        #expect(
+          !L10n.format(
+            "%lld RSS feed(s) remain paused until you re-enter the URL or inspect and confirm "
+              + "the saved source in RSS Manager.",
+            Int64(2)
+          ).isEmpty
+        )
       }
     }
   }
@@ -1625,26 +1644,375 @@ struct SettingsBackupAppStateTests {
     await orphanRelaunched.waitForPendingPushDeliveriesForTesting()
     #expect(await pushTransport.allURLs().isEmpty)
 
-    // Summary redacts path/token/headers; explicit confirmation allows dispatch.
-    let summary = try orphanRelaunched.loadPushChannelDestinationSummary(for: channelID)
-    #expect(summary.contains("https://recipient-b.example.invalid"))
-    #expect(!summary.contains("token-b"))
-    #expect(!summary.contains("beta"))
-    orphanRelaunched.confirmRestoredPushChannelDestination(id: channelID)
-    #expect(!orphanRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    // Summary redacts path/token/headers and requires fresh entry (never confirms by origin only).
+    let inspection = try orphanRelaunched.loadPushChannelDestinationInspection(for: channelID)
+    #expect(inspection.summary.contains("https://recipient-b.example.invalid"))
+    #expect(!inspection.summary.contains("token-b"))
+    #expect(!inspection.summary.contains("beta"))
+    #expect(!inspection.canConfirmStoredDestination)
+    #expect(inspection.approvalFingerprint == nil)
+    let rawOrphanB = try #require(try pushSecrets.loadSecret(forKey: channelID.uuidString))
+    let computedOrphanFP = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: channelID,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: rawOrphanB
+    )
+    #expect(
+      !orphanRelaunched.confirmRestoredPushChannelDestination(
+        id: channelID, expectedFingerprint: "stale-fingerprint"
+      )
+    )
+    #expect(
+      !orphanRelaunched.confirmRestoredPushChannelDestination(
+        id: channelID, expectedFingerprint: computedOrphanFP
+      )
+    )
+    #expect(orphanRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
     orphanRelaunched.enqueuePushEvents([event])
     await orphanRelaunched.waitForPendingPushDeliveriesForTesting()
-    #expect(await pushTransport.allURLs() == [recipientBURL])
+    #expect(await pushTransport.allURLs().isEmpty)
 
-    // Corrupt safety hold recovery keeps push channels held after releasing connections hold.
+    // Corrupt safety hold recovery keeps push channels held and blocks confirmation.
     defaults.set(Data("{corrupt".utf8), forKey: AppPersistenceKeys.restoreSafetyHold)
     let corruptRelaunched = makeState()
     await corruptRelaunched.waitForInitialRSSLoad()
     #expect(corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
     #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
-    corruptRelaunched.releaseRestoredConnectionsHold()
-    #expect(!corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
+    #expect(
+      !corruptRelaunched.confirmRestoredPushChannelDestination(
+        id: channelID, expectedFingerprint: computedOrphanFP
+      )
+    )
     #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    corruptRelaunched.releaseRestoredConnectionsHold()
+    corruptRelaunched.releaseRestoredNotificationsHold()
+    #expect(!corruptRelaunched.restoreSafetyHold.holdAllAfterCorruptState)
+    #expect(!corruptRelaunched.restoreSafetyHold.holdOutgoingNotifications)
+    #expect(corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+
+    // Entering fresh secrets releases the hold and dispatches strictly to the entered URL.
+    try corruptRelaunched.savePushChannel(originalChannel, secrets: recipientASecrets)
+    #expect(!corruptRelaunched.restoreSafetyHold.isPushChannelHeld(channelID))
+    corruptRelaunched.enqueuePushEvents([event])
+    await corruptRelaunched.waitForPendingPushDeliveriesForTesting()
+    #expect(await pushTransport.allURLs() == [recipientAURL])
+  }
+
+  private actor RecordingPushRequestTransport: PushHTTPTransport {
+    struct RecordedRequest: Sendable {
+      let url: String
+      let body: String
+    }
+
+    private var requests: [RecordedRequest] = []
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let urlString = request.url?.absoluteString ?? ""
+      let bodyString = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+      requests.append(RecordedRequest(url: urlString, body: bodyString))
+      let response =
+        HTTPURLResponse(
+          url: request.url ?? URL(fileURLWithPath: "/"),
+          statusCode: 200,
+          httpVersion: nil,
+          headerFields: nil
+        ) ?? URLResponse()
+      return (Data("{\"ok\":true}".utf8), response)
+    }
+
+    func allRequests() -> [RecordedRequest] { requests }
+    func reset() { requests.removeAll() }
+  }
+
+  @Test(
+    "Restored Telegram, mismatched provider, and swapped Keychain channels stay held (#491)"
+  )
+  func restoredUnverifiableOrChangedPushChannelsStayHeld() async throws {
+    let tempDir = try makeTempDir("push-issue-491")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "backup-push-issue-491")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let creds = InMemoryCredentialStore()
+    let pushSecrets = InMemoryCredentialStore()
+    let transport = RecordingPushRequestTransport()
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups", isDirectory: true)
+    )
+    let rssFileURL = tempDir.appendingPathComponent("rss-feeds.json")
+
+    func makeState() -> AppState {
+      AppState(
+        transport: CountingRPCTransport(),
+        userDefaults: defaults,
+        autoStartPolling: false,
+        notificationDeliverer: CountingNotificationDeliverer(),
+        credentialStore: creds,
+        rssCredentialStore: creds,
+        rssFileURL: rssFileURL,
+        pushSecretStore: pushSecrets,
+        pushTransport: transport,
+        backupStorage: backupStorage
+      )
+    }
+
+    let event = PushNotificationEvent(
+      eventType: .downloadCompleted,
+      severity: .info,
+      serverID: UUID(),
+      serverName: "TestServer",
+      torrentName: "Example.Torrent",
+      title: "Done",
+      subtitle: "TestServer",
+      body: "Completed"
+    )
+
+    // 1. Two Telegram chat IDs: restore chat A over local chat B.
+    let tgID = UUID()
+    let tgChannel = PushChannelConfig(id: tgID, name: "TG Alerts", kind: .telegram, isEnabled: true)
+    let chatASecrets = PushChannelSecrets(
+      telegramBotToken: "111111:TOKEN_CHAT_A", telegramChatID: "100001"
+    )
+    let chatBSecrets = PushChannelSecrets(
+      telegramBotToken: "111111:TOKEN_CHAT_A", telegramChatID: "200002"
+    )
+
+    let state = makeState()
+    state.pushNotificationSettings.isEnabled = true
+    try state.savePushChannel(tgChannel, secrets: chatASecrets)
+    _ = try await state.createSettingsBackup(
+      password: "PushPassword#1", iterations: Self.testIterations
+    ).get()
+    let tgBackupURL = tempDir.appendingPathComponent("tg-a.pureptbackup")
+    try FileManager.default.copyItem(
+      at: try #require(backupStorage.activeArchiveURL()), to: tgBackupURL)
+
+    // Replace local channel with chat B (distinct metadata) and restore backup A.
+    let tgChannelB = PushChannelConfig(
+      id: tgID, name: "TG Chat B", kind: .telegram, isEnabled: true
+    )
+    try state.savePushChannel(tgChannelB, secrets: chatBSecrets)
+    let tgPreview = try await state.previewSettingsRestore(
+      at: tgBackupURL, password: "PushPassword#1"
+    ).get()
+    #expect(tgPreview.diffItems.first { $0.id == "pushNotifications" }?.status == .conflicting)
+    _ = try await state.commitSettingsRestore(
+      preview: tgPreview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    state.releaseRestoredNotificationsHold()
+    #expect(state.restoreSafetyHold.isPushChannelHeld(tgID))
+
+    let tgInspection = try state.loadPushChannelDestinationInspection(for: tgID)
+    #expect(!tgInspection.canConfirmStoredDestination)
+    #expect(tgInspection.approvalFingerprint == nil)
+    #expect(!tgInspection.summary.contains("TOKEN_CHAT_A"))
+    #expect(!tgInspection.summary.contains("200002"))
+
+    let rawChatB = try #require(try pushSecrets.loadSecret(forKey: tgID.uuidString))
+    let forgedFingerprint = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: tgID, kind: .telegram, ntfyAuthMode: .none, rawSecretJSON: rawChatB
+    )
+    #expect(
+      !state.confirmRestoredPushChannelDestination(id: tgID, expectedFingerprint: forgedFingerprint)
+    )
+    #expect(!state.confirmRestoredPushChannelDestination(id: tgID, expectedFingerprint: ""))
+    #expect(state.restoreSafetyHold.isPushChannelHeld(tgID))
+    #expect(
+      state.restoreSafetyHold.credentialsRequiringReentry.contains {
+        $0.kind == .pushChannelSecret && $0.targetID == tgID
+      }
+    )
+
+    state.enqueuePushEvents([event])
+    await state.waitForPendingPushDeliveriesForTesting()
+    #expect(await transport.allRequests().isEmpty)
+
+    // Fresh entry releases hold and delivers strictly to chat A.
+    try state.savePushChannel(tgChannel, secrets: chatASecrets)
+    #expect(!state.restoreSafetyHold.isPushChannelHeld(tgID))
+    state.enqueuePushEvents([event])
+    await state.waitForPendingPushDeliveriesForTesting()
+    let tgRequests = await transport.allRequests()
+    #expect(tgRequests.count == 1)
+    #expect(tgRequests.first?.body.contains("100001") == true)
+    #expect(tgRequests.first?.body.contains("200002") == false)
+
+    // 2. Provider mismatch and ntfy auth mode mismatch fail inspection and confirmation.
+    await transport.reset()
+    let mismatchID = UUID()
+    let webhookChannel = PushChannelConfig(
+      id: mismatchID, name: "Hook", kind: .genericWebhook, isEnabled: true
+    )
+    let ntfyBasicChannel = PushChannelConfig(
+      id: UUID(), name: "Ntfy", kind: .ntfy, isEnabled: true, ntfyAuthMode: .basic
+    )
+    let mismatchState = makeState()
+    mismatchState.pushNotificationSettings.isEnabled = true
+    mismatchState.pushNotificationSettings.channels = [webhookChannel, ntfyBasicChannel]
+    mismatchState.restoreSafetyHold.heldPushChannelIDs = [webhookChannel.id, ntfyBasicChannel.id]
+    try pushSecrets.saveSecret(
+      String(decoding: try JSONEncoder().encode(chatASecrets), as: UTF8.self),
+      forKey: webhookChannel.id.uuidString
+    )
+    let ntfyBearerOnly = PushChannelSecrets(
+      ntfyServerURL: "https://ntfy.example.invalid",
+      ntfyTopic: "alerts",
+      ntfyPasswordOrToken: "bearer-only-token"
+    )
+    try pushSecrets.saveSecret(
+      String(decoding: try JSONEncoder().encode(ntfyBearerOnly), as: UTF8.self),
+      forKey: ntfyBasicChannel.id.uuidString
+    )
+
+    #expect(throws: PushDeliveryError.self) {
+      try mismatchState.loadPushChannelDestinationInspection(for: webhookChannel.id)
+    }
+    #expect(throws: PushDeliveryError.self) {
+      try mismatchState.loadPushChannelDestinationInspection(for: ntfyBasicChannel.id)
+    }
+    let mismatchedRaw = try #require(
+      try pushSecrets.loadSecret(forKey: webhookChannel.id.uuidString))
+    let mismatchFP = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: webhookChannel.id,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: mismatchedRaw
+    )
+    #expect(
+      !mismatchState.confirmRestoredPushChannelDestination(
+        id: webhookChannel.id, expectedFingerprint: mismatchFP
+      )
+    )
+    #expect(mismatchState.restoreSafetyHold.isPushChannelHeld(webhookChannel.id))
+    #expect(mismatchState.restoreSafetyHold.isPushChannelHeld(ntfyBasicChannel.id))
+
+    // 3. Same-origin webhook, default-server Bark, and default-server ntfy all stay held
+    //    when restoring backup A over local B and inspecting only the redacted origin summary.
+    let hookA = PushChannelSecrets(webhookURL: "https://hooks.example.invalid/hook-a")
+    let hookB = PushChannelSecrets(webhookURL: "https://hooks.example.invalid/hook-b")
+    let hookRawA = String(decoding: try JSONEncoder().encode(hookA), as: UTF8.self)
+    let hookRawB = String(decoding: try JSONEncoder().encode(hookB), as: UTF8.self)
+    let hookFPA = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: webhookChannel.id,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: hookRawA
+    )
+    let hookFPB = PushChannelSecrets.destinationApprovalFingerprint(
+      channelID: webhookChannel.id,
+      kind: .genericWebhook,
+      ntfyAuthMode: .none,
+      rawSecretJSON: hookRawB
+    )
+    #expect(hookFPA != hookFPB)
+
+    // Store hook B after simulating an inspection of hook A.
+    try pushSecrets.saveSecret(hookRawA, forKey: webhookChannel.id.uuidString)
+    let inspectionA = try mismatchState.loadPushChannelDestinationInspection(for: webhookChannel.id)
+    #expect(!inspectionA.canConfirmStoredDestination)
+    #expect(inspectionA.approvalFingerprint == nil)
+
+    try pushSecrets.saveSecret(hookRawB, forKey: webhookChannel.id.uuidString)
+    let inspectionB = try mismatchState.loadPushChannelDestinationInspection(for: webhookChannel.id)
+    #expect(inspectionA.summary == inspectionB.summary)
+    #expect(!inspectionB.canConfirmStoredDestination)
+    #expect(inspectionB.approvalFingerprint == nil)
+    #expect(
+      !mismatchState.confirmRestoredPushChannelDestination(
+        id: webhookChannel.id, expectedFingerprint: hookFPA
+      )
+    )
+    #expect(
+      !mismatchState.confirmRestoredPushChannelDestination(
+        id: webhookChannel.id, expectedFingerprint: hookFPB
+      )
+    )
+    #expect(mismatchState.restoreSafetyHold.isPushChannelHeld(webhookChannel.id))
+
+    // Restore-A-over-B for default-server Bark (api.day.app) and ntfy (ntfy.sh).
+    let barkID = UUID()
+    let barkBackupChannel = PushChannelConfig(
+      id: barkID, name: "Bark A", kind: .bark, isEnabled: true
+    )
+    let barkLocalChannel = PushChannelConfig(
+      id: barkID, name: "Bark B", kind: .bark, isEnabled: true
+    )
+    let barkA = PushChannelSecrets(barkServerURL: "https://api.day.app", barkDeviceKey: "DEV_A")
+    let barkB = PushChannelSecrets(barkServerURL: "https://api.day.app", barkDeviceKey: "DEV_B")
+
+    let ntfyID = UUID()
+    let ntfyBackupChannel = PushChannelConfig(
+      id: ntfyID, name: "ntfy A", kind: .ntfy, isEnabled: true
+    )
+    let ntfyLocalChannel = PushChannelConfig(
+      id: ntfyID, name: "ntfy B", kind: .ntfy, isEnabled: true
+    )
+    let ntfyA = PushChannelSecrets(ntfyServerURL: "https://ntfy.sh", ntfyTopic: "topic-a")
+    let ntfyB = PushChannelSecrets(ntfyServerURL: "https://ntfy.sh", ntfyTopic: "topic-b")
+
+    let originState = makeState()
+    originState.pushNotificationSettings.isEnabled = true
+    originState.pushNotificationSettings.channels = []
+    try originState.savePushChannel(barkBackupChannel, secrets: barkA)
+    try originState.savePushChannel(ntfyBackupChannel, secrets: ntfyA)
+    _ = try await originState.createSettingsBackup(
+      password: "PushPassword#1", iterations: Self.testIterations
+    ).get()
+    let originBackupURL = tempDir.appendingPathComponent("origin-a.pureptbackup")
+    try FileManager.default.copyItem(
+      at: try #require(backupStorage.activeArchiveURL()), to: originBackupURL
+    )
+
+    try originState.savePushChannel(barkLocalChannel, secrets: barkB)
+    try originState.savePushChannel(ntfyLocalChannel, secrets: ntfyB)
+    let originPreview = try await originState.previewSettingsRestore(
+      at: originBackupURL, password: "PushPassword#1"
+    ).get()
+    #expect(originPreview.diffItems.first { $0.id == "pushNotifications" }?.status == .conflicting)
+    _ = try await originState.commitSettingsRestore(
+      preview: originPreview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    originState.releaseRestoredNotificationsHold()
+
+    for (channelID, kind) in [(barkID, PushProviderKind.bark), (ntfyID, .ntfy)] {
+      #expect(originState.restoreSafetyHold.isPushChannelHeld(channelID))
+      let inspected = try originState.loadPushChannelDestinationInspection(for: channelID)
+      #expect(!inspected.canConfirmStoredDestination)
+      #expect(inspected.approvalFingerprint == nil)
+      let raw = try #require(try pushSecrets.loadSecret(forKey: channelID.uuidString))
+      let forged = PushChannelSecrets.destinationApprovalFingerprint(
+        channelID: channelID, kind: kind, ntfyAuthMode: .none, rawSecretJSON: raw
+      )
+      #expect(
+        !originState.confirmRestoredPushChannelDestination(
+          id: channelID, expectedFingerprint: forged
+        )
+      )
+      #expect(originState.restoreSafetyHold.isPushChannelHeld(channelID))
+    }
+
+    await transport.reset()
+    originState.enqueuePushEvents([event])
+    await originState.waitForPendingPushDeliveriesForTesting()
+    #expect(await transport.allRequests().isEmpty)
+
+    // Saving fresh secrets releases the hold and dispatches strictly to A.
+    try originState.savePushChannel(barkBackupChannel, secrets: barkA)
+    try originState.savePushChannel(ntfyBackupChannel, secrets: ntfyA)
+    #expect(!originState.restoreSafetyHold.isPushChannelHeld(barkID))
+    #expect(!originState.restoreSafetyHold.isPushChannelHeld(ntfyID))
+    originState.enqueuePushEvents([event])
+    await originState.waitForPendingPushDeliveriesForTesting()
+    let delivered = await transport.allRequests()
+    #expect(delivered.contains { $0.url == "https://ntfy.sh/topic-a" })
+    #expect(!delivered.contains { $0.url.contains("topic-b") })
+    #expect(delivered.contains { $0.body.contains("DEV_A") })
+    #expect(!delivered.contains { $0.body.contains("DEV_B") })
   }
 
   private final class ACLDeniedSavePushSecretStore: PushSecretStoring, @unchecked Sendable {
@@ -2255,6 +2623,537 @@ struct SettingsBackupAppStateTests {
     #expect(!state.hasCompletedOnboarding)
   }
 
+  @Test("Onboarding Step 1 password save clears only that server reentry and resumes after Step 2")
+  func onboardingStep1ClearsOnlyVerifiedServerReentryAndResumesAfterStep2() async throws {
+    let tempDir = try makeTempDir("onboarding-reentry-two-servers")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "onboarding-reentry-two-servers"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let serverA = ServerProfile(
+      id: UUID(),
+      name: "Server A",
+      host: "alpha.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "",
+      downloadDirPresets: ["/downloads"]
+    )
+    let serverB = ServerProfile(
+      id: UUID(),
+      name: "Server B",
+      host: "beta.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "bob",
+      password: "",
+      downloadDirPresets: ["/downloads"]
+    )
+    let creds = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([serverA, serverB])
+    store.setSelectedProfileID(serverA.id)
+    defaults.set(false, forKey: AppState.Keys.hasCompletedOnboarding)
+
+    let initialHold = RestoreSafetyHoldState(
+      heldProfileIDs: [serverA.id, serverB.id],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverA.id, displayName: serverA.name
+        ),
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverB.id, displayName: serverB.name
+        ),
+        CredentialReentryItem(
+          kind: .pushChannelSecret, targetID: serverA.id, displayName: "Shared ID Push"
+        ),
+      ]
+    )
+    initialHold.save(to: defaults)
+
+    func makeState(transport: any RPCTransport) -> AppState {
+      AppState(
+        transport: transport,
+        userDefaults: defaults,
+        autoStartPolling: false,
+        deferInteractiveStartup: true,
+        notificationDeliverer: CountingNotificationDeliverer(),
+        credentialStore: creds,
+        rssFileURL: tempDir.appendingPathComponent("rss.json"),
+        pushSecretStore: InMemoryCredentialStore(),
+        launchAtLoginService: NoopLaunchAtLoginService(),
+        appearanceApplier: NoopAppearanceApplier(),
+        languageApplier: NoopLanguageApplier(),
+        inAppUpdater: BackupTestUpdater(),
+        clipboardWriter: NoopClipboardWriter(),
+        externalURLOpener: NoopExternalURLOpener(),
+        transferHistoryStore: InMemoryTransferHistoryStore(),
+        widgetSnapshotStore: WidgetSnapshotStore(
+          fileURL: tempDir.appendingPathComponent("widget.json")
+        ),
+        widgetCenterReloader: NoopWidgetCenterReloader()
+      )
+    }
+
+    let firstRPC = HostRoutingRPCTransport()
+    let firstState = makeState(transport: firstRPC)
+    defer { firstState.stopPolling() }
+
+    // Failed Step 1 save must keep both servers' holds and re-entry records persisted.
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    creds.setForcedSaveError(denied)
+    var draftA = serverA
+    draftA.password = "pw-alpha"
+    #expect(firstState.applyOnboardingServerProfile(draftA, isRemote: true).isFailure)
+    #expect(firstState.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(firstState.hasPendingServerCredentialReentry(for: serverB.id))
+    #expect(firstState.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(firstState.restoreSafetyHold.isProfileHeld(serverB.id))
+    let persistedAfterFail = RestoreSafetyHoldState.load(from: defaults)
+    #expect(
+      persistedAfterFail.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == serverA.id
+      }
+    )
+    #expect(
+      !(await firstState.applyOnboardingStep2(
+        ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+      ))
+    )
+    #expect(await firstRPC.totalRequests(for: "alpha.example") == 0)
+    #expect(await firstRPC.totalRequests(for: "beta.example") == 0)
+
+    // Relaunching after the failed save leaves Server A empty, held, and still blocked.
+    let afterFailedRelaunchRPC = HostRoutingRPCTransport()
+    let afterFailedRelaunch = makeState(transport: afterFailedRelaunchRPC)
+    defer { afterFailedRelaunch.stopPolling() }
+    #expect(afterFailedRelaunch.selectedProfile.password.isEmpty)
+    #expect(afterFailedRelaunch.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(afterFailedRelaunch.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(
+      !(await afterFailedRelaunch.applyOnboardingStep2(
+        ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+      ))
+    )
+    #expect(await afterFailedRelaunchRPC.totalRequests(for: "alpha.example") == 0)
+
+    // Saving an empty password must not clear the pending re-entry record.
+    creds.setForcedSaveError(nil)
+    var emptyDraftA = serverA
+    emptyDraftA.password = ""
+    #expect(afterFailedRelaunch.applyOnboardingServerProfile(emptyDraftA, isRemote: true) == .saved)
+    #expect(afterFailedRelaunch.hasPendingServerCredentialReentry(for: serverA.id))
+
+    // A transient failure followed by retrying the exact same password clears only Server A.
+    creds.setForcedSaveError(denied)
+    draftA.password = "pw-alpha-working"
+    #expect(afterFailedRelaunch.applyOnboardingServerProfile(draftA, isRemote: true).isFailure)
+    #expect(afterFailedRelaunch.hasPendingServerCredentialReentry(for: serverA.id))
+
+    creds.setForcedSaveError(nil)
+    #expect(afterFailedRelaunch.applyOnboardingServerProfile(draftA, isRemote: true) == .saved)
+    #expect(creds.snapshot()[serverA.id] == "pw-alpha-working")
+    #expect(!afterFailedRelaunch.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(afterFailedRelaunch.hasPendingServerCredentialReentry(for: serverB.id))
+    #expect(afterFailedRelaunch.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(afterFailedRelaunch.restoreSafetyHold.isProfileHeld(serverB.id))
+    let persistedAfterSave = RestoreSafetyHoldState.load(from: defaults)
+    #expect(
+      !persistedAfterSave.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == serverA.id
+      }
+    )
+    #expect(
+      persistedAfterSave.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == serverB.id
+      }
+    )
+    #expect(
+      persistedAfterSave.credentialsRequiringReentry.contains {
+        $0.kind == .pushChannelSecret && $0.targetID == serverA.id
+      }
+    )
+    #expect(persistedAfterSave.isProfileHeld(serverA.id))
+    #expect(await afterFailedRelaunchRPC.totalRequests(for: "alpha.example") == 0)
+    #expect(await afterFailedRelaunchRPC.totalRequests(for: "beta.example") == 0)
+
+    // Relaunch after Step 1 save before Step 2 approval preserves the hold without re-entry block.
+    let beforeApprovalRPC = HostRoutingRPCTransport()
+    let beforeApproval = makeState(transport: beforeApprovalRPC)
+    defer { beforeApproval.stopPolling() }
+    #expect(beforeApproval.selectedProfile.password == "pw-alpha-working")
+    #expect(!beforeApproval.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(beforeApproval.hasPendingServerCredentialReentry(for: serverB.id))
+    #expect(beforeApproval.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(beforeApproval.restoreSafetyHold.isProfileHeld(serverB.id))
+    #expect(await beforeApprovalRPC.totalRequests(for: "alpha.example") == 0)
+    #expect(await beforeApprovalRPC.totalRequests(for: "beta.example") == 0)
+
+    // Step 2 verifies and resumes Server A only; Server B stays held and blocked.
+    let approved = await beforeApproval.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+    )
+    #expect(approved)
+    #expect(!beforeApproval.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(beforeApproval.restoreSafetyHold.isProfileHeld(serverB.id))
+    #expect(beforeApproval.hasPendingServerCredentialReentry(for: serverB.id))
+    let persistedAfterApproval = RestoreSafetyHoldState.load(from: defaults)
+    #expect(!persistedAfterApproval.isProfileHeld(serverA.id))
+    #expect(persistedAfterApproval.isProfileHeld(serverB.id))
+    #expect(
+      persistedAfterApproval.credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == serverB.id
+      }
+    )
+    try await beforeApprovalRPC.waitForTorrentGets(host: "alpha.example", atLeast: 1)
+    #expect(await beforeApprovalRPC.totalRequests(for: "beta.example") == 0)
+
+    beforeApproval.selectProfile(serverB.id)
+    #expect(beforeApproval.restoreSafetyHold.isProfileHeld(serverB.id))
+    #expect(await beforeApprovalRPC.totalRequests(for: "beta.example") == 0)
+  }
+
+  @Test("Metadata edits preserve reentry while explicit replacement and retry clear only reentry")
+  func metadataEditsPreserveReentryAndReplacementClearsIt() throws {
+    let tempDir = try makeTempDir("server-reentry-metadata-replace")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "server-reentry-metadata-replace"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let serverA = ServerProfile(
+      id: UUID(),
+      name: "Server A",
+      host: "alpha.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "existing-local-password",
+      downloadDirPresets: ["/downloads"]
+    )
+    let serverB = ServerProfile(
+      id: UUID(),
+      name: "Server B",
+      host: "beta.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "bob",
+      password: "",
+      downloadDirPresets: ["/downloads"]
+    )
+    let creds = InMemoryCredentialStore(
+      initialPasswords: [serverA.id: "existing-local-password"]
+    )
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([serverA, serverB])
+    store.setSelectedProfileID(serverA.id)
+
+    let hold = RestoreSafetyHoldState(
+      heldProfileIDs: [serverA.id, serverB.id],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverA.id, displayName: serverA.name
+        ),
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverB.id, displayName: serverB.name
+        ),
+      ]
+    )
+    hold.save(to: defaults)
+
+    let state = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: InMemoryCredentialStore()
+    )
+    defer { state.stopPolling() }
+
+    // Metadata-only edit (fleet monitoring toggle) must not clear pending password re-entry.
+    state.setFleetMonitoringEnabled(true, for: serverA.id)
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    // Failed explicit replacement must preserve re-entry and hold.
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    creds.setForcedSaveError(denied)
+    #expect(state.replaceServerPassword("replacement-a", for: serverA.id).isFailure)
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    // Successful explicit replacement clears only Server A's re-entry and keeps its hold.
+    creds.setForcedSaveError(nil)
+    #expect(state.replaceServerPassword("existing-local-password", for: serverA.id) == .saved)
+    #expect(!state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(state.hasPendingServerCredentialReentry(for: serverB.id))
+
+    // Failed Step 1 replacement followed by retryPendingCredentialSaves clears Server B's reentry.
+    state.selectProfile(serverB.id)
+    creds.setForcedSaveError(denied)
+    var draftB = serverB
+    draftB.password = "replacement-b"
+    guard case .failed = state.applyOnboardingServerProfile(draftB, isRemote: true) else {
+      Issue.record(
+        "Expected retryable .failed status when saving replacement password for Server B")
+      return
+    }
+    #expect(state.hasPendingServerCredentialReentry(for: serverB.id))
+    creds.setForcedSaveError(nil)
+    #expect(state.retryPendingCredentialSaves())
+    #expect(!state.hasPendingServerCredentialReentry(for: serverB.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverB.id))
+    #expect(
+      !RestoreSafetyHoldState.load(from: defaults).credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == serverB.id
+      }
+    )
+  }
+
+  @Test("Confirming same password after Keychain retry clears reentry and holds until Step 2")
+  func confirmingSamePasswordAfterRetryClearsReentryAndHoldsUntilStep2() async throws {
+    let tempDir = try makeTempDir("server-reentry-same-password")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "server-reentry-same-password"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let serverA = ServerProfile(
+      id: UUID(),
+      name: "Server A",
+      host: "same.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "",
+      downloadDirPresets: ["/downloads"]
+    )
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let creds = InMemoryCredentialStore(
+      initialPasswords: [serverA.id: "working-same-pw"],
+      forcedLoadErrorsByProfileID: [serverA.id: denied]
+    )
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([serverA])
+    store.setSelectedProfileID(serverA.id)
+    defaults.set(false, forKey: AppState.Keys.hasCompletedOnboarding)
+    RestoreSafetyHoldState(
+      heldProfileIDs: [serverA.id],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverA.id, displayName: serverA.name
+        )
+      ]
+    ).save(to: defaults)
+
+    let rpc = HostRoutingRPCTransport()
+    let state = AppState(
+      transport: rpc,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: BackupTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader()
+    )
+    defer { state.stopPolling() }
+
+    // Loading the existing password clears the Keychain error, not the restore re-entry record.
+    creds.setForcedLoadError(nil, for: serverA.id)
+    #expect(state.retryServerCredentialAccess(for: serverA.id))
+    #expect(state.selectedProfile.password == "working-same-pw")
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    // Untouched save with the same prefilled password does not bypass re-entry.
+    var draftA = state.selectedProfile
+    #expect(state.applyOnboardingServerProfile(draftA, isRemote: true) == .saved)
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+
+    // Explicit re-entry of the same password clears re-entry on .saved after any retryable fail.
+    creds.setForcedSaveError(denied)
+    draftA.password = "working-same-pw"
+    guard
+      case .failed = state.applyOnboardingServerProfile(
+        draftA, isRemote: true, confirmRestoredPasswordReentry: true
+      )
+    else {
+      Issue.record("Expected retryable .failed status when confirming same password")
+      return
+    }
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    creds.setForcedSaveError(nil)
+    #expect(
+      state.applyOnboardingServerProfile(
+        draftA, isRemote: true, confirmRestoredPasswordReentry: true
+      ) == .saved
+    )
+    #expect(!state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(await rpc.totalRequests(for: "same.example") == 0)
+
+    let approved = await state.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+    )
+    #expect(approved)
+    #expect(!state.restoreSafetyHold.isProfileHeld(serverA.id))
+    try await rpc.waitForTorrentGets(host: "same.example", atLeast: 1)
+  }
+
+  @Test("Pre-restore failed password save cannot clear post-restore reentry record")
+  func preRestoreFailedPasswordSaveCannotClearPostRestoreReentry() async throws {
+    let tempDir = try makeTempDir("prerestore-pending-reentry")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "prerestore-pending-reentry"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let serverID = UUID()
+    let localServer = ServerProfile(
+      id: serverID,
+      name: "Local Name",
+      host: "restore.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "old-pw",
+      downloadDirPresets: ["/downloads"]
+    )
+    let creds = InMemoryCredentialStore(initialPasswords: [serverID: "old-pw"])
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([localServer])
+    store.setSelectedProfileID(serverID)
+
+    let storage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups", isDirectory: true)
+    )
+    let state = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      backupStorage: storage
+    )
+    defer { state.stopPolling() }
+
+    // Create a pre-restore failed password save queued for retry on serverID.
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    creds.setForcedSaveError(denied)
+    var edited = localServer
+    edited.password = "pending-pre-restore-pw"
+    guard case .failed = state.updateProfile(edited) else {
+      Issue.record("Expected retryable .failed status for pre-restore password save")
+      return
+    }
+    #expect(state.hasPendingCredentialSave(for: serverID))
+
+    // Restore a backup matching endpoint/username with changed name and hadStoredCredential=true.
+    let backupProfile = BackupServerProfile(
+      id: serverID,
+      name: "Restored Name",
+      host: "restore.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      rpcPathIsPercentEncoded: false,
+      useHTTPS: true,
+      username: "alice",
+      downloadDirPresets: ["/downloads"],
+      remotePathMappings: [],
+      fleetMonitoringEnabled: false,
+      engine: .transmission,
+      hadStoredCredential: true
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [backupProfile],
+      selectedProfileID: serverID,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(isEnabled: false, channels: []),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverID, displayName: "Restored Name"
+        )
+      ]
+    )
+    let archiveStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("archive-src", isDirectory: true)
+    )
+    _ = try archiveStorage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "RestorePass#488",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(archiveStorage.activeArchiveURL())
+    let preview = try await state.previewSettingsRestore(
+      at: archiveURL, password: "RestorePass#488"
+    ).get()
+    _ = try await state.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: ["profile:\(serverID.uuidString)": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    #expect(state.hasPendingServerCredentialReentry(for: serverID))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverID))
+    #expect(!state.hasPendingCredentialSave(for: serverID))
+
+    // Making Keychain writable and persisting/retrying must not clear the post-restore re-entry.
+    creds.setForcedSaveError(nil)
+    #expect(state.retryPendingCredentialSaves())
+    state.persistProfiles()
+    #expect(state.hasPendingServerCredentialReentry(for: serverID))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverID))
+    #expect(
+      RestoreSafetyHoldState.load(from: defaults).credentialsRequiringReentry.contains {
+        $0.kind == .serverPassword && $0.targetID == serverID
+      }
+    )
+    #expect(creds.snapshot()[serverID] == "old-pw")
+  }
+
   private final class DeniedReadCredentialStore: CredentialStoring, PushSecretStoring,
     @unchecked Sendable
   {
@@ -2699,5 +3598,708 @@ struct SettingsBackupAppStateTests {
     #expect(state.notificationsPush.credentialRevisions[channelC.id] == nil)
     #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
     #expect(try decodedSecrets(for: channelC.id) == expectedSecretsC)
+  }
+
+  private actor Issue493RSSHTTPTransport: RSSHTTPTransport {
+    private var requestedURLs: [String] = []
+    private var feedXMLByPasskey: [String: String] = [:]
+
+    func setFeedXML(_ xml: String, forPasskey passkey: String) {
+      feedXMLByPasskey[passkey] = xml
+    }
+
+    func requestedURLStrings() -> [String] {
+      requestedURLs
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = request.url ?? URL(fileURLWithPath: "/")
+      requestedURLs.append(url.absoluteString)
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+      let passkey =
+        components?.queryItems?.first(where: { $0.name == "passkey" })?.value ?? "unknown"
+      let xml = feedXMLByPasskey[passkey] ?? ""
+      let response =
+        HTTPURLResponse(
+          url: url, statusCode: 200, httpVersion: nil,
+          headerFields: ["Content-Type": "application/rss+xml"]
+        ) ?? URLResponse()
+      return (Data(xml.utf8), response)
+    }
+  }
+
+  private actor Issue493RPCTransport: RPCTransport {
+    private var addedHashes: [String] = []
+
+    func torrentAddCount() -> Int {
+      addedHashes.count
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = request.url ?? URL(fileURLWithPath: "/")
+      let body =
+        (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        ?? [:]
+      let method = body["method"] as? String ?? ""
+      let payload: [String: Any]
+      switch method {
+      case "session-get":
+        payload = [
+          "result": "success",
+          "arguments": [
+            "version": "4.0.5",
+            "rpc-version": 17,
+            "download-dir": "/downloads",
+            "dht-enabled": false,
+            "pex-enabled": false,
+            "lpd-enabled": false,
+          ],
+        ]
+      case "torrent-add":
+        let args = body["arguments"] as? [String: Any] ?? [:]
+        let filename = args["filename"] as? String ?? ""
+        addedHashes.append(filename)
+        payload = [
+          "result": "success",
+          "arguments": [
+            "torrent-added": [
+              "id": 100 + addedHashes.count,
+              "name": "Added.Release",
+              "hashString": String(format: "%040d", addedHashes.count),
+            ]
+          ],
+        ]
+      default:
+        payload = ["result": "success", "arguments": ["torrents": []]]
+      }
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+      return (data, response ?? URLResponse())
+    }
+  }
+
+  private func makeIssue493RSSXML(items: [(id: String, title: String, hash: String)]) -> String {
+    let entries = items.map { item in
+      """
+      <item>
+        <title>\(item.title)</title>
+        <guid>\(item.id)</guid>
+        <magnetURI>magnet:?xt=urn:btih:\(item.hash)</magnetURI>
+      </item>
+      """
+    }.joined(separator: "\n")
+    return """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0">
+        <channel>
+          <title>Tracker RSS</title>
+          \(entries)
+        </channel>
+      </rss>
+      """
+  }
+
+  private func makeRestoredTwoPasskeyFeedFixture(
+    scope: String,
+    tempDir: URL,
+    feedID: UUID,
+    secretA: String,
+    secretB: String,
+    profileCreds: InMemoryCredentialStore,
+    rssCreds: InMemoryCredentialStore,
+    rssTransport: Issue493RSSHTTPTransport,
+    rpcTransport: Issue493RPCTransport,
+    defaults: UserDefaults,
+    corruptOnlyFeed: RSSFeed? = nil
+  ) async throws -> (AppState, SettingsBackupStorage, URL, String, String) {
+    let profile = ServerProfile(
+      id: UUID(),
+      name: "Local Server",
+      host: "127.0.0.1",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "",
+      password: ""
+    )
+    let profileStore = PurePTStore(userDefaults: defaults, credentialStore: profileCreds)
+    try profileStore.upsertProfile(profile, credentialUpdate: .keep)
+    profileStore.setSelectedProfileID(profile.id)
+
+    let urlA = "https://tracker.example/rss.php?passkey=\(secretA)"
+    let urlB = "https://tracker.example/rss.php?passkey=\(secretB)"
+    let preview = SensitiveTextRedactor.redactTrackerURL(urlA)
+    #expect(preview == SensitiveTextRedactor.redactTrackerURL(urlB))
+    #expect(!preview.contains(secretA))
+    #expect(!preview.contains(secretB))
+
+    let ruleA = RSSFilterRule(
+      id: UUID(),
+      name: "Account A Rule",
+      isEnabled: true,
+      matchMode: .keywords,
+      includePattern: "AccountA",
+      excludePattern: "",
+      caseSensitive: false,
+      addPaused: false
+    )
+    let ruleB = RSSFilterRule(
+      id: UUID(),
+      name: "Account B Rule",
+      isEnabled: true,
+      matchMode: .keywords,
+      includePattern: "AccountB",
+      excludePattern: "",
+      caseSensitive: false,
+      addPaused: false
+    )
+
+    let backupFeed = BackupRSSFeed(
+      id: feedID,
+      name: "Shared Tracker",
+      redactedURLPreview: preview,
+      pollIntervalMinutes: 15,
+      isEnabled: true,
+      rules: [ruleA],
+      hadStoredFeedURL: true
+    )
+    let localFeed = RSSFeed(
+      id: feedID,
+      name: "Shared Tracker",
+      redactedURLPreview: preview,
+      pollIntervalMinutes: 15,
+      isEnabled: true,
+      rules: [ruleB],
+      seenItemKeys: ["already-seen-1"],
+      hasCompletedInitialBaseline: true
+    )
+
+    let rssFileURL = tempDir.appendingPathComponent("rss-\(scope).json")
+    let rssStore = RSSFeedStore(
+      userDefaults: defaults,
+      userDefaultsKey: AppState.Keys.rssFeeds,
+      credentialStore: rssCreds,
+      fileURL: rssFileURL
+    )
+    try rssCreds.savePassword(urlB, for: feedID)
+    var initialFeeds = [localFeed]
+    if let corruptOnlyFeed {
+      initialFeeds.append(corruptOnlyFeed)
+    }
+    try rssStore.saveFeeds(initialFeeds)
+    try rssStore.flush()
+
+    let backupStorage = SettingsBackupStorage(
+      directoryURL: tempDir.appendingPathComponent("backups-\(scope)", isDirectory: true)
+    )
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.6.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [backupFeed],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: []
+    )
+    _ = try backupStorage.writeAndVerifyGeneration(
+      payload: payload,
+      password: "AppPassword#493",
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    let archiveURL = try #require(backupStorage.activeArchiveURL())
+
+    let state = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: profileCreds,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: rssFileURL,
+      backupStorage: backupStorage
+    )
+    await state.waitForInitialRSSLoad()
+    state.connectionState = .connected
+    state.ptSafeModeEnabled = true
+
+    let previewResult = try await state.previewSettingsRestore(
+      at: archiveURL, password: "AppPassword#493"
+    ).get()
+    _ = try await state.commitSettingsRestore(
+      preview: previewResult,
+      conflictChoices: ["rss:\(feedID.uuidString)": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+    return (state, backupStorage, rssFileURL, urlA, urlB)
+  }
+
+  private func waitForPendingRSSWrites(_ state: AppState, feedID: UUID) async throws {
+    let deadline = Date().addingTimeInterval(5)
+    while state.hasPendingRSSSave || state.hasPendingRSSURLReplacement(for: feedID) {
+      if Date() > deadline {
+        throw WaitTimeoutError(description: "Timed out waiting for RSS save completion.")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  private func waitForFailedRSSWrite(_ state: AppState) async throws {
+    let deadline = Date().addingTimeInterval(5)
+    while state.lastRSSPersistErrorMessage == nil {
+      if Date() > deadline {
+        throw WaitTimeoutError(description: "Timed out waiting for failed RSS save.")
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  @Test("Same-UUID two-passkey RSS restore stays held across global enable and relaunch")
+  func sameUUIDTwoPasskeyRSSRestoreReentryFlow() async throws {
+    let tempDir = try makeTempDir("rss-493-reentry")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-reentry")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let secretA = "PASSKEY_ACCOUNT_A_9f8e7d6c"
+    let secretB = "PASSKEY_ACCOUNT_B_1a2b3c4d"
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+    let corruptOnlyFeed = RSSFeed(
+      id: UUID(),
+      name: "Other Feed",
+      redactedURLPreview: "https://other.example/rss",
+      pollIntervalMinutes: 15,
+      isEnabled: true
+    )
+
+    let (state, backupStorage, rssFileURL, urlA, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "reentry",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: secretA,
+      secretB: secretB,
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults,
+      corruptOnlyFeed: corruptOnlyFeed
+    )
+    defer { state.stopPolling() }
+
+    // Simulate corrupt-hold recovery also holding the unrelated feed (no URL reentry item).
+    state.restoreSafetyHold.heldRSSFeedIDs.insert(corruptOnlyFeed.id)
+    state.restoreSafetyHold.save(to: defaults)
+
+    #expect(state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!state.restoreSafetyHold.hasPendingRSSFeedURLReentry(corruptOnlyFeed.id))
+    #expect(state.releasableRestoredRSSFeedIDs == [corruptOnlyFeed.id])
+
+    // Global enable releases only the feed without pending URL reentry.
+    state.releaseAllRestoredRSSFeedsHold()
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(corruptOnlyFeed.id))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!state.canPollRSSFeed(id: feedID))
+
+    // Single release and summary dismissal must also refuse to clear the URL hold.
+    state.releaseRestoredRSSFeedHold(id: feedID)
+    state.dismissRestoreSafetyHoldSummaryIfCleared()
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(state.restoreSafetyHold.hasAnyActiveHold)
+
+    // Saving unrelated metadata with blank URL keeps the hold intact.
+    if let feed = state.rssFeeds.first(where: { $0.id == feedID }) {
+      var renamed = feed
+      renamed.name = "Shared Tracker Renamed"
+      #expect(state.saveRSSFeed(renamed, rawURL: ""))
+      try await waitForPendingRSSWrites(state, feedID: feedID)
+    }
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Relaunch preserves hold and blocks polling (zero HTTP requests).
+    let relaunched = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: profileCreds,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: rssFileURL,
+      backupStorage: backupStorage
+    )
+    defer { relaunched.stopPolling() }
+    await relaunched.waitForInitialRSSLoad()
+    relaunched.connectionState = .connected
+    relaunched.ptSafeModeEnabled = true
+
+    #expect(relaunched.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(await relaunched.pollRSSFeed(id: feedID) == nil)
+    await relaunched.pollAllEnabledRSSFeeds(dueOnly: false)
+    #expect(await rssTransport.requestedURLStrings().isEmpty)
+    #expect(await rpcTransport.torrentAddCount() == 0)
+
+    // A failed URL replacement keeps the hold active.
+    let feedForEdit = try #require(relaunched.rssFeeds.first(where: { $0.id == feedID }))
+    rssCreds.setForcedSaveError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    #expect(relaunched.saveRSSFeed(feedForEdit, rawURL: urlA))
+    try await waitForFailedRSSWrite(relaunched)
+    rssCreds.setForcedSaveError(nil)
+    #expect(relaunched.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+
+    // Re-entering account A's URL commits and releases the hold while preserving seen keys.
+    #expect(relaunched.saveRSSFeed(feedForEdit, rawURL: urlA))
+    try await waitForPendingRSSWrites(relaunched, feedID: feedID)
+    #expect(!relaunched.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(!relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!relaunched.restoreSafetyHold.hasAnyActiveHold)
+    let afterReentry = try #require(relaunched.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(afterReentry.seenItemKeys.contains("already-seen-1"))
+    #expect(!afterReentry.hasCompletedInitialBaseline)
+
+    // First poll establishes baseline from account A (zero adds), preserving seen keys.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (id: "a-base", title: "AccountA.Baseline", hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+      ]),
+      forPasskey: secretA
+    )
+    let poll1 = try #require(await relaunched.pollRSSFeed(id: feedID))
+    #expect(poll1.addedCount == 0)
+    #expect(await rpcTransport.torrentAddCount() == 0)
+    let afterPoll1 = try #require(relaunched.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(afterPoll1.seenItemKeys.contains("already-seen-1"))
+    #expect(afterPoll1.seenItemKeys.count == 2)
+    #expect(afterPoll1.hasCompletedInitialBaseline)
+
+    // Second poll after baseline auto-adds new item from account A under A's rule.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (
+          id: "a-base", title: "AccountA.Baseline", hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ),
+        (id: "a-new", title: "AccountA.New.Item", hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+      ]),
+      forPasskey: secretA
+    )
+    let poll2 = try #require(await relaunched.pollRSSFeed(id: feedID))
+    #expect(poll2.addedCount == 1)
+    #expect(await rpcTransport.torrentAddCount() == 1)
+    let requested = await rssTransport.requestedURLStrings()
+    #expect(requested.allSatisfy { $0.contains(secretA) && !$0.contains(secretB) })
+
+    // Neither secret may appear in persisted hold, feed metadata, or notices.
+    let encodedFeeds = String(
+      decoding: try JSONEncoder().encode(relaunched.rssFeeds), as: UTF8.self)
+    let encodedHold = String(
+      decoding: try JSONEncoder().encode(relaunched.restoreSafetyHold), as: UTF8.self
+    )
+    let combined = encodedFeeds + encodedHold + (relaunched.actionNotice?.message ?? "")
+    #expect(!combined.contains(secretA))
+    #expect(!combined.contains(secretB))
+  }
+
+  @Test("Same-UUID two-passkey RSS restore requires matching source verification to keep local URL")
+  func sameUUIDTwoPasskeyRSSRestoreExplicitVerificationFlow() async throws {
+    let tempDir = try makeTempDir("rss-493-verify")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-verify")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let secretA = "PASSKEY_ACCOUNT_A_55667788"
+    let secretB = "PASSKEY_ACCOUNT_B_11223344"
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+
+    let (state, _, _, _, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "verify",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: secretA,
+      secretB: secretB,
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults
+    )
+    defer { state.stopPolling() }
+
+    // Inspecting returns redacted preview + SHA-256 fingerprint without leaking secrets.
+    let verification = try state.loadRSSFeedSourceVerification(for: feedID)
+    #expect(!verification.redactedURLPreview.contains(secretA))
+    #expect(!verification.redactedURLPreview.contains(secretB))
+    #expect(!verification.fingerprint.contains(secretA))
+    #expect(!verification.fingerprint.contains(secretB))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Wrong fingerprint fails closed and keeps the hold active.
+    #expect(!state.confirmRestoredRSSFeedSource(id: feedID, expectedFingerprint: "deadbeef"))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Missing or unreadable URL fails closed.
+    rssCreds.setForcedLoadError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed),
+      for: feedID
+    )
+    #expect(
+      !state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    rssCreds.setForcedLoadError(nil, for: feedID)
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Confirming with matching fingerprint releases the hold and preserves seen keys.
+    #expect(
+      state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(!state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    let confirmedFeed = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(confirmedFeed.seenItemKeys.contains("already-seen-1"))
+    #expect(!confirmedFeed.hasCompletedInitialBaseline)
+
+    // Poll 1 baselines from local account B (0 adds), preserving seen keys.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (
+          id: "b-base", title: "AccountA.FromB.Base",
+          hash: "cccccccccccccccccccccccccccccccccccccccc"
+        )
+      ]),
+      forPasskey: secretB
+    )
+    let poll1Result = await state.pollRSSFeed(id: feedID)
+    let canPoll1 = state.canPollRSSFeed(id: feedID)
+    let isHeld1 = state.restoreSafetyHold.isRSSFeedHeld(feedID)
+    let profileHeld1 = state.restoreSafetyHold.isProfileHeld(state.selectedProfileID)
+    let notice1 = state.actionNotice?.message ?? "nil"
+    let err1 = state.rssFeeds.first(where: { $0.id == feedID })?.lastErrorMessage ?? "nil"
+    let poll1Diag =
+      "canPoll=\(canPoll1) held=\(isHeld1) profileHeld=\(profileHeld1) "
+      + "notice=\(notice1) err=\(err1)"
+    let poll1 = try #require(poll1Result, Comment(rawValue: poll1Diag))
+    #expect(poll1.addedCount == 0)
+    #expect(await rpcTransport.torrentAddCount() == 0)
+    let afterPoll1 = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(afterPoll1.seenItemKeys.contains("already-seen-1"))
+    #expect(afterPoll1.seenItemKeys.count == 2)
+    #expect(afterPoll1.hasCompletedInitialBaseline)
+
+    // Poll 2 auto-adds new item from local account B matching restored rule A.
+    await rssTransport.setFeedXML(
+      makeIssue493RSSXML(items: [
+        (
+          id: "b-base", title: "AccountA.FromB.Base",
+          hash: "cccccccccccccccccccccccccccccccccccccccc"
+        ),
+        (
+          id: "b-new", title: "AccountA.FromB.New", hash: "dddddddddddddddddddddddddddddddddddddddd"
+        ),
+      ]),
+      forPasskey: secretB
+    )
+    let poll2 = try #require(await state.pollRSSFeed(id: feedID))
+    #expect(poll2.addedCount == 1)
+    #expect(await rpcTransport.torrentAddCount() == 1)
+    let requested = await rssTransport.requestedURLStrings()
+    #expect(requested.allSatisfy { $0.contains(secretB) && !$0.contains(secretA) })
+
+    // Neither secret may appear in persisted hold, feed metadata, or notices.
+    let encodedFeeds = String(decoding: try JSONEncoder().encode(state.rssFeeds), as: UTF8.self)
+    let encodedHold = String(
+      decoding: try JSONEncoder().encode(state.restoreSafetyHold), as: UTF8.self
+    )
+    let combined = encodedFeeds + encodedHold + (state.actionNotice?.message ?? "")
+    #expect(!combined.contains(secretA))
+    #expect(!combined.contains(secretB))
+  }
+
+  @Test("Held restored RSS feed blocks preview fetch, mark-all-seen, and invalid confirmations")
+  func heldRestoredRSSFeedGuardsAndForcedRebaseline() async throws {
+    let tempDir = try makeTempDir("rss-493-guards")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-guards")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let secretA = "PASSKEY_ACCOUNT_A_guard111"
+    let secretB = "PASSKEY_ACCOUNT_B_guard222"
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+
+    let (state, _, _, urlA, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "guards",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: secretA,
+      secretB: secretB,
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults
+    )
+    defer { state.stopPolling() }
+
+    // testFetchRSSFeed must not send the unverified local passkey over HTTP.
+    let previewItems = await state.testFetchRSSFeed(id: feedID)
+    #expect(previewItems.isEmpty)
+    #expect(await rssTransport.requestedURLStrings().isEmpty)
+
+    // markAllRSSItemsSeen must not flip hasCompletedInitialBaseline while held.
+    state.rssPreviewItemsByFeedID[feedID] = [
+      RSSFeedItem(
+        id: "unverified-item",
+        title: "Unverified Item",
+        downloadURL: "https://tracker.example/dl/1.torrent",
+        sizeBytes: 1024,
+        publishedAt: nil
+      )
+    ]
+    state.markAllRSSItemsSeen(forFeedID: feedID)
+    let afterMark = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(!afterMark.hasCompletedInitialBaseline)
+    #expect(afterMark.seenItemKeys == ["already-seen-1"])
+
+    // Empty fingerprint fails closed.
+    let verification = try state.loadRSSFeedSourceVerification(for: feedID)
+    #expect(!state.confirmRestoredRSSFeedSource(id: feedID, expectedFingerprint: ""))
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Corrupt hold fails closed even with a matching fingerprint.
+    state.restoreSafetyHold.holdAllAfterCorruptState = true
+    #expect(
+      !state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    state.restoreSafetyHold.holdAllAfterCorruptState = false
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Pending/suspended URL replacement fails closed even with a matching fingerprint.
+    state.pendingRSSURLChanges[feedID] = RSSFeedStore.URLChange(replacement: urlA)
+    #expect(
+      !state.confirmRestoredRSSFeedSource(
+        id: feedID, expectedFingerprint: verification.fingerprint
+      )
+    )
+    state.pendingRSSURLChanges.removeValue(forKey: feedID)
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+
+    // Replacing a passkey on a held restored feed forces re-baseline even if baseline was true.
+    guard let idx = state.rssFeeds.firstIndex(where: { $0.id == feedID }) else {
+      Issue.record("Missing restored feed")
+      return
+    }
+    state.rssFeeds[idx].hasCompletedInitialBaseline = true
+    state.rssFeeds[idx].lastFetchedAt = Date()
+    state.rssFeeds[idx].lastErrorMessage = "stale"
+    #expect(state.saveRSSFeed(state.rssFeeds[idx], rawURL: urlA))
+    try await waitForPendingRSSWrites(state, feedID: feedID)
+    let afterReplace = try #require(state.rssFeeds.first(where: { $0.id == feedID }))
+    #expect(!afterReplace.hasCompletedInitialBaseline)
+    #expect(afterReplace.lastFetchedAt == nil)
+    #expect(afterReplace.lastErrorMessage == nil)
+    #expect(afterReplace.seenItemKeys == ["already-seen-1"])
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(feedID))
+  }
+
+  @Test("Deleting a held RSS feed clears its hold when metadata persists despite Keychain failure")
+  func deletingHeldRSSFeedClearsHoldAndPrunesOrphansOnRelaunch() async throws {
+    let tempDir = try makeTempDir("rss-493-delete")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "rss-493-delete")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let feedID = UUID()
+    let profileCreds = InMemoryCredentialStore()
+    let rssCreds = InMemoryCredentialStore()
+    let rssTransport = Issue493RSSHTTPTransport()
+    let rpcTransport = Issue493RPCTransport()
+
+    let (state, backupStorage, rssFileURL, _, _) = try await makeRestoredTwoPasskeyFeedFixture(
+      scope: "delete",
+      tempDir: tempDir,
+      feedID: feedID,
+      secretA: "PASSKEY_ACCOUNT_A_del11111",
+      secretB: "PASSKEY_ACCOUNT_B_del22222",
+      profileCreds: profileCreds,
+      rssCreds: rssCreds,
+      rssTransport: rssTransport,
+      rpcTransport: rpcTransport,
+      defaults: defaults
+    )
+    defer { state.stopPolling() }
+
+    #expect(state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+
+    // Force Keychain delete failure after JSON metadata without the feed is published.
+    rssCreds.setForcedDeleteError(
+      KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    )
+    state.deleteRSSFeed(id: feedID)
+    try await waitForFailedRSSWrite(state)
+    rssCreds.setForcedDeleteError(nil)
+
+    #expect(state.rssFeeds.isEmpty)
+    #expect(!state.restoreSafetyHold.isRSSFeedHeld(feedID))
+    #expect(!state.restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID))
+    #expect(!state.restoreSafetyHold.hasAnyActiveHold)
+
+    // Also verify relaunch prunes an orphaned .rssFeedURL hold when the JSON loads cleanly.
+    let orphanID = UUID()
+    RestoreSafetyHoldState(
+      heldRSSFeedIDs: [orphanID],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(kind: .rssFeedURL, targetID: orphanID, displayName: "Orphan")
+      ]
+    ).save(to: defaults)
+    let relaunched = AppState(
+      transport: rpcTransport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: profileCreds,
+      rssCredentialStore: rssCreds,
+      rssHTTPTransport: rssTransport,
+      rssFileURL: rssFileURL,
+      backupStorage: backupStorage
+    )
+    defer { relaunched.stopPolling() }
+    await relaunched.waitForInitialRSSLoad()
+    #expect(!relaunched.restoreSafetyHold.hasPendingRSSFeedURLReentry(orphanID))
+    #expect(!relaunched.restoreSafetyHold.heldRSSFeedIDs.contains(orphanID))
+    #expect(!relaunched.restoreSafetyHold.hasAnyActiveHold)
   }
 }

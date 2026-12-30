@@ -1,0 +1,586 @@
+import Foundation
+import PurePTCore
+
+extension AppState {
+  // MARK: - Multi-Address Endpoint Management (#332)
+
+  /// Resolves the effective backend profile targeting the active endpoint and credential policy.
+  func effectiveConnectionProfile(for profile: ServerProfile) -> ServerProfile {
+    let endpoint = profile.activeEndpoint
+    let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+      for: profile,
+      to: endpoint
+    )
+    return profile.profile(using: endpoint, includeStoredCredentials: sendCredentials)
+  }
+
+  /// Active redacted display address for `profileID`.
+  func activeDisplayAddress(for profileID: UUID) -> String {
+    guard let profile = profilesByID[profileID] ?? profiles.first(where: { $0.id == profileID })
+    else {
+      return ""
+    }
+    return SensitiveTextRedactor.redactSensitiveText(profile.activeDisplayAddress)
+  }
+
+  /// Returns stored connection records keyed by endpoint UUID for `profileID`.
+  func endpointRecords(for profileID: UUID) -> [UUID: ServerEndpointConnectionRecord] {
+    endpointRecordsByProfileID[profileID] ?? [:]
+  }
+
+  /// Returns the pending identity confirmation request for `profileID`, if any.
+  func pendingEndpointConfirmation(for profileID: UUID) -> ServerEndpointSwitchConfirmationRequest?
+  {
+    pendingEndpointConfirmations[profileID]
+  }
+
+  /// Records a connection outcome for one endpoint without exposing secrets.
+  func recordEndpointConnection(
+    _ record: ServerEndpointConnectionRecord,
+    for profileID: UUID
+  ) {
+    var profileRecords = endpointRecordsByProfileID[profileID] ?? [:]
+    profileRecords[record.endpointID] = record
+    endpointRecordsByProfileID[profileID] = profileRecords
+  }
+
+  /// Adds a normalized, deduplicated alternative endpoint to `profileID`.
+  ///
+  /// New alternatives always start unapproved with credential forwarding disabled until reviewed.
+  @discardableResult
+  func addAlternativeEndpoint(
+    _ rawEndpoint: ServerEndpoint,
+    for profileID: UUID
+  ) -> Bool {
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+    let profile = profiles[index]
+    var candidate = ServerEndpointNormalizer.normalized(rawEndpoint, engine: profile.engine)
+    guard !candidate.host.isEmpty, (1...65535).contains(candidate.port),
+      candidate.rpcURL(for: profile.engine) != nil
+    else {
+      return false
+    }
+    // Fail-closed: new alternative endpoints always require explicit review and approval.
+    candidate.isApproved = false
+    candidate.allowStoredCredentials = false
+
+    let primaryKey = profile.primaryEndpoint.normalizedEndpointKey(for: profile.engine)
+    let candidateKey = candidate.normalizedEndpointKey(for: profile.engine)
+    guard candidateKey != primaryKey else { return false }
+    guard
+      !profile.alternativeEndpoints.contains(where: {
+        $0.normalizedEndpointKey(for: profile.engine) == candidateKey
+      })
+    else {
+      return false
+    }
+
+    var updated = profile
+    updated.alternativeEndpoints.append(candidate)
+    profiles[index] = updated
+    reconcileFleetMonitor()
+    return true
+  }
+
+  /// Removes an alternative endpoint from `profileID` and falls back to primary if active.
+  func removeAlternativeEndpoint(id endpointID: UUID, for profileID: UUID) {
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }) else { return }
+    var updated = profiles[index]
+    let wasActive = updated.activeEndpointID == endpointID
+    updated.alternativeEndpoints.removeAll { $0.id == endpointID }
+    if wasActive {
+      updated.activeEndpointID = nil
+    }
+    endpointRecordsByProfileID[profileID]?.removeValue(forKey: endpointID)
+    if pendingEndpointConfirmations[profileID]?.candidateEndpoint.id == endpointID {
+      pendingEndpointConfirmations.removeValue(forKey: profileID)
+    }
+    profiles[index] = updated
+    if wasActive && profileID == selectedProfileID {
+      switchSelectedProfileEndpoint(to: updated.primaryEndpoint, verifiedIdentity: nil)
+    }
+    reconcileFleetMonitor()
+  }
+
+  /// Reorders an alternative endpoint up or down within the profile's priority list.
+  func moveAlternativeEndpoint(id endpointID: UUID, moveUp: Bool, for profileID: UUID) {
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }),
+      let currentPos = profiles[index].alternativeEndpoints.firstIndex(where: {
+        $0.id == endpointID
+      })
+    else {
+      return
+    }
+    let destination = moveUp ? currentPos - 1 : currentPos + 1
+    guard profiles[index].alternativeEndpoints.indices.contains(destination) else { return }
+    var updated = profiles[index]
+    let element = updated.alternativeEndpoints.remove(at: currentPos)
+    updated.alternativeEndpoints.insert(element, at: destination)
+    profiles[index] = updated
+    reconcileFleetMonitor()
+  }
+
+  /// Enables or disables an alternative endpoint without deleting it.
+  func setAlternativeEndpointEnabled(
+    _ enabled: Bool,
+    endpointID: UUID,
+    for profileID: UUID
+  ) {
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }),
+      let altIndex = profiles[index].alternativeEndpoints.firstIndex(where: {
+        $0.id == endpointID
+      })
+    else {
+      return
+    }
+    var updated = profiles[index]
+    updated.alternativeEndpoints[altIndex].isEnabled = enabled
+    let shouldRevertToPrimary = !enabled && updated.activeEndpointID == endpointID
+    if shouldRevertToPrimary {
+      updated.activeEndpointID = nil
+    }
+    profiles[index] = updated
+    if shouldRevertToPrimary && profileID == selectedProfileID {
+      switchSelectedProfileEndpoint(to: updated.primaryEndpoint, verifiedIdentity: nil)
+    }
+    reconcileFleetMonitor()
+  }
+
+  /// Approves or revokes approval for an alternative endpoint, scoping credential forwarding.
+  func setAlternativeEndpointApproval(
+    _ approved: Bool,
+    allowStoredCredentials: Bool = false,
+    endpointID: UUID,
+    for profileID: UUID
+  ) {
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }),
+      let altIndex = profiles[index].alternativeEndpoints.firstIndex(where: {
+        $0.id == endpointID
+      })
+    else {
+      return
+    }
+    var updated = profiles[index]
+    let previousAllowCreds = updated.alternativeEndpoints[altIndex].allowStoredCredentials
+    let nextAllowCreds = approved && allowStoredCredentials
+    updated.alternativeEndpoints[altIndex].isApproved = approved
+    updated.alternativeEndpoints[altIndex].allowStoredCredentials = nextAllowCreds
+    let wasActive = updated.activeEndpointID == endpointID
+    let shouldRevertToPrimary = !approved && wasActive
+    let shouldRebuildActive =
+      approved && wasActive && previousAllowCreds != nextAllowCreds
+    if shouldRevertToPrimary {
+      updated.activeEndpointID = nil
+    }
+    profiles[index] = updated
+    if profileID == selectedProfileID {
+      if shouldRevertToPrimary {
+        switchSelectedProfileEndpoint(to: updated.primaryEndpoint, verifiedIdentity: nil)
+      } else if shouldRebuildActive {
+        switchSelectedProfileEndpoint(
+          to: updated.alternativeEndpoints[altIndex],
+          verifiedIdentity: serverIdentitiesByProfileID[profileID]
+        )
+      }
+    }
+    reconcileFleetMonitor()
+  }
+
+  /// Performs a read-only probe of one endpoint and records its redacted result.
+  @discardableResult
+  func testEndpoint(
+    _ endpoint: ServerEndpoint,
+    for profileID: UUID,
+    includeStoredCredentials: Bool? = nil
+  ) async -> ServerEndpointConnectionRecord {
+    guard let profile = profilesByID[profileID] ?? profiles.first(where: { $0.id == profileID })
+    else {
+      return ServerEndpointConnectionRecord(
+        endpointID: endpoint.id,
+        displayAddress: endpoint.displayAddress,
+        succeeded: false,
+        timestamp: nowProvider(),
+        redactedMessage: L10n.string("Server profile not found."),
+        failureKind: .other
+      )
+    }
+    isProbingEndpointsForProfileID.insert(profileID)
+    defer { isProbingEndpointsForProfileID.remove(profileID) }
+
+    let transport = rpcTransport
+    let outcome = await EndpointFailoverCoordinator.probeEndpoint(
+      endpoint,
+      for: profile,
+      includeStoredCredentials: includeStoredCredentials,
+      timeout: endpointFailoverPolicy.probeTimeout,
+      nowProvider: nowProvider,
+      backendFactory: { probeProfile in
+        TorrentBackendFactory.makeBackend(profile: probeProfile, transport: transport)
+      }
+    )
+    recordEndpointConnection(outcome.record, for: profileID)
+    return outcome.record
+  }
+
+  /// Refreshes cached endpoint records and pending confirmation state from `FleetMonitor`.
+  func syncFleetEndpointState(for profileID: UUID) async {
+    guard profileID != selectedProfileID else { return }
+    let records = await fleetMonitor.endpointRecords(for: profileID)
+    if !records.isEmpty {
+      var merged = endpointRecordsByProfileID[profileID] ?? [:]
+      for (id, record) in records {
+        if let existing = merged[id], existing.timestamp > record.timestamp {
+          continue
+        }
+        merged[id] = record
+      }
+      endpointRecordsByProfileID[profileID] = merged
+    }
+    if let pending = await fleetMonitor.pendingEndpointConfirmation(for: profileID) {
+      pendingEndpointConfirmations[profileID] = pending
+    } else {
+      pendingEndpointConfirmations.removeValue(forKey: profileID)
+    }
+  }
+
+  /// Manually retries connection for `profileID`, probing the active endpoint first.
+  func retryEndpointConnection(for profileID: UUID) async {
+    guard !restoreSafetyHold.isProfileHeld(profileID) else {
+      connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+      return
+    }
+    guard serverCredentialFailures[profileID] == nil else {
+      if let failure = serverCredentialFailures[profileID], profileID == selectedProfileID {
+        connectionState = .disconnected(failure.redactedMessage)
+      }
+      return
+    }
+    guard let profile = profilesByID[profileID] ?? profiles.first(where: { $0.id == profileID })
+    else {
+      return
+    }
+    if profileID == selectedProfileID {
+      if serverIdentitiesByProfileID[profile.id] == nil {
+        await refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+      } else if profile.hasApprovedAlternativeEndpoints {
+        let outcome = await runActiveServerFailover(
+          from: profile,
+          currentEndpoint: profile.activeEndpoint,
+          epoch: connectionEpoch,
+          refreshGen: refreshGeneration,
+          includeCurrentEndpoint: true,
+          prioritizeCurrentEndpoint: true,
+          allowWhilePendingConfirmation: true
+        )
+        if outcome == .notSwitched || outcome == .alreadyProbing {
+          await refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+        }
+      } else {
+        refreshNow()
+      }
+      return
+    }
+    guard profile.fleetMonitoringEnabled else { return }
+    _ = await fleetMonitor.pollProfileOnce(profile, forceSessionFetch: true)
+    await syncFleetEndpointState(for: profileID)
+  }
+
+  /// Confirms switching to a pending endpoint whose server identity required user review.
+  func confirmPendingEndpointSwitch(for profileID: UUID) {
+    guard !restoreSafetyHold.isProfileHeld(profileID) else {
+      if profileID == selectedProfileID {
+        connectionState = .disconnected(
+          L10n.string("Paused after restore. Review connection settings before reconnecting.")
+        )
+      }
+      return
+    }
+    guard let request = pendingEndpointConfirmations.removeValue(forKey: profileID) else {
+      return
+    }
+    guard let index = profiles.firstIndex(where: { $0.id == profileID }) else { return }
+    let profile = profiles[index]
+    let isPrimary = request.candidateEndpoint.id == profile.primaryEndpoint.id
+    guard
+      isPrimary
+        || profile.alternativeEndpoints.contains(where: {
+          $0.id == request.candidateEndpoint.id && $0.isEnabled && $0.isApproved
+        })
+    else {
+      return
+    }
+    if profileID == selectedProfileID {
+      var updated = profile
+      updated.activeEndpointID = isPrimary ? nil : request.candidateEndpoint.id
+      profiles[index] = updated
+      switchSelectedProfileEndpoint(
+        to: request.candidateEndpoint,
+        verifiedIdentity: request.candidateIdentity
+      )
+    } else if profile.fleetMonitoringEnabled {
+      Task { [weak self] in
+        guard let self else { return }
+        if let update = await self.fleetMonitor.confirmPendingEndpointSwitch(for: profileID) {
+          self.applyBackgroundFleetSnapshotUpdate(update)
+        }
+        await self.syncFleetEndpointState(for: profileID)
+      }
+    }
+    reconcileFleetMonitor()
+  }
+
+  /// Dismisses a pending endpoint identity confirmation request without switching addresses.
+  func dismissPendingEndpointSwitch(for profileID: UUID) {
+    pendingEndpointConfirmations.removeValue(forKey: profileID)
+    if profileID != selectedProfileID {
+      Task { [weak self] in
+        await self?.fleetMonitor.dismissPendingEndpointSwitch(for: profileID)
+      }
+    }
+  }
+
+  /// Outcome indicator for active-server failover invoked from `refresh`.
+  enum ActiveFailoverHandlingResult: Equatable {
+    case switched
+    case needsConfirmation
+    case stopped
+    case notSwitched
+    case alreadyProbing
+    case cancelled
+  }
+
+  /// Runs bounded read-only failover for the selected profile on transport failure.
+  func runActiveServerFailover(
+    from profile: ServerProfile,
+    currentEndpoint: ServerEndpoint,
+    epoch: Int,
+    refreshGen: UInt64,
+    includeCurrentEndpoint: Bool = false,
+    prioritizeCurrentEndpoint: Bool = false,
+    allowWhilePendingConfirmation: Bool = false
+  ) async -> ActiveFailoverHandlingResult {
+    guard !restoreSafetyHold.isProfileHeld(profile.id) else { return .stopped }
+    guard profile.hasApprovedAlternativeEndpoints else { return .notSwitched }
+    if !allowWhilePendingConfirmation && pendingEndpointConfirmations[profile.id] != nil {
+      return .needsConfirmation
+    }
+    guard !isProbingEndpointsForProfileID.contains(profile.id) else { return .alreadyProbing }
+
+    isProbingEndpointsForProfileID.insert(profile.id)
+    defer { isProbingEndpointsForProfileID.remove(profile.id) }
+
+    let baseline = serverIdentitiesByProfileID[profile.id]
+    let policy = endpointFailoverPolicy
+    let sleepFn = endpointFailoverSleepHandler
+    let nowFn = nowProvider
+    let transport = rpcTransport
+
+    let outcome = await EndpointFailoverCoordinator.attemptFailover(
+      profile: profile,
+      currentEndpoint: currentEndpoint,
+      baselineIdentity: baseline,
+      policy: policy,
+      includeCurrentEndpoint: includeCurrentEndpoint,
+      prioritizeCurrentEndpoint: prioritizeCurrentEndpoint,
+      sleepHandler: sleepFn,
+      isCurrent: { @MainActor [weak self] in
+        guard let self else { return false }
+        return self.connectionEpoch == epoch
+          && self.refreshGeneration == refreshGen
+          && self.selectedProfileID == profile.id
+      },
+      nowProvider: nowFn,
+      backendFactory: { probeProfile in
+        TorrentBackendFactory.makeBackend(profile: probeProfile, transport: transport)
+      }
+    )
+
+    guard !Task.isCancelled,
+      epoch == connectionEpoch,
+      refreshGen == refreshGeneration,
+      selectedProfileID == profile.id
+    else {
+      return .cancelled
+    }
+
+    switch outcome {
+    case .switched(let endpoint, _, _, let identity, _, let records):
+      for record in records {
+        recordEndpointConnection(record, for: profile.id)
+      }
+      pendingEndpointConfirmations.removeValue(forKey: profile.id)
+      if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+        let isPrimary = endpoint.id == profiles[index].primaryEndpoint.id
+        var updated = profiles[index]
+        updated.activeEndpointID = isPrimary ? nil : endpoint.id
+        profiles[index] = updated
+      }
+      switchSelectedProfileEndpoint(to: endpoint, verifiedIdentity: identity)
+      reconcileFleetMonitor()
+      return .switched
+
+    case .needsConfirmation(let request, let records):
+      for record in records {
+        recordEndpointConnection(record, for: profile.id)
+      }
+      pendingEndpointConfirmations[profile.id] = request
+      let redactedReason = SensitiveTextRedactor.redactSensitiveText(request.reason)
+      sessionConfig = nil
+      sessionStats = nil
+      resetPortReachability()
+      connectionState = .disconnected(redactedReason)
+      syncDockTile()
+      publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: redactedReason)
+      let disconnectPayload = notificationTracker.recordDisconnected(
+        profileName: profile.name,
+        address: currentEndpoint.displayAddress,
+        errorMessage: redactedReason,
+        settings: notificationSettings
+      )
+      if let disconnectPayload {
+        await deliverNotifications([disconnectPayload])
+      }
+      return .needsConfirmation
+
+    case .stopped(_, _, let redactedMessage, let records):
+      for record in records {
+        recordEndpointConnection(record, for: profile.id)
+      }
+      sessionConfig = nil
+      sessionStats = nil
+      resetPortReachability()
+      connectionState = .disconnected(redactedMessage)
+      syncDockTile()
+      publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: redactedMessage)
+      let disconnectPayload = notificationTracker.recordDisconnected(
+        profileName: profile.name,
+        address: currentEndpoint.displayAddress,
+        errorMessage: redactedMessage,
+        settings: notificationSettings
+      )
+      if let disconnectPayload {
+        await deliverNotifications([disconnectPayload])
+      }
+      return .stopped
+
+    case .exhausted(let records):
+      for record in records {
+        recordEndpointConnection(record, for: profile.id)
+      }
+      return .notSwitched
+
+    case .cancelled:
+      return .cancelled
+    }
+  }
+
+  /// Switches the selected profile's active endpoint while keeping history, notifications, and
+  /// Fleet identity continuous.
+  ///
+  /// Invalidates in-flight RPCs, session cookies/IDs, and caches; re-establishes backend binding;
+  /// verifies PT Safe Mode before writes; and triggers a fresh full data sync.
+  func switchSelectedProfileEndpoint(
+    to endpoint: ServerEndpoint,
+    verifiedIdentity: ServerIdentitySnapshot?
+  ) {
+    let nextEpoch = rpcExecutor.advanceConnectionEpoch()
+    activeQBitSyncCount = 0
+    sessionConfigGeneration += 1
+    refreshGeneration += 1
+    pollingTask?.cancel()
+    pollingTask = nil
+    profileSwitchTask?.cancel()
+    profileSwitchTask = nil
+    profileMetadataSyncTask?.cancel()
+    profileMetadataSyncTask = nil
+    clearInFlightActionsAndOverlays()
+    cancelInFlightInspectorDetailsRefresh()
+    clearInspectorDetailCaches()
+    hasCompletedFullTorrentSync = false
+    deltaTicksSinceFullSync = 0
+    pendingForceFullSync = true
+    pendingForceSessionFetch = true
+    lastSuccessfulSyncAt = nil
+    lastSyncedSessionState = nil
+    sessionConfig = nil
+    sessionStats = nil
+    pollingBackoff.reset()
+    currentBackoffDelay = nil
+    resetPortReachability()
+
+    if restoreSafetyHold.isProfileHeld(selectedProfileID) {
+      connectionState = .disconnected(
+        L10n.string("Paused after restore. Review connection settings before reconnecting.")
+      )
+      syncFleetTelemetryCaches()
+      syncDockTile()
+      publishWidgetSnapshotIfNeeded(forceImmediate: true)
+      return
+    }
+
+    if let verifiedIdentity {
+      serverIdentitiesByProfileID[selectedProfileID] = verifiedIdentity
+    }
+
+    // Preserve transferHistory, notificationTracker baseline, pushEventTracker, and Fleet ID.
+    let oldClient = client
+    let activeProfile = selectedProfile
+    let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+      for: activeProfile,
+      to: endpoint
+    )
+    let targetProfile = activeProfile.profile(
+      using: endpoint,
+      includeStoredCredentials: sendCredentials
+    )
+    client = makeBackend(for: targetProfile)
+    connectionState = .connecting
+    syncFleetTelemetryCaches()
+    syncDockTile()
+    publishWidgetSnapshotIfNeeded(forceImmediate: true)
+
+    let activeID = activeProfile.id
+    let ptSafeRequired = ptSafeModeEnabled
+    let shouldRestartPolling = isPollingDesired
+    profileSwitchTask = Task { [weak self] in
+      await oldClient.clearSession()
+      guard let self, !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
+      guard await self.syncClientProfileIfNeeded(for: nextEpoch) else { return }
+      guard !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
+      // Re-verify PT Safe Mode before any writes or pending auto-adds are permitted.
+      if ptSafeRequired {
+        do {
+          let verifiedSession = try await self.withBoundClient(for: nextEpoch) { boundClient in
+            try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: boundClient)
+          }
+          guard !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
+          self.sessionConfig = verifiedSession
+        } catch {
+          guard !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
+          let rawMessage =
+            (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+          let redacted = SensitiveTextRedactor.redactSensitiveText(rawMessage)
+          self.sessionConfig = nil
+          self.connectionState = .disconnected(redacted)
+          self.syncDockTile()
+          self.publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: redacted)
+          return
+        }
+      }
+      if self.selectedProfileID == activeID {
+        if shouldRestartPolling {
+          self.profileSwitchTask = nil
+          self.startPolling(initialManualRefresh: false)
+        } else {
+          _ = await self.performRefresh(
+            forceSessionFetch: true,
+            forceFullSync: true,
+            isManual: false
+          )
+        }
+      }
+    }
+  }
+}

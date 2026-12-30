@@ -137,6 +137,76 @@ struct GeneralSettingsTab: View {
         Toggle("Confirm before removing torrents", isOn: $state.confirmBeforeDelete)
       }
 
+      Section(L10n.string("Operation History")) {
+        HStack {
+          Text(
+            L10n.format(
+              "%lld records retained",
+              appState.batchOperationRecords.count
+            )
+          )
+          .font(.callout)
+          Spacer()
+          if appState.pendingBatchReconciliationCount > 0 {
+            Text(
+              L10n.format(
+                "%lld pending",
+                appState.pendingBatchReconciliationCount
+              )
+            )
+            .font(.caption)
+            .foregroundStyle(.orange)
+          }
+          Button(L10n.string("Open History…")) {
+            appState.openBatchHistorySheet()
+          }
+          .controlSize(.small)
+        }
+
+        Picker(
+          L10n.string("Max Entries"),
+          selection: Binding(
+            get: { appState.batchHistoryRetention.maxRecords },
+            set: { newValue in
+              var policy = appState.batchHistoryRetention
+              policy.maxRecords = newValue
+              appState.updateBatchHistoryRetention(policy)
+            }
+          )
+        ) {
+          Text(L10n.format("%lld entries", 50)).tag(50)
+          Text(L10n.format("%lld entries", 200)).tag(200)
+          Text(L10n.format("%lld entries", 500)).tag(500)
+          Text(L10n.format("%lld entries", 1_000)).tag(1_000)
+        }
+
+        Picker(
+          L10n.string("Keep For"),
+          selection: Binding(
+            get: { appState.batchHistoryRetention.maxAgeDays },
+            set: { newValue in
+              var policy = appState.batchHistoryRetention
+              policy.maxAgeDays = newValue
+              appState.updateBatchHistoryRetention(policy)
+            }
+          )
+        ) {
+          Text(L10n.format("%lld days", 7)).tag(7)
+          Text(L10n.format("%lld days", 30)).tag(30)
+          Text(L10n.format("%lld days", 90)).tag(90)
+          Text(L10n.format("%lld days", 365)).tag(365)
+        }
+
+        Text(
+          L10n.string(
+            "Bounded local log of batch outcomes. Raw RPC data, paths, URLs, tokens, "
+              + "credentials, and torrent names are excluded."
+          )
+        )
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      }
+
       BackupSettingsSection()
 
       Section("Startup & Setup") {

@@ -29,6 +29,8 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
   public var engine: EngineKind
   /// Whether a password/credential existed at capture time (requiring re-entry on restore).
   public var hadStoredCredential: Bool
+  /// Ordered alternative endpoints (including disabled entries), or `nil` in v2.5 archives.
+  public var alternativeEndpoints: [ServerEndpoint]?
 
   /// Creates a secret-free backup representation of a `ServerProfile`.
   public init(
@@ -44,7 +46,8 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
     remotePathMappings: [RemotePathMapping],
     fleetMonitoringEnabled: Bool,
     engine: EngineKind,
-    hadStoredCredential: Bool
+    hadStoredCredential: Bool,
+    alternativeEndpoints: [ServerEndpoint]? = nil
   ) {
     self.id = id
     self.name = name
@@ -59,6 +62,7 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
     self.fleetMonitoringEnabled = fleetMonitoringEnabled
     self.engine = engine
     self.hadStoredCredential = hadStoredCredential
+    self.alternativeEndpoints = alternativeEndpoints
   }
 
   /// Creates a backup profile from a live `ServerProfile` while scrubbing any password.
@@ -75,11 +79,31 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
     self.remotePathMappings = profile.remotePathMappings
     self.fleetMonitoringEnabled = profile.fleetMonitoringEnabled
     self.engine = profile.engine
-    self.hadStoredCredential = hadStoredCredential || profile.rpcPath.contains("?")
+    var strippedAlternativeQuery = false
+    if profile.alternativeEndpoints.isEmpty {
+      self.alternativeEndpoints = nil
+    } else {
+      self.alternativeEndpoints = profile.alternativeEndpoints.map { endpoint in
+        let result = endpoint.strippingRPCPathQuery()
+        if result.strippedQuery {
+          strippedAlternativeQuery = true
+        }
+        return result.endpoint.requiringReview()
+      }
+    }
+    self.hadStoredCredential =
+      hadStoredCredential || profile.rpcPath.contains("?") || strippedAlternativeQuery
   }
 
   /// Converts this backup entry into a `ServerProfile` with an empty password.
-  public func toServerProfile(withID overrideID: UUID? = nil) -> ServerProfile {
+  public func toServerProfile(
+    withID overrideID: UUID? = nil,
+    requireEndpointReview: Bool = false
+  ) -> ServerProfile {
+    let restoredAlternatives = (alternativeEndpoints ?? []).map { endpoint in
+      let scrubbed = endpoint.strippingRPCPathQuery().endpoint
+      return requireEndpointReview ? scrubbed.requiringReview() : scrubbed
+    }
     var profile = ServerProfile(
       id: overrideID ?? id,
       name: name,
@@ -92,7 +116,9 @@ public struct BackupServerProfile: Codable, Identifiable, Equatable, Sendable {
       downloadDirPresets: downloadDirPresets,
       remotePathMappings: remotePathMappings,
       fleetMonitoringEnabled: fleetMonitoringEnabled,
-      engine: engine
+      engine: engine,
+      alternativeEndpoints: restoredAlternatives,
+      activeEndpointID: nil
     )
     profile.rpcPathIsPercentEncoded = rpcPathIsPercentEncoded
     return profile
@@ -764,6 +790,7 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
       || !heldPushChannelIDs.isEmpty
       || holdWatchFolder
       || holdOutgoingNotifications
+      || credentialsRequiringReentry.contains { $0.kind == .rssFeedURL }
   }
 
   /// Returns whether the given server profile is currently held from network activity.
@@ -771,9 +798,27 @@ public struct RestoreSafetyHoldState: Codable, Equatable, Sendable {
     holdAllAfterCorruptState || heldProfileIDs.contains(profileID)
   }
 
+  /// Returns whether the given RSS feed still requires URL re-entry or source verification.
+  public func hasPendingRSSFeedURLReentry(_ feedID: UUID) -> Bool {
+    credentialsRequiringReentry.contains {
+      $0.kind == .rssFeedURL && $0.targetID == feedID
+    }
+  }
+
+  /// RSS feed UUIDs waiting for URL re-entry or explicit local source verification.
+  public var pendingRSSFeedURLReentryIDs: Set<UUID> {
+    Set(
+      credentialsRequiringReentry
+        .filter { $0.kind == .rssFeedURL }
+        .map(\.targetID)
+    )
+  }
+
   /// Returns whether the given RSS feed is currently held from polling.
   public func isRSSFeedHeld(_ feedID: UUID) -> Bool {
-    holdAllAfterCorruptState || heldRSSFeedIDs.contains(feedID)
+    holdAllAfterCorruptState
+      || heldRSSFeedIDs.contains(feedID)
+      || hasPendingRSSFeedURLReentry(feedID)
   }
 
   /// Returns whether the given push channel is held pending destination confirmation or secrets.

@@ -168,9 +168,12 @@ struct PushNotificationSettingsSection: View {
           Image(systemName: "hand.raised.fill")
             .foregroundStyle(.orange)
           Text(
-            L10n.string(
-              "Paused after restore. Enter fresh secrets or confirm its existing destination first."
-            )
+            channel.kind.supportsDestinationConfirmation
+              ? L10n.string(
+                "Paused after restore. Enter fresh secrets or confirm its "
+                  + "existing destination first."
+              )
+              : L10n.string("Paused after restore. Enter fresh secrets to resume this channel.")
           )
           .font(.caption)
           .foregroundStyle(.orange)
@@ -319,7 +322,7 @@ struct PushChannelEditorSheet: View {
   @State private var validationMessage: String?
   @State private var saveErrorMessage: String?
   @State private var didFailLoadingSecrets: Bool = false
-  @State private var storedDestinationSummary: String?
+  @State private var destinationInspection: PushChannelDestinationInspection?
   @State private var destinationSummaryError: String?
   @State private var testResult: PushDeliveryResult?
   @State private var isTesting: Bool = false
@@ -340,16 +343,31 @@ struct PushChannelEditorSheet: View {
         if isHeldAfterRestore {
           Section(L10n.string("Post-restore destination review")) {
             Text(
-              L10n.string(
-                "Paused after restore. Enter fresh secrets below and save, or inspect and "
-                  + "confirm the existing Keychain destination."
-              )
+              (existingChannel?.kind.supportsDestinationConfirmation ?? false)
+                ? L10n.string(
+                  "Paused after restore. Enter fresh secrets below and save, or inspect and "
+                    + "confirm the existing Keychain destination."
+                )
+                : L10n.string(
+                  "Paused after restore. Stored recipient cannot be verified without exposing "
+                    + "secrets. Enter fresh secrets below and save."
+                )
             )
             .font(.caption)
             .foregroundStyle(.orange)
-            if let storedDestinationSummary {
-              Text(verbatim: storedDestinationSummary)
+            if let destinationInspection {
+              Text(verbatim: destinationInspection.summary)
                 .font(.caption.monospaced())
+              if !destinationInspection.canConfirmStoredDestination {
+                Text(
+                  L10n.string(
+                    "This provider does not expose a verifiable recipient. Enter fresh secrets "
+                      + "below and save to resume this channel."
+                  )
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+              }
             }
             if let destinationSummaryError {
               Text(destinationSummaryError)
@@ -362,13 +380,23 @@ struct PushChannelEditorSheet: View {
               }
               .buttonStyle(.bordered)
               .controlSize(.small)
-              if storedDestinationSummary != nil,
+              if let fingerprint = destinationInspection?.approvalFingerprint,
+                destinationInspection?.canConfirmStoredDestination == true,
                 !appState.restoreSafetyHold.holdAllAfterCorruptState
               {
                 Button(L10n.string("Confirm Stored Destination")) {
                   if let existingChannel {
-                    appState.confirmRestoredPushChannelDestination(id: existingChannel.id)
-                    dismiss()
+                    if appState.confirmRestoredPushChannelDestination(
+                      id: existingChannel.id, expectedFingerprint: fingerprint
+                    ) {
+                      dismiss()
+                    } else {
+                      destinationInspection = nil
+                      destinationSummaryError = L10n.string(
+                        "The stored destination changed or could not be verified. "
+                          + "Inspect again or enter fresh secrets below."
+                      )
+                    }
                   }
                 }
                 .buttonStyle(.bordered)
@@ -459,6 +487,14 @@ struct PushChannelEditorSheet: View {
       .padding(16)
     }
     .frame(width: 520, height: 540)
+    .onChange(of: config.kind) { _, _ in
+      destinationInspection = nil
+      destinationSummaryError = nil
+    }
+    .onChange(of: config.ntfyAuthMode) { _, _ in
+      destinationInspection = nil
+      destinationSummaryError = nil
+    }
     .onAppear {
       loadExistingSecretsIfNeeded()
     }
@@ -600,10 +636,10 @@ struct PushChannelEditorSheet: View {
 
   private func inspectStoredDestination() {
     guard let existingChannel else { return }
-    storedDestinationSummary = nil
+    destinationInspection = nil
     destinationSummaryError = nil
     do {
-      storedDestinationSummary = try appState.loadPushChannelDestinationSummary(
+      destinationInspection = try appState.loadPushChannelDestinationInspection(
         for: existingChannel.id)
     } catch {
       destinationSummaryError = SensitiveTextRedactor.redactSensitiveText(

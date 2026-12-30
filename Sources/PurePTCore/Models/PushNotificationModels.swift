@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Supported external push notification provider types.
@@ -45,6 +46,18 @@ public enum PushProviderKind: String, CaseIterable, Codable, Hashable, Identifia
       return "iphone.radiowaves.left.and.right"
     case .genericWebhook:
       return "network"
+    }
+  }
+
+  /// Whether the redacted destination summary uniquely identifies the recipient for confirmation.
+  ///
+  /// Every supported provider stores at least one recipient-identifying field outside its redacted
+  /// summary (device key, topic, webhook path/query/headers, chat ID, or user key), so post-restore
+  /// confirmation requires fresh secret entry for all providers.
+  public var supportsDestinationConfirmation: Bool {
+    switch self {
+    case .bark, .ntfy, .genericWebhook, .telegram, .pushover:
+      return false
     }
   }
 }
@@ -446,6 +459,27 @@ public enum PushValidationError: LocalizedError, Equatable, Sendable {
   }
 }
 
+/// Result of inspecting stored Keychain secrets for a restored push channel.
+public struct PushChannelDestinationInspection: Equatable, Sendable {
+  /// Redacted, non-secret summary of the stored destination.
+  public let summary: String
+  /// Whether the stored destination can be approved without entering fresh secrets.
+  public let canConfirmStoredDestination: Bool
+  /// SHA-256 fingerprint binding approval to the inspected channel settings and secret payload.
+  public let approvalFingerprint: String?
+
+  /// Creates a `PushChannelDestinationInspection` value.
+  public init(
+    summary: String,
+    canConfirmStoredDestination: Bool,
+    approvalFingerprint: String?
+  ) {
+    self.summary = summary
+    self.canConfirmStoredDestination = canConfirmStoredDestination
+    self.approvalFingerprint = approvalFingerprint
+  }
+}
+
 /// Sensitive credentials and URLs for a push notification channel stored only in Keychain.
 public struct PushChannelSecrets: Codable, Equatable, Sendable, CustomStringConvertible,
   CustomDebugStringConvertible
@@ -548,6 +582,50 @@ public struct PushChannelSecrets: Codable, Equatable, Sendable, CustomStringConv
     case .pushover:
       return L10n.string("Pushover destination stored in Keychain")
     }
+  }
+
+  /// Validates stored fields for `kind` and `ntfyAuthMode` and builds a redacted inspection.
+  public func inspectDestination(
+    channelID: UUID,
+    kind: PushProviderKind,
+    ntfyAuthMode: NtfyAuthMode = .none,
+    rawSecretJSON: String
+  ) throws -> PushChannelDestinationInspection {
+    if let validationError = validate(for: kind, ntfyAuthMode: ntfyAuthMode) {
+      throw PushDeliveryError.invalidConfiguration(validationError.localizedDescription)
+    }
+    let summary = redactedDestinationSummary(for: kind)
+    let canConfirm = kind.supportsDestinationConfirmation
+    let fingerprint =
+      canConfirm
+      ? Self.destinationApprovalFingerprint(
+        channelID: channelID,
+        kind: kind,
+        ntfyAuthMode: ntfyAuthMode,
+        rawSecretJSON: rawSecretJSON
+      )
+      : nil
+    return PushChannelDestinationInspection(
+      summary: summary,
+      canConfirmStoredDestination: canConfirm,
+      approvalFingerprint: fingerprint
+    )
+  }
+
+  /// Computes a SHA-256 fingerprint binding approval to channel settings and raw Keychain data.
+  public static func destinationApprovalFingerprint(
+    channelID: UUID,
+    kind: PushProviderKind,
+    ntfyAuthMode: NtfyAuthMode,
+    rawSecretJSON: String
+  ) -> String {
+    var hasher = SHA256()
+    for field in [channelID.uuidString, kind.rawValue, ntfyAuthMode.rawValue] {
+      hasher.update(data: Data(field.utf8))
+      hasher.update(data: Data([0]))
+    }
+    hasher.update(data: Data(rawSecretJSON.utf8))
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
   }
 
   /// Trimmed non-empty secret values ordered longest-first for redaction scrubbing.

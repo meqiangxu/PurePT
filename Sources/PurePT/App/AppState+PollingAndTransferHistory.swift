@@ -517,6 +517,7 @@ extension AppState {
       }
     }
 
+    let errorBox = NetworkErrorObservation.Box()
     do {
       // A heartbeat renews the safety badge, so verify the daemon's settings on that poll.
       let shouldFetchSession =
@@ -525,12 +526,14 @@ extension AppState {
       let acceptedRefresh: AcceptedRefresh
 
       if shouldUseDelta {
-        let initialBundle = try await withBoundClient(for: epoch) { boundClient in
-          try await Self.fetchSyncBundle(
-            from: boundClient,
-            mode: .delta,
-            fetchSession: shouldFetchSession
-          )
+        let initialBundle = try await NetworkErrorObservation.$current.withValue(errorBox) {
+          try await withBoundClient(for: epoch) { boundClient in
+            try await Self.fetchSyncBundle(
+              from: boundClient,
+              mode: .delta,
+              fetchSession: shouldFetchSession
+            )
+          }
         }
         let delta = initialBundle.delta
         let stats = initialBundle.stats
@@ -582,11 +585,13 @@ extension AppState {
             || countMismatch
 
           if needsFullResync {
-            let (fullTorrents, latestStats, latestConfig) = try await withBoundClient(
-              for: epoch
-            ) { boundClient in
-              try await Self.fetchFullResyncBundle(from: boundClient)
-            }
+            let (fullTorrents, latestStats, latestConfig) =
+              try await NetworkErrorObservation
+              .$current.withValue(errorBox) {
+                try await withBoundClient(for: epoch) { boundClient in
+                  try await Self.fetchFullResyncBundle(from: boundClient)
+                }
+              }
             guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration
             else {
               return false
@@ -610,12 +615,14 @@ extension AppState {
           }
         }
       } else {
-        let initialBundle = try await withBoundClient(for: epoch) { boundClient in
-          try await Self.fetchSyncBundle(
-            from: boundClient,
-            mode: .full,
-            fetchSession: shouldFetchSession
-          )
+        let initialBundle = try await NetworkErrorObservation.$current.withValue(errorBox) {
+          try await withBoundClient(for: epoch) { boundClient in
+            try await Self.fetchSyncBundle(
+              from: boundClient,
+              mode: .full,
+              fetchSession: shouldFetchSession
+            )
+          }
         }
         let fullTorrents = initialBundle.delta.torrents
         let stats = initialBundle.stats
@@ -629,11 +636,13 @@ extension AppState {
         }
 
         if sessionStateBefore.sessionID != nil && sessionStateAfter != sessionStateBefore {
-          let (reloadedTorrents, reloadedStats, reloadedConfig) = try await withBoundClient(
-            for: epoch
-          ) { boundClient in
-            try await Self.fetchFullResyncBundle(from: boundClient)
-          }
+          let (reloadedTorrents, reloadedStats, reloadedConfig) =
+            try await NetworkErrorObservation
+            .$current.withValue(errorBox) {
+              try await withBoundClient(for: epoch) { boundClient in
+                try await Self.fetchFullResyncBundle(from: boundClient)
+              }
+            }
           guard !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration else {
             return false
           }
@@ -872,6 +881,38 @@ extension AppState {
 
       recordThroughputSample(at: now)
       lastSuccessfulRefreshAt = now
+      let activeEndpoint = selectedProfile.activeEndpoint
+      if let activeConfig = sessionConfig {
+        let identity = ServerIdentitySnapshot.capture(
+          engine: selectedProfile.engine,
+          session: activeConfig,
+          stats: newStats,
+          torrents: torrents
+        )
+        serverIdentitiesByProfileID[selectedProfile.id] = identity
+        let safetySummary =
+          activeConfig.isPTSafe
+          ? L10n.string("PT Safe")
+          : L10n.format("Unsafe: %@", activeConfig.unsafeProtocols.joined(separator: ", "))
+        let version =
+          activeConfig.version.isEmpty ? L10n.string("Unknown") : activeConfig.version
+        recordEndpointConnection(
+          ServerEndpointConnectionRecord(
+            endpointID: activeEndpoint.id,
+            displayAddress: activeEndpoint.displayAddress,
+            succeeded: true,
+            timestamp: now,
+            redactedMessage: L10n.format("Connected · %@ · %@", version, safetySummary),
+            daemonVersion: activeConfig.version,
+            isPTSafe: activeConfig.isPTSafe
+          ),
+          for: selectedProfile.id
+        )
+      }
+      let observedRotation = await client.sessionSyncState.rotationCount
+      if !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration {
+        noteActiveBackendSessionRotation(observedRotation, for: selectedProfileID)
+      }
 
       if ptSafeModeEnabled, sessionConfig?.isPTSafe != true {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
@@ -922,7 +963,42 @@ extension AppState {
       clearInspectorDetailCaches()
       let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       let message = SensitiveTextRedactor.redactSensitiveText(rawMessage)
+      let failureKind = EndpointFailureClassification.classify(
+        error: error,
+        observedURLErrorCode: errorBox.lastURLErrorCode
+      )
+      let failedEndpoint = selectedProfile.activeEndpoint
+      recordEndpointConnection(
+        ServerEndpointConnectionRecord(
+          endpointID: failedEndpoint.id,
+          displayAddress: failedEndpoint.displayAddress,
+          succeeded: false,
+          timestamp: nowProvider(),
+          redactedMessage: message,
+          failureKind: failureKind
+        ),
+        for: selectedProfile.id
+      )
       recordRPCError(error)
+      if failureKind == .transportFailure,
+        !restoreSafetyHold.isProfileHeld(selectedProfile.id),
+        selectedProfile.hasApprovedAlternativeEndpoints,
+        pendingEndpointConfirmations[selectedProfile.id] == nil
+      {
+        let failoverResult = await runActiveServerFailover(
+          from: selectedProfile,
+          currentEndpoint: failedEndpoint,
+          epoch: epoch,
+          refreshGen: refreshGen
+        )
+        switch failoverResult {
+        case .switched, .needsConfirmation, .stopped, .cancelled:
+          return false
+        case .notSwitched, .alreadyProbing:
+          break
+        }
+      }
+      guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return false }
       connectionState = .disconnected(message)
       syncDockTile()
       sessionConfig = nil
@@ -931,14 +1007,14 @@ extension AppState {
       publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: message)
       let disconnectPayload = notificationTracker.recordDisconnected(
         profileName: selectedProfile.name,
-        address: selectedProfile.displayAddress,
+        address: failedEndpoint.displayAddress,
         errorMessage: message,
         settings: notificationSettings
       )
       let disconnectPushEvent = pushEventTracker.recordDisconnected(
         serverID: selectedProfile.id,
         profileName: selectedProfile.name,
-        address: selectedProfile.displayAddress,
+        address: failedEndpoint.displayAddress,
         errorMessage: message,
         settings: pushNotificationSettings,
         now: nowProvider()

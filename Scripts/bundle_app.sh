@@ -70,7 +70,7 @@ usage() {
 Usage: $0 [options] [output_app_path]
 
 Options:
-  --version <semver>             Bundle short version (default: 2.4.0)
+  --version <semver>             Bundle short version (default: 2.5.0)
   --build <num>                  Bundle build number (default: 1)
   --arch <arch>                  arm64 | x86_64 | universal (default: arm64)
   --sign-identity <id>           Developer ID identity (default: ad-hoc)
@@ -206,7 +206,7 @@ validate_version() {
   local pre="(${num}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
   local pattern="^${num}\\.${num}\\.${num}(-${pre}(\\.${pre})*)?\$"
   if [[ ! "${version}" =~ ${pattern} ]]; then
-    err "Invalid --version '${version}'. Expected SemVer (e.g. 2.4.0)."
+    err "Invalid --version '${version}'. Expected SemVer (e.g. 2.5.0)."
     return 1
   fi
 
@@ -807,6 +807,8 @@ compile_swiftc_widget_arch() {
     -I "${core_dir}" \
     -I "${widget_dir}" \
     -Xlinker -dead_strip \
+    -Xlinker -e \
+    -Xlinker _NSExtensionMain \
     -module-name PurePTWidgetExtension \
     "${entry_swift}" \
     "${widget_lib}" \
@@ -1571,6 +1573,12 @@ write_info_plist() {
   <string>PurePT</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>DTPlatformName</key>
+  <string>macosx</string>
   <key>CFBundleShortVersionString</key>
   <string>${esc_version}</string>
   <key>CFBundleVersion</key>
@@ -2215,7 +2223,7 @@ sign_app_bundle() {
 }
 
 main() (
-  local version="${PUREPT_VERSION:-2.4.0}"
+  local version="${PUREPT_VERSION:-2.5.0}"
   local build_number="${PUREPT_BUILD_NUMBER:-1}"
   local arch="${PUREPT_ARCH:-arm64}"
   local sign_identity="${DEVELOPER_ID_APPLICATION:-}"

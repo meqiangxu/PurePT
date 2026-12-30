@@ -274,6 +274,10 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
   public var fleetMonitoringEnabled: Bool
   /// Backend daemon engine kind.
   public var engine: EngineKind
+  /// Ordered alternative endpoints (LAN, VPN, remote) for this single server.
+  public var alternativeEndpoints: [ServerEndpoint]
+  /// Currently active endpoint UUID when connected via an alternative address (`nil` = primary).
+  public var activeEndpointID: UUID?
 
   /// Coding keys serialized into persistent profile storage (excluding passwords).
   public enum CodingKeys: String, CodingKey {
@@ -301,6 +305,10 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     case fleetMonitoringEnabled
     /// Backend engine kind key.
     case engine
+    /// Ordered alternative endpoints key.
+    case alternativeEndpoints
+    /// Active alternative endpoint ID key.
+    case activeEndpointID
   }
 
   private enum LegacyCodingKeys: String, CodingKey {
@@ -320,7 +328,9 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     downloadDirPresets: [String] = [],
     remotePathMappings: [RemotePathMapping] = [],
     fleetMonitoringEnabled: Bool = false,
-    engine: EngineKind = .transmission
+    engine: EngineKind = .transmission,
+    alternativeEndpoints: [ServerEndpoint] = [],
+    activeEndpointID: UUID? = nil
   ) {
     self.id = id
     self.name = name
@@ -334,6 +344,8 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     self.remotePathMappings = remotePathMappings
     self.fleetMonitoringEnabled = fleetMonitoringEnabled
     self.engine = engine
+    self.alternativeEndpoints = alternativeEndpoints
+    self.activeEndpointID = activeEndpointID
   }
 
   /// Decodes a server profile while preserving legacy plaintext password migration support.
@@ -357,6 +369,9 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     fleetMonitoringEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .fleetMonitoringEnabled) ?? false
     engine = try container.decodeIfPresent(EngineKind.self, forKey: .engine) ?? .transmission
+    alternativeEndpoints =
+      try container.decodeIfPresent([ServerEndpoint].self, forKey: .alternativeEndpoints) ?? []
+    activeEndpointID = try container.decodeIfPresent(UUID.self, forKey: .activeEndpointID)
   }
 
   /// Encodes profile metadata without persisting passwords.
@@ -376,6 +391,12 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
     try container.encode(remotePathMappings, forKey: .remotePathMappings)
     try container.encode(fleetMonitoringEnabled, forKey: .fleetMonitoringEnabled)
     try container.encode(engine, forKey: .engine)
+    if !alternativeEndpoints.isEmpty {
+      try container.encode(alternativeEndpoints, forKey: .alternativeEndpoints)
+    }
+    if let activeEndpointID {
+      try container.encode(activeEndpointID, forKey: .activeEndpointID)
+    }
   }
 
   /// Returns `true` when the host refers to loopback (`localhost`, `127.0.0.1`, or `::1`).
@@ -569,9 +590,107 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
 
   /// Deterministic SHA-256 token identifying engine, endpoint, and credentials without secrets.
   public var fleetConnectionToken: String {
-    let payload = "\(engine.rawValue)\0\(connectionEndpointKey)\0\(username)\0\(password)"
+    var payload = "\(engine.rawValue)\0\(connectionEndpointKey)\0\(username)\0\(password)"
+    if !alternativeEndpoints.isEmpty {
+      let alternativesSignature = alternativeEndpoints.map { endpoint in
+        let flags =
+          "\(endpoint.isApproved ? 1 : 0)\(endpoint.isEnabled ? 1 : 0)"
+          + "\(endpoint.allowStoredCredentials ? 1 : 0)"
+        return "\(endpoint.id.uuidString):\(endpoint.normalizedEndpointKey(for: engine)):\(flags)"
+      }.joined(separator: ",")
+      payload += "\0\(alternativesSignature)"
+    }
     let digest = SHA256.hash(data: Data(payload.utf8))
     return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// Primary endpoint synthesized deterministically from this profile's single-address fields.
+  public var primaryEndpoint: ServerEndpoint {
+    ServerEndpoint(
+      id: ServerEndpoint.primaryID(for: id),
+      label: L10n.string("Primary"),
+      host: host,
+      port: port,
+      rpcPath: rpcPath,
+      rpcPathIsPercentEncoded: rpcPathIsPercentEncoded,
+      useHTTPS: useHTTPS,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: true
+    )
+  }
+
+  /// Deduplicated, ordered list of endpoints starting with `primaryEndpoint`.
+  public var orderedEndpoints: [ServerEndpoint] {
+    let primary = primaryEndpoint
+    let dedupedAlternatives = ServerEndpointNormalizer.deduplicate(
+      alternativeEndpoints,
+      engine: engine,
+      excludingPrimaryKey: primary.normalizedEndpointKey(for: engine)
+    )
+    return [primary] + dedupedAlternatives
+  }
+
+  /// Currently active endpoint, falling back to `primaryEndpoint` when unset or ineligible.
+  public var activeEndpoint: ServerEndpoint {
+    guard let activeEndpointID else { return primaryEndpoint }
+    if activeEndpointID == primaryEndpoint.id {
+      return primaryEndpoint
+    }
+    if let match = alternativeEndpoints.first(where: {
+      $0.id == activeEndpointID && $0.isEnabled && $0.isApproved
+    }) {
+      return match
+    }
+    return primaryEndpoint
+  }
+
+  /// Display address (`host:port`) of the currently active endpoint.
+  public var activeDisplayAddress: String {
+    activeEndpoint.displayAddress
+  }
+
+  /// Returns `true` when at least one alternative endpoint is configured.
+  public var hasAlternativeEndpoints: Bool {
+    !alternativeEndpoints.isEmpty
+  }
+
+  /// Returns `true` when at least one alternative endpoint is both enabled and approved.
+  public var hasApprovedAlternativeEndpoints: Bool {
+    alternativeEndpoints.contains { $0.isEnabled && $0.isApproved }
+  }
+
+  /// Returns a copy targeting `endpoint`, optionally stripping credentials for another origin.
+  public func profile(
+    using endpoint: ServerEndpoint,
+    includeStoredCredentials: Bool = false
+  ) -> ServerProfile {
+    let isPrimary = endpoint.id == primaryEndpoint.id
+    let sameOrigin = ServerEndpointNormalizer.hasSameOrigin(primaryEndpoint, endpoint)
+    let sendCreds = isPrimary || sameOrigin || includeStoredCredentials
+    var copy = ServerProfile(
+      id: id,
+      name: name,
+      host: endpoint.host,
+      port: endpoint.port,
+      rpcPath: endpoint.rpcPath,
+      useHTTPS: endpoint.useHTTPS,
+      username: sendCreds ? username : "",
+      password: sendCreds ? password : "",
+      downloadDirPresets: downloadDirPresets,
+      remotePathMappings: remotePathMappings,
+      fleetMonitoringEnabled: fleetMonitoringEnabled,
+      engine: engine,
+      alternativeEndpoints: alternativeEndpoints,
+      activeEndpointID: isPrimary ? nil : endpoint.id
+    )
+    copy.rpcPathIsPercentEncoded = endpoint.rpcPathIsPercentEncoded
+    return copy
+  }
+
+  /// Returns `true` when both profiles share the same configured primary and alternative endpoints.
+  public func matchesEndpointConfiguration(of other: ServerProfile) -> Bool {
+    matchesConnection(of: other) && alternativeEndpoints == other.alternativeEndpoints
   }
 
   /// Base64-encoded HTTP Basic Authorization header value when username is non-empty.

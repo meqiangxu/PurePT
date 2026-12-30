@@ -14,6 +14,69 @@ extension AppState {
       profiles.map { ($0.id, $0) },
       uniquingKeysWith: { first, _ in first }
     )
+    syncFleetConnectionGenerations()
+  }
+
+  func fleetConnectionGeneration(for profileID: UUID) -> UInt64 {
+    if let existing = fleetProfileGenerationByID[profileID] {
+      return existing
+    }
+    return 1
+  }
+
+  func syncFleetConnectionGenerations() {
+    let activeIDs = Set(profiles.map(\.id))
+    for staleID in Array(fleetProfileGenerationByID.keys) where !activeIDs.contains(staleID) {
+      fleetProfileGenerationByID.removeValue(forKey: staleID)
+      fleetProfileTokenByID.removeValue(forKey: staleID)
+      fleetSessionRotationByID.removeValue(forKey: staleID)
+      lastAppliedFleetGenerationByProfileID.removeValue(forKey: staleID)
+      minAcceptedFleetGenerationByProfileID.removeValue(forKey: staleID)
+      pendingFleetResetProfileIDs.remove(staleID)
+      lastAppliedFleetSequenceByProfileID.removeValue(forKey: staleID)
+    }
+
+    for profile in profiles {
+      let token = profile.fleetConnectionToken
+      if let previousToken = fleetProfileTokenByID[profile.id] {
+        if previousToken != token {
+          let nextGen = (fleetProfileGenerationByID[profile.id] ?? 1) &+ 1
+          fleetProfileGenerationByID[profile.id] = nextGen == 0 ? 1 : nextGen
+          fleetProfileTokenByID[profile.id] = token
+          fleetSessionRotationByID.removeValue(forKey: profile.id)
+          // Keep lastAppliedFleetGeneration monotonic across A -> B -> A edits so pre-edit
+          // responses matching tokenA with an older connectionGeneration are rejected.
+          let floor = max(
+            minAcceptedFleetGenerationByProfileID[profile.id] ?? 0,
+            (lastAppliedFleetGenerationByProfileID[profile.id] ?? 0) &+ 1
+          )
+          minAcceptedFleetGenerationByProfileID[profile.id] = floor
+          pendingFleetResetProfileIDs.insert(profile.id)
+          backgroundFleetSnapshots.removeValue(forKey: profile.id)
+        }
+      } else {
+        fleetProfileTokenByID[profile.id] = token
+        if fleetProfileGenerationByID[profile.id] == nil {
+          fleetProfileGenerationByID[profile.id] = 1
+        }
+      }
+    }
+  }
+
+  func noteActiveBackendSessionRotation(_ rotationCount: Int, for profileID: UUID) {
+    guard let previous = fleetSessionRotationByID[profileID] else {
+      fleetSessionRotationByID[profileID] = rotationCount
+      return
+    }
+    if rotationCount != previous {
+      fleetSessionRotationByID[profileID] = rotationCount
+      // Only bump when a fallback numeric ID could have been reassigned across daemon restarts.
+      if torrents.contains(where: { $0.id.isFallbackTransmissionID }) {
+        let nextGen = (fleetProfileGenerationByID[profileID] ?? 1) &+ 1
+        fleetProfileGenerationByID[profileID] = nextGen == 0 ? 1 : nextGen
+        fleetSearchRevision &+= 1
+      }
+    }
   }
 
   private func makeActiveServerTelemetry() -> FleetServerTelemetry {
@@ -34,7 +97,7 @@ extension AppState {
     return FleetServerTelemetry(
       id: profile.id,
       profileName: profile.name,
-      displayAddress: profile.displayAddress,
+      displayAddress: profile.activeDisplayAddress,
       engine: profile.engine,
       isSelected: true,
       isMonitoringEnabled: true,
@@ -48,11 +111,13 @@ extension AppState {
       isPTSafe: isPTSafe,
       unsafeProtocols: unsafeProtocols,
       lastErrorMessage: lastError,
-      lastUpdatedAt: lastSuccessfulRefreshAt
+      lastUpdatedAt: lastSuccessfulRefreshAt,
+      connectionGeneration: fleetConnectionGeneration(for: profile.id)
     )
   }
 
   func syncFleetTelemetryCaches() {
+    syncFleetConnectionGenerations()
     let nextTelemetry = makeActiveServerTelemetry()
     if nextTelemetry != activeServerTelemetry {
       activeServerTelemetry = nextTelemetry
@@ -443,9 +508,209 @@ extension AppState {
     }
   }
 
-  func openFleetOverview() {
+  var fleetBrowserStaleThreshold: TimeInterval {
+    max(FleetServerTelemetry.defaultStaleAfterInterval, fleetPollingInterval * 3.0)
+  }
+
+  struct FleetBrowserBuildInput: Sendable {
+    let revision: UInt64
+    let summariesGeneration: UInt64
+    let localeIdentifier: String
+    let activeProfileID: UUID
+    let activeTelemetry: FleetServerTelemetry
+    let activeConnectionToken: String
+    let activeConnectionGeneration: UInt64
+    let activeTorrents: [Torrent]?
+    let activeSummaries: [FleetTorrentSummary]?
+    let otherServerInputs: [FleetBrowserServerInput]
+    let hitAndRunPolicy: HitAndRunPolicy
+    let trackerProfiles: [TrackerProfile]
+    let evaluatedAt: Date
+    let staleAfter: TimeInterval
+  }
+
+  func makeFleetBrowserBuildInput(
+    now: Date = Date(),
+    staleAfter: TimeInterval? = nil
+  ) -> FleetBrowserBuildInput {
+    syncFleetConnectionGenerations()
+    let threshold = staleAfter ?? fleetBrowserStaleThreshold
+    let activeTelemetry = activeServerTelemetry
+    let activeToken = selectedProfile.fleetConnectionToken
+    let activeGeneration = fleetConnectionGeneration(for: selectedProfileID)
+
+    var otherInputs: [FleetBrowserServerInput] = []
+    otherInputs.reserveCapacity(max(0, profiles.count - 1))
+
+    for profile in profiles where profile.id != selectedProfileID {
+      let token = profile.fleetConnectionToken
+      let generation = fleetConnectionGeneration(for: profile.id)
+      let snapshot: FleetServerSnapshot
+      if !profile.fleetMonitoringEnabled {
+        snapshot = FleetServerSnapshot.unmonitored(
+          for: profile,
+          isSelected: false,
+          connectionGeneration: generation
+        )
+      } else if let cached = backgroundFleetSnapshots[profile.id] {
+        snapshot = cached
+      } else {
+        snapshot = FleetServerSnapshot.connecting(
+          for: profile,
+          isSelected: false,
+          connectionGeneration: generation
+        )
+      }
+      let availability = snapshot.availability(now: now, staleAfter: threshold)
+      otherInputs.append(
+        FleetBrowserServerInput(
+          snapshot: snapshot,
+          connectionToken: token,
+          connectionGeneration: generation,
+          availability: availability
+        )
+      )
+    }
+
+    let activeSummaries = cachedActiveFleetSummaries
+    let activeTorrents = activeSummaries == nil ? torrents : nil
+
+    return FleetBrowserBuildInput(
+      revision: fleetSearchRevision,
+      summariesGeneration: activeFleetSummariesGeneration,
+      localeIdentifier: L10n.currentLocale,
+      activeProfileID: selectedProfileID,
+      activeTelemetry: activeTelemetry,
+      activeConnectionToken: activeToken,
+      activeConnectionGeneration: activeGeneration,
+      activeTorrents: activeTorrents,
+      activeSummaries: activeSummaries,
+      otherServerInputs: otherInputs,
+      hitAndRunPolicy: hitAndRunPolicy,
+      trackerProfiles: trackerProfiles,
+      evaluatedAt: now,
+      staleAfter: threshold
+    )
+  }
+
+  nonisolated static func buildFleetBrowserDataset(
+    from input: FleetBrowserBuildInput
+  ) -> (dataset: FleetBrowserDataset, builtActiveSummaries: [FleetTorrentSummary]?)? {
+    guard !Task.isCancelled else { return nil }
+    let activeSummaries: [FleetTorrentSummary]
+    var builtActiveSummaries: [FleetTorrentSummary]?
+
+    if let prebuilt = input.activeSummaries {
+      activeSummaries = prebuilt
+    } else if let torrents = input.activeTorrents {
+      var built: [FleetTorrentSummary] = []
+      built.reserveCapacity(torrents.count)
+      for (index, torrent) in torrents.enumerated() {
+        if index & 511 == 0 && Task.isCancelled { return nil }
+        built.append(FleetTorrentSummary(torrent: torrent))
+      }
+      activeSummaries = built
+      builtActiveSummaries = built
+    } else {
+      activeSummaries = []
+    }
+
+    guard !Task.isCancelled else { return nil }
+    let telemetry = input.activeTelemetry
+    let activeSnapshot = FleetServerSnapshot(
+      id: telemetry.id,
+      profileName: telemetry.profileName,
+      displayAddress: telemetry.displayAddress,
+      engine: telemetry.engine,
+      isSelected: telemetry.isSelected,
+      isMonitoringEnabled: telemetry.isMonitoringEnabled,
+      health: telemetry.health,
+      isConnected: telemetry.isConnected,
+      downloadSpeed: telemetry.downloadSpeed,
+      uploadSpeed: telemetry.uploadSpeed,
+      activeTorrentCount: telemetry.activeTorrentCount,
+      totalTorrentCount: telemetry.totalTorrentCount,
+      errorTorrentCount: telemetry.errorTorrentCount,
+      isPTSafe: telemetry.isPTSafe,
+      unsafeProtocols: telemetry.unsafeProtocols,
+      lastErrorMessage: telemetry.lastErrorMessage,
+      lastUpdatedAt: telemetry.lastUpdatedAt,
+      connectionGeneration: input.activeConnectionGeneration,
+      torrentSummaries: activeSummaries
+    )
+    let activeInput = FleetBrowserServerInput(
+      snapshot: activeSnapshot,
+      connectionToken: input.activeConnectionToken,
+      connectionGeneration: input.activeConnectionGeneration,
+      availability: activeSnapshot.availability(
+        now: input.evaluatedAt, staleAfter: input.staleAfter)
+    )
+    var allInputs: [FleetBrowserServerInput] = []
+    allInputs.reserveCapacity(input.otherServerInputs.count + 1)
+    allInputs.append(activeInput)
+    allInputs.append(contentsOf: input.otherServerInputs)
+
+    guard
+      let dataset = FleetBrowserEngine.buildDataset(
+        from: allInputs,
+        hitAndRunPolicy: input.hitAndRunPolicy,
+        trackerProfiles: input.trackerProfiles,
+        locale: Locale(identifier: input.localeIdentifier)
+      )
+    else {
+      return nil
+    }
+    return (dataset, builtActiveSummaries)
+  }
+
+  func openFleetOverview(tab: FleetOverviewTab? = nil) {
     pendingJumpTarget = nil
+    if let tab {
+      fleetOverviewTab = tab
+    }
     isFleetOverviewActive = true
+  }
+
+  func openFleetBrowserRow(_ row: FleetBrowserRow, openInspector: Bool = false) {
+    syncFleetConnectionGenerations()
+    guard let profile = profiles.first(where: { $0.id == row.serverID }) else {
+      showNotice(L10n.string("That server profile is no longer available."), style: .info)
+      return
+    }
+    let currentGeneration = fleetConnectionGeneration(for: profile.id)
+    guard profile.fleetConnectionToken == row.connectionToken,
+      currentGeneration == row.connectionGeneration
+    else {
+      showNotice(
+        L10n.string("That server connection changed. Refreshing results before opening."),
+        style: .info
+      )
+      return
+    }
+
+    let expectedFallbackName = row.isFallbackID ? row.summary.name : nil
+    isQuickSwitcherPresented = false
+    isFleetOverviewActive = false
+
+    if row.serverID == selectedProfileID {
+      pendingJumpTarget = nil
+      selectAndScrollToFleetTorrent(
+        torrentID: row.summary.id,
+        openInspector: openInspector,
+        expectedFallbackName: expectedFallbackName
+      )
+      return
+    }
+
+    selectProfile(row.serverID)
+    pendingJumpTarget = PendingFleetJumpTarget(
+      profileID: row.serverID,
+      torrentID: row.summary.id,
+      openInspector: openInspector,
+      expectedConnectionToken: row.connectionToken,
+      expectedConnectionGeneration: row.connectionGeneration,
+      expectedFallbackName: expectedFallbackName
+    )
   }
 
   func openServerErrors(for profileID: UUID) {
@@ -484,19 +749,48 @@ extension AppState {
     guard let target = pendingJumpTarget else { return }
     guard target.profileID == selectedProfileID, hasCompletedFullTorrentSync else { return }
     pendingJumpTarget = nil
+    if let expectedToken = target.expectedConnectionToken,
+      selectedProfile.fleetConnectionToken != expectedToken
+    {
+      showNotice(
+        L10n.string("That server connection changed. Refreshing results before opening."),
+        style: .info
+      )
+      return
+    }
+    if let expectedGeneration = target.expectedConnectionGeneration,
+      fleetConnectionGeneration(for: selectedProfileID) != expectedGeneration
+    {
+      showNotice(
+        L10n.string("That server connection changed. Refreshing results before opening."),
+        style: .info
+      )
+      return
+    }
     selectAndScrollToFleetTorrent(
       torrentID: target.torrentID,
-      openInspector: target.openInspector
+      openInspector: target.openInspector,
+      expectedFallbackName: target.expectedFallbackName
     )
   }
 
   private func selectAndScrollToFleetTorrent(
     torrentID: TorrentID,
-    openInspector: Bool
+    openInspector: Bool,
+    expectedFallbackName: String? = nil
   ) {
-    guard torrents.contains(where: { $0.id == torrentID }) else {
+    guard let matched = torrents.first(where: { $0.id == torrentID }) else {
       showNotice(
         L10n.string("That torrent is no longer on this server."),
+        style: .info
+      )
+      return
+    }
+    if let expectedFallbackName, torrentID.isFallbackTransmissionID,
+      matched.name != expectedFallbackName
+    {
+      showNotice(
+        L10n.string("That numeric torrent ID now refers to a different task."),
         style: .info
       )
       return
@@ -535,12 +829,55 @@ extension AppState {
     profiles.filter { isFleetProfileEligible($0.id) }
   }
 
+  func makeActiveFleetRatePatches() -> [FleetBrowserRatePatch] {
+    let profileID = selectedProfileID
+    let generation = fleetConnectionGeneration(for: profileID)
+    var totalCountByTorrentID: [TorrentID: Int] = [:]
+    for torrent in torrents {
+      totalCountByTorrentID[torrent.id, default: 0] += 1
+    }
+    var seenCountByTorrentID: [TorrentID: Int] = [:]
+    var patches: [FleetBrowserRatePatch] = []
+    patches.reserveCapacity(torrents.count)
+    for torrent in torrents {
+      let occurrence = seenCountByTorrentID[torrent.id, default: 0]
+      seenCountByTorrentID[torrent.id] = occurrence + 1
+      let disambiguator: Int?
+      if torrent.id.isFallbackTransmissionID {
+        disambiguator = torrent.transmissionID ?? torrent.id.fallbackTransmissionID
+      } else if totalCountByTorrentID[torrent.id, default: 0] > 1 {
+        disambiguator = torrent.transmissionID ?? occurrence
+      } else {
+        disambiguator = nil
+      }
+      let rowID = FleetRowID(
+        serverID: profileID,
+        connectionGeneration: generation,
+        torrentID: torrent.id,
+        disambiguator: disambiguator
+      )
+      patches.append(
+        FleetBrowserRatePatch(
+          rowID: rowID,
+          rateDownload: torrent.rateDownload,
+          rateUpload: torrent.rateUpload,
+          percentDone: torrent.displayedProgress,
+          peersConnected: torrent.hasPeerCountEvidence ? max(0, torrent.peersConnected) : nil
+        )
+      )
+    }
+    return patches
+  }
+
   func reconcileFleetMonitor() {
     guard backgroundAutomationEnabled else { return }
+    syncFleetConnectionGenerations()
     let profilesSnapshot = eligibleFleetProfiles()
     let activeID = selectedProfileID
     let shouldRun = isPollingDesired
     let interval = fleetPollingInterval
+    let resetIDs = pendingFleetResetProfileIDs
+    pendingFleetResetProfileIDs.removeAll()
     let shouldConfigureCallback = !hasConfiguredFleetMonitorCallback
     if shouldConfigureCallback {
       hasConfiguredFleetMonitorCallback = true
@@ -557,7 +894,8 @@ extension AppState {
       await monitor.reconcile(
         profiles: profilesSnapshot,
         selectedProfileID: activeID,
-        isRunning: shouldRun
+        isRunning: shouldRun,
+        resetProfileIDs: resetIDs
       )
     }
   }
@@ -572,7 +910,11 @@ extension AppState {
     return await fleetMonitor.cachedSnapshots()
   }
 
-  private func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
+  internal func applyBackgroundFleetSnapshotUpdateForTesting(_ update: FleetSnapshotUpdate) {
+    applyBackgroundFleetSnapshotUpdate(update)
+  }
+
+  func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
     let profileID = update.snapshot.id
     guard isFleetProfileEligible(profileID), profileID != selectedProfileID,
       let profile = profiles.first(where: { $0.id == profileID }),
@@ -587,6 +929,17 @@ extension AppState {
     let lastApplied = lastAppliedFleetSequenceByProfileID[profileID] ?? 0
     guard update.sequence > lastApplied else {
       return
+    }
+    let minAcceptedGen = minAcceptedFleetGenerationByProfileID[profileID] ?? 0
+    if minAcceptedGen > 0 && update.connectionGeneration < minAcceptedGen {
+      return
+    }
+    let lastAppliedGen = lastAppliedFleetGenerationByProfileID[profileID] ?? 0
+    if update.connectionGeneration > 0 && update.connectionGeneration < lastAppliedGen {
+      return
+    }
+    if update.connectionGeneration > lastAppliedGen {
+      lastAppliedFleetGenerationByProfileID[profileID] = update.connectionGeneration
     }
     lastAppliedFleetSequenceByProfileID[profileID] = update.sequence
     backgroundFleetSnapshots[profileID] = update.snapshot

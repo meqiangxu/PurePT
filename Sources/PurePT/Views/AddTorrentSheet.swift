@@ -412,6 +412,37 @@ enum AddTorrentSheetPolicy {
     }
   }
 
+  /// Tracks which browser handoff overrides are bound to a supplied source input.
+  struct PrefillOverrideBinding: Equatable, Sendable {
+    var source: String?
+    var ownsPausedState: Bool = false
+
+    static func normalizedSource(_ rawSource: String?) -> String? {
+      guard let trimmed = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !trimmed.isEmpty
+      else {
+        return nil
+      }
+      return trimmed
+    }
+
+    init(source: String? = nil, ownsPausedState: Bool = false) {
+      self.source = Self.normalizedSource(source)
+      self.ownsPausedState = ownsPausedState
+    }
+
+    func shouldClear(forMagnetInput newValue: String) -> Bool {
+      guard let source else { return false }
+      return Self.normalizedSource(newValue) != source
+    }
+  }
+
+  /// Reports which state groups were cleared while applying a magnet/URL input change.
+  struct MagnetInputChangeResult: Equatable, Sendable {
+    let clearedTarget: Bool
+    let clearedPrefillOverrides: Bool
+  }
+
   /// Updates `magnetInput` and clears `explicitTargetChoice` when its bound source changes.
   ///
   /// Also clears unconditionally when `forceClearTarget` is true (such as on a paste button click).
@@ -439,6 +470,45 @@ enum AddTorrentSheetPolicy {
     }
     explicitTargetChoice = nil
     return true
+  }
+
+  /// Updates `magnetInput`, clears any stale explicit target choice, and drops source-bound
+  /// browser handoff overrides when the supplied source is replaced.
+  @discardableResult
+  static func applyMagnetInputChange(
+    _ newValue: String,
+    forceClearTarget: Bool = false,
+    magnetInput: inout String,
+    explicitTargetChoice: inout ExplicitTargetChoice?,
+    prefillBinding: inout PrefillOverrideBinding,
+    explicitServerOverride: inout String?,
+    explicitCategoryOverride: inout String?,
+    explicitPausedOverride: inout Bool?,
+    startPaused: inout Bool
+  ) -> MagnetInputChangeResult {
+    let clearedTarget = applyMagnetInputChange(
+      newValue,
+      forceClearTarget: forceClearTarget,
+      magnetInput: &magnetInput,
+      explicitTargetChoice: &explicitTargetChoice
+    )
+    guard prefillBinding.shouldClear(forMagnetInput: newValue) else {
+      return MagnetInputChangeResult(
+        clearedTarget: clearedTarget,
+        clearedPrefillOverrides: false
+      )
+    }
+    explicitServerOverride = nil
+    explicitCategoryOverride = nil
+    if prefillBinding.ownsPausedState {
+      explicitPausedOverride = nil
+      startPaused = false
+    }
+    prefillBinding = PrefillOverrideBinding()
+    return MagnetInputChangeResult(
+      clearedTarget: clearedTarget,
+      clearedPrefillOverrides: true
+    )
   }
 
   /// Clears state derived from an explicit per-import target choice when resetting back to a
@@ -610,28 +680,129 @@ enum AddTorrentSheetPolicy {
     TorrentLabelUtility.normalizeList(prefill.labels)
   }
 
-  /// Resolves whether label controls and submitted labels are enabled for `targetPlan`.
+  enum TargetLabelSupport: Equatable, Sendable {
+    case supported
+    case unknown
+    case unsupported(rpcVersion: Int?)
+
+    var allowsLabels: Bool {
+      switch self {
+      case .supported, .unknown:
+        true
+      case .unsupported:
+        false
+      }
+    }
+  }
+
+  enum LabelPreviewNotice: Equatable, Sendable {
+    case unverified(serverName: String)
+    case unsupported(serverName: String, rpcVersion: Int?, skippedLabels: [String])
+
+    var localizedMessage: String {
+      switch self {
+      case .unverified(let serverName):
+        return L10n.format(
+          "Label support on %@ hasn't been checked yet. Labels require Transmission 3.0+ "
+            + "(RPC v16+) and will be skipped with a warning if unsupported.",
+          SensitiveTextRedactor.redactSensitiveText(serverName)
+        )
+      case .unsupported(let serverName, let rpcVersion, let skippedLabels):
+        let redactedServer = SensitiveTextRedactor.redactSensitiveText(serverName)
+        let redactedLabels = SensitiveTextRedactor.redactSensitiveText(
+          skippedLabels.joined(separator: ", ")
+        )
+        if let rpcVersion, rpcVersion > 0 {
+          return L10n.format(
+            "%@ reports RPC v%lld (requires RPC v16+). Requested labels will not be applied: %@",
+            redactedServer,
+            rpcVersion,
+            redactedLabels
+          )
+        }
+        return L10n.format(
+          "%@ does not support labels (requires RPC v16+). "
+            + "Requested labels will not be applied: %@",
+          redactedServer,
+          redactedLabels
+        )
+      }
+    }
+  }
+
+  /// Resolves label capability for `targetPlan` without discarding labels when capability is
+  /// unknown.
   ///
-  /// Uses the selected session's capability when the route stays on the selected profile
-  /// (or is held without a target). Routed destinations and qBittorrent targets stay enabled
-  /// here; `AppState.addTorrentRouted` verifies non-selected Transmission RPC versions on submit.
-  static func targetSupportsLabels(
+  /// Uses the selected session's capability when the route stays on the selected profile (or is
+  /// held without a target). Returns `.supported` for qBittorrent targets and `.unknown` for
+  /// non-selected Transmission targets; `AppState.addTorrentRouted` verifies their RPC version on
+  /// submit and warns if labels are skipped.
+  static func targetLabelSupport(
     targetPlan: ImportRoutingPlan?,
     selectedProfile: ServerProfile,
-    selectedSupportsLabels: Bool
-  ) -> Bool {
+    selectedSupportsLabels: Bool,
+    selectedRPCVersion: Int? = nil
+  ) -> TargetLabelSupport {
+    func selectedTransmissionSupport() -> TargetLabelSupport {
+      if !selectedSupportsLabels {
+        let reportedVersion = selectedRPCVersion.flatMap { $0 > 0 ? $0 : nil }
+        return .unsupported(rpcVersion: reportedVersion)
+      }
+      guard let selectedRPCVersion, selectedRPCVersion > 0 else {
+        return .unknown
+      }
+      return .supported
+    }
+
     guard let targetPlan else {
-      return selectedSupportsLabels
+      return selectedProfile.engine == .qbittorrent ? .supported : selectedTransmissionSupport()
     }
     if targetPlan.targetServer.engine == .qbittorrent {
-      return true
+      return .supported
     }
     if !targetPlan.routesAwayFromFallbackServer
       && targetPlan.targetServer.id == selectedProfile.id
     {
-      return selectedSupportsLabels
+      return selectedTransmissionSupport()
     }
-    return true
+    return .unknown
+  }
+
+  /// Resolves whether label controls and submitted labels are enabled for `targetPlan`.
+  static func targetSupportsLabels(
+    targetPlan: ImportRoutingPlan?,
+    selectedProfile: ServerProfile,
+    selectedSupportsLabels: Bool,
+    selectedRPCVersion: Int? = nil
+  ) -> Bool {
+    targetLabelSupport(
+      targetPlan: targetPlan,
+      selectedProfile: selectedProfile,
+      selectedSupportsLabels: selectedSupportsLabels,
+      selectedRPCVersion: selectedRPCVersion
+    ).allowsLabels
+  }
+
+  /// Returns a preview notice when requested labels target an unverified or unsupported daemon.
+  static func labelPreviewNotice(
+    for support: TargetLabelSupport,
+    targetServerName: String,
+    requestedLabels: [String]
+  ) -> LabelPreviewNotice? {
+    let normalizedLabels = TorrentLabelUtility.normalizeList(requestedLabels)
+    guard !normalizedLabels.isEmpty else { return nil }
+    switch support {
+    case .supported:
+      return nil
+    case .unknown:
+      return .unverified(serverName: targetServerName)
+    case .unsupported(let rpcVersion):
+      return .unsupported(
+        serverName: targetServerName,
+        rpcVersion: rpcVersion,
+        skippedLabels: normalizedLabels
+      )
+    }
   }
 
   static func makeSubmission(
@@ -1020,6 +1191,7 @@ struct AddTorrentSheet: View {
   @State private var explicitTargetChoice: AddTorrentSheetPolicy.ExplicitTargetChoice?
   @State private var explicitCategoryOverride: String?
   @State private var explicitPausedOverride: Bool?
+  @State private var prefillOverrideBinding = AddTorrentSheetPolicy.PrefillOverrideBinding()
 
   private var currentTrackerInputs: [String] {
     switch mode {
@@ -1137,12 +1309,19 @@ struct AddTorrentSheet: View {
     categoryControls(for: routingTargetPlan)
   }
 
-  private func targetSupportsLabels(for plan: ImportRoutingPlan?) -> Bool {
-    AddTorrentSheetPolicy.targetSupportsLabels(
+  private func targetLabelSupport(
+    for plan: ImportRoutingPlan?
+  ) -> AddTorrentSheetPolicy.TargetLabelSupport {
+    AddTorrentSheetPolicy.targetLabelSupport(
       targetPlan: plan,
       selectedProfile: appState.selectedProfile,
-      selectedSupportsLabels: appState.supportsLabels
+      selectedSupportsLabels: appState.supportsLabels,
+      selectedRPCVersion: appState.sessionConfig?.rpcVersion
     )
+  }
+
+  private func targetSupportsLabels(for plan: ImportRoutingPlan?) -> Bool {
+    targetLabelSupport(for: plan).allowsLabels
   }
 
   private var currentTargetSupportsLabels: Bool {
@@ -1208,13 +1387,18 @@ struct AddTorrentSheet: View {
 
   private func clearPrefillOverrides() {
     let hadExplicitTarget = explicitTargetChoice != nil
+    if prefillOverrideBinding.ownsPausedState {
+      startPaused = false
+    }
+    prefillOverrideBinding = AddTorrentSheetPolicy.PrefillOverrideBinding()
     explicitServerOverride = nil
     explicitCategoryOverride = nil
     explicitPausedOverride = nil
     if hadExplicitTarget {
       clearExplicitTargetServer()
     }
-    downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: initialAutoFillDownloadDir())
+    let fallbackDir = routingTargetPlan != nil ? initialAutoFillDownloadDir() : ""
+    downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: fallbackDir)
   }
 
   private func resetTargetStateAfterClearingExplicitTarget(
@@ -1258,13 +1442,22 @@ struct AddTorrentSheet: View {
 
   private func applyMagnetInputChange(_ newValue: String, forceClearTarget: Bool = false) {
     let previousTarget = directoryTarget
-    let cleared = AddTorrentSheetPolicy.applyMagnetInputChange(
+    let outcome = AddTorrentSheetPolicy.applyMagnetInputChange(
       newValue,
       forceClearTarget: forceClearTarget,
       magnetInput: &magnetInput,
-      explicitTargetChoice: &explicitTargetChoice
+      explicitTargetChoice: &explicitTargetChoice,
+      prefillBinding: &prefillOverrideBinding,
+      explicitServerOverride: &explicitServerOverride,
+      explicitCategoryOverride: &explicitCategoryOverride,
+      explicitPausedOverride: &explicitPausedOverride,
+      startPaused: &startPaused
     )
-    if cleared {
+    if outcome.clearedPrefillOverrides {
+      let fallbackDir = routingTargetPlan != nil ? initialAutoFillDownloadDir() : ""
+      downloadDirState.clearPrefillIfNeeded(fallbackAutoFillDir: fallbackDir)
+    }
+    if outcome.clearedTarget || outcome.clearedPrefillOverrides {
       resetTargetStateAfterClearingExplicitTarget(previousTarget: previousTarget)
     }
     if forceClearTarget {
@@ -1333,6 +1526,7 @@ struct AddTorrentSheet: View {
       set: { newValue in
         startPaused = newValue
         explicitPausedOverride = newValue
+        prefillOverrideBinding.ownsPausedState = false
       }
     )
   }
@@ -2160,9 +2354,16 @@ struct AddTorrentSheet: View {
       )
 
     case .ready(let plan):
+      let labelSupport = targetLabelSupport(for: plan)
+      let labelNotice = AddTorrentSheetPolicy.labelPreviewNotice(
+        for: labelSupport,
+        targetServerName: plan.targetServer.name,
+        requestedLabels: plan.labels
+      )
       let showDetail =
         plan.matchedProfile != nil || plan.routesAwayFromFallbackServer || plan.category != nil
         || explicitServerOverride != nil || effectiveExplicitTargetServerID != nil
+        || labelNotice != nil
       if showDetail {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
@@ -2194,7 +2395,7 @@ struct AddTorrentSheet: View {
             } ?? L10n.string("Server default folder")
           let pausedText =
             plan.paused ? L10n.string("Paused") : L10n.string("Started")
-          let effectiveLabels = targetSupportsLabels(for: plan) ? plan.labels : []
+          let effectiveLabels = labelSupport.allowsLabels ? plan.labels : []
           let labelsText =
             effectiveLabels.isEmpty ? L10n.string("None") : effectiveLabels.joined(separator: ", ")
           let effectiveCategory =
@@ -2223,6 +2424,9 @@ struct AddTorrentSheet: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(2)
+          if let labelNotice {
+            labelPreviewNoticeRow(labelNotice)
+          }
           if effectiveExplicitTargetServerID != nil {
             Divider()
               .padding(.vertical, 2)
@@ -2239,6 +2443,27 @@ struct AddTorrentSheet: View {
             .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
         )
       }
+    }
+  }
+
+  private func labelPreviewNoticeRow(
+    _ notice: AddTorrentSheetPolicy.LabelPreviewNotice
+  ) -> some View {
+    let iconName: String =
+      switch notice {
+      case .unverified:
+        "exclamationmark.circle.fill"
+      case .unsupported:
+        "exclamationmark.triangle.fill"
+      }
+    return HStack(alignment: .top, spacing: 5) {
+      Image(systemName: iconName)
+        .font(.system(size: 11))
+        .foregroundStyle(.orange)
+      Text(notice.localizedMessage)
+        .font(.caption2)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
     }
   }
 
@@ -2841,6 +3066,10 @@ struct AddTorrentSheet: View {
     }
     explicitCategoryOverride = prefill.category
     explicitPausedOverride = prefill.startPaused
+    prefillOverrideBinding = AddTorrentSheetPolicy.PrefillOverrideBinding(
+      source: prefill.sourceURL,
+      ownsPausedState: prefill.startPaused != nil
+    )
     let prefillTargetPlan = routingDecision(
       entryPoint: .browserHandoff,
       explicitDownloadDir: nil,

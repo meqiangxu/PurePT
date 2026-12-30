@@ -1589,6 +1589,57 @@ struct ImportRoutingResolverTests {
     )
     #expect(fallbackPlan.matchesRevalidatedDecision(fallbackAfterSessionFetch))
 
+    // Known sessionDefault remains valid only while unchanged; changes or removal invalidate.
+    let knownDefaultInitial = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [serverA.id: "/old"]
+    )
+    guard case .ready(let knownDefaultPlan) = knownDefaultInitial else {
+      Issue.record("Expected known default fallback plan")
+      return
+    }
+    let knownDefaultUnchanged = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [serverA.id: "/old"]
+    )
+    let knownDefaultChanged = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [serverA.id: "/new"]
+    )
+    let knownDefaultDisappeared = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [:]
+    )
+    let knownDefaultChangedSource = resolveDecision(
+      entryPoint: .watchFolderAutoAdd,
+      trackerInputs: ["tracker.unknown.example"],
+      watchFolderDefaultDir: "/old",
+      fallback: serverA,
+      servers: [serverA, serverB],
+      trackerProfiles: [siteB],
+      sessionDirs: [serverA.id: "/old"]
+    )
+    #expect(knownDefaultPlan.matchesRevalidatedDecision(knownDefaultUnchanged))
+    #expect(!knownDefaultPlan.matchesRevalidatedDecision(knownDefaultChanged))
+    #expect(!knownDefaultPlan.matchesRevalidatedDecision(knownDefaultDisappeared))
+    #expect(!knownDefaultPlan.matchesRevalidatedDecision(knownDefaultChangedSource))
+
     // Opt-out on override-free profile still invalidates.
     let bareProfile = Self.makeTrackerProfile(
       name: "Bare",

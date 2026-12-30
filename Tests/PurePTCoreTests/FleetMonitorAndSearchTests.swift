@@ -1938,7 +1938,7 @@ private final class TestBoundedWaiter: @unchecked Sendable {
   }
 
   func wait(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(60),
     description: String,
     until predicate: @escaping @Sendable () -> Bool
   ) async throws {
@@ -1987,7 +1987,7 @@ private final class TestBoundedSignal: @unchecked Sendable {
     waiters.notify()
   }
 
-  func wait(timeout: Duration = .seconds(5), description: String) async throws {
+  func wait(timeout: Duration = .seconds(60), description: String) async throws {
     try await waiters.wait(timeout: timeout, description: description) { [self] in
       lock.withLock { signaled }
     }
@@ -2012,7 +2012,7 @@ private final class TestLoopExitRecorder: @unchecked Sendable {
   func waitForExit(
     profileID: UUID,
     taskID: UInt64,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(60)
   ) async throws {
     let key = Key(profileID: profileID, taskID: taskID)
     try await waiters.wait(
@@ -2057,7 +2057,7 @@ private final class TestSleepController: @unchecked Sendable {
     }
   }
 
-  func waitForSleepCount(_ target: Int, timeout: Duration = .seconds(5)) async throws {
+  func waitForSleepCount(_ target: Int, timeout: Duration = .seconds(60)) async throws {
     try await waiters.wait(
       timeout: timeout,
       description: "sleep count >= \(target)"

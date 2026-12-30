@@ -768,6 +768,87 @@ validate_widget_extension() {
     err "PurePTWidgetExtension contains forbidden /.build/ LC_RPATH."
     return 1
   fi
+  local undefined_syms
+  undefined_syms="$(nm -u "${appex_exec}" 2>/dev/null || true)"
+  if ! grep -Eq '(^|[[:space:]])_NSExtensionMain$' <<<"${undefined_syms}"; then
+    err "PurePTWidgetExtension must import _NSExtensionMain."
+    return 1
+  fi
+  if ! printf '%s\n' "${rpaths}" | python3 -c '
+import sys
+
+slices = []
+cur = None
+mode = None
+sec_name = None
+sec_seg = None
+stubs_size = None
+stubs_off = None
+
+def flush_section():
+  global sec_name, sec_seg, stubs_size, stubs_off
+  if cur is None:
+    return
+  if sec_name == "__swift5_entry" and sec_seg == "__TEXT":
+    cur["has_swift5_entry"] = True
+  elif sec_name == "__stubs" and sec_seg == "__TEXT":
+    if stubs_size is not None and stubs_off is not None:
+      cur["stubs_range"] = (stubs_off, stubs_size)
+  sec_name = None
+  sec_seg = None
+  stubs_size = None
+  stubs_off = None
+
+for raw in sys.stdin:
+  line = raw.strip()
+  if line == "Load command 0":
+    flush_section()
+    cur = {"has_swift5_entry": False, "stubs_range": None, "entryoff": None}
+    slices.append(cur)
+    mode = None
+    continue
+  if cur is None:
+    continue
+  if line.startswith("Load command "):
+    flush_section()
+    mode = None
+    continue
+  if line == "Section":
+    flush_section()
+    mode = "section"
+    continue
+  if line == "cmd LC_MAIN":
+    flush_section()
+    mode = "lc_main"
+    continue
+  if mode == "section":
+    if line.startswith("sectname "):
+      sec_name = line.split()[1]
+    elif line.startswith("segname "):
+      sec_seg = line.split()[1]
+    elif line.startswith("size "):
+      stubs_size = int(line.split()[1], 16)
+    elif line.startswith("offset "):
+      stubs_off = int(line.split()[1])
+  elif mode == "lc_main" and line.startswith("entryoff "):
+    cur["entryoff"] = int(line.split()[1])
+
+flush_section()
+if not slices:
+  sys.exit(1)
+for s in slices:
+  if not s["has_swift5_entry"] or s["stubs_range"] is None:
+    sys.exit(1)
+  if s["entryoff"] is None:
+    sys.exit(1)
+  off, size = s["stubs_range"]
+  if not (off <= s["entryoff"] < off + size):
+    sys.exit(1)
+'; then
+    err "PurePTWidgetExtension must set LC_MAIN to _NSExtensionMain" \
+      "stub and retain __TEXT,__swift5_entry."
+    return 1
+  fi
 
   if [[ ! -f "${appex_plist}" ]]; then
     err "Missing widget Info.plist: ${appex_plist}"
@@ -780,6 +861,10 @@ validate_widget_extension() {
     "${appex_plist}" ":CFBundleExecutable" "PurePTWidgetExtension" || return 1
   assert_plist_equals \
     "${appex_plist}" ":CFBundleName" "PurePTWidgetExtension" || return 1
+  assert_plist_contains \
+    "${appex_plist}" ":CFBundleSupportedPlatforms" "MacOSX" || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":DTPlatformName" "macosx" || return 1
   assert_plist_equals \
     "${appex_plist}" ":NSExtension:NSExtensionPointIdentifier" \
     "com.apple.widgetkit-extension" || return 1

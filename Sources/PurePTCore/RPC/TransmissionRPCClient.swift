@@ -213,6 +213,21 @@ public actor TransmissionRPCClient: TorrentBackend {
     "labels",
   ]
 
+  /// Compact field list for cross-server browsing without file lists, peers, or piece maps.
+  public static let fleetBrowserTorrentFields: [String] =
+    fleetSummaryTorrentFields + [
+      "downloadDir",
+      "uploadRatio",
+      "secondsSeeding",
+      "isPrivate",
+      "addedDate",
+      "uploadedEver",
+      "downloadedEver",
+      "leftUntilDone",
+      "sizeWhenDone",
+      "peersConnected",
+    ]
+
   private var profile: ServerProfile
   private var sessionID: String?
   private var profileEpoch: UInt64 = 0
@@ -661,6 +676,23 @@ public actor TransmissionRPCClient: TorrentBackend {
       TorrentGetArguments(target: .all, fields: Self.fleetSummaryTorrentFields)
     }
     return response.torrents.map(FleetTorrentSummary.init(torrent:))
+  }
+
+  /// Fetches session stats and compact cross-server browser summaries without file lists.
+  public func getFleetTelemetry(timeout: TimeInterval) async throws -> FleetPollTelemetry {
+    async let stats = getSessionStats(timeout: timeout)
+    async let summariesResponse = send(
+      method: "torrent-get",
+      responseType: TorrentGetResponse.self,
+      timeout: timeout
+    ) {
+      TorrentGetArguments(target: .all, fields: Self.fleetBrowserTorrentFields)
+    }
+    let resolvedStats = try await stats
+    let resolvedSummaries = try await summariesResponse.torrents.map(
+      FleetTorrentSummary.init(torrent:)
+    )
+    return FleetPollTelemetry(stats: resolvedStats, summaries: resolvedSummaries)
   }
 
   /// Executes `torrent-get` for `target`, updating backend-local ID maps.

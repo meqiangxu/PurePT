@@ -23,8 +23,14 @@
   <string>PurePTWidgetExtension</string>
   <key>CFBundlePackageType</key>
   <string>XPC!</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>DTPlatformName</key>
+  <string>macosx</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.4.0</string>
+  <string>2.5.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
