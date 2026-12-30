@@ -21,28 +21,68 @@ extension AppState {
     guard await syncClientProfileIfNeeded(for: epoch) else {
       throw Task.isCancelled ? CancellationError() : TransmissionRPCError.profileChanged
     }
-    if !move && !client.capabilities.supportsLocationChangeWithoutMove {
-      throw TransmissionRPCError.invalidArgument(
-        L10n.string(
-          "qBittorrent always moves files on disk when changing location and does not support "
-            + "metadata-only relinking."
+    guard !move && !client.capabilities.supportsLocationChangeWithoutMove else {
+      let targetProfile = selectedProfile
+      let digest = BatchOperationDigest.forMove(location: trimmed, moveFiles: move)
+      let intentItems = uniqueTargets.map { torrent in
+        BatchOperationItem(
+          torrentID: torrent.id,
+          torrentIdentityKey: torrent.stableIdentityKey,
+          status: .requested,
+          evidenceDigest: digest,
+          updatedAt: nowProvider()
         )
+      }
+      guard
+        let batchRecord = recordBatchIntent(
+          profile: targetProfile,
+          kind: .moveData,
+          items: intentItems
+        )
+      else {
+        throw BatchOperationLogError.writeFailed(
+          batchHistoryLastError ?? L10n.string("Could not record operation intent.")
+        )
+      }
+      do {
+        try await withBoundClient(for: epoch) { client in
+          try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
+        }
+      } catch {
+        let classified = Self.classifyBatchOutcome(for: error)
+        updateBatchItems(
+          recordID: batchRecord.id,
+          updates: Self.uniformBatchItemUpdates(
+            for: batchRecord,
+            status: classified.status,
+            failureCategory: classified.failureCategory
+          )
+        )
+        throw error
+      }
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(for: batchRecord, status: .confirmed)
       )
-    }
-    try await withBoundClient(for: epoch) { client in
-      try await client.setLocation(ids: uniqueTargets.map(\.id), location: trimmed, move: move)
-    }
-    guard epoch == connectionEpoch else { return }
-    refreshGeneration += 1
+      guard epoch == connectionEpoch else { return }
+      refreshGeneration += 1
 
-    if uniqueTargets.count == 1, let first = uniqueTargets.first {
-      let key = move ? "Moved %@ to %@" : "Updated location for %@ to %@"
-      showNotice(L10n.format(key, first.name, trimmed), style: .success)
-    } else {
-      let key = move ? "Moved %lld torrents to %@" : "Updated location for %lld torrents to %@"
-      showNotice(L10n.format(key, uniqueTargets.count, trimmed), style: .success)
+      if uniqueTargets.count == 1, let first = uniqueTargets.first {
+        let key = move ? "Moved %@ to %@" : "Updated location for %@ to %@"
+        showNotice(L10n.format(key, first.name, trimmed), style: .success)
+      } else {
+        let key = move ? "Moved %lld torrents to %@" : "Updated location for %lld torrents to %@"
+        showNotice(L10n.format(key, uniqueTargets.count, trimmed), style: .success)
+      }
+      await refresh(forceSessionFetch: false)
+      return
     }
-    await refresh(forceSessionFetch: false)
+    throw TransmissionRPCError.invalidArgument(
+      L10n.string(
+        "qBittorrent always moves files on disk when changing location and does not support "
+          + "metadata-only relinking."
+      )
+    )
   }
 
   func updateTorrentBandwidth(
@@ -306,10 +346,20 @@ extension AppState {
     }
   }
 
-  private func withSerializedLabelMutation(
+  func withSerializedLabelMutation(
     epoch: Int,
     body: () async -> Void
   ) async {
+    _ = await withSerializedLabelMutation(epoch: epoch, defaultResult: ()) {
+      await body()
+    }
+  }
+
+  func withSerializedLabelMutation<T: Sendable>(
+    epoch: Int,
+    defaultResult: T,
+    body: () async -> T
+  ) async -> T {
     if isLabelMutationInFlight {
       await withCheckedContinuation { continuation in
         labelMutationWaiters.append(continuation)
@@ -325,9 +375,9 @@ extension AppState {
         isLabelMutationInFlight = false
       }
     }
-    guard epoch == connectionEpoch else { return }
-    guard await syncClientProfileIfNeeded(for: epoch) else { return }
-    await body()
+    guard epoch == connectionEpoch else { return defaultResult }
+    guard await syncClientProfileIfNeeded(for: epoch) else { return defaultResult }
+    return await body()
   }
 
   func addLabels(_ rawLabels: [String], to targets: [Torrent]) async {
@@ -432,11 +482,34 @@ extension AppState {
     let liveTargets = targetIDs.compactMap { torrentsByID[$0] }
     guard !liveTargets.isEmpty else { return }
     let ids = liveTargets.map(\.id)
+    let intentItems = liveTargets.map { torrent in
+      let delta = BatchLabelDelta.makeSafe(prior: torrent.labels, target: normalized)
+      return BatchOperationItem(
+        torrentID: torrent.id,
+        torrentIdentityKey: torrent.stableIdentityKey,
+        status: .requested,
+        labelDelta: delta,
+        updatedAt: nowProvider()
+      )
+    }
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .labelChange,
+        items: intentItems
+      )
+    else {
+      return
+    }
 
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.setTorrentLabels(ids: ids, labels: normalized)
       }
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(for: batchRecord, status: .confirmed)
+      )
       guard epoch == connectionEpoch else { return }
       applyCommittedLabelsOptimistically(normalized, toIDs: ids)
       refreshGeneration += 1
@@ -461,6 +534,15 @@ extension AppState {
         await refresh(forceSessionFetch: false)
       }
     } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
       guard epoch == connectionEpoch else { return }
       if Self.isCancellationOrProfileChange(error) {
         return
@@ -621,11 +703,33 @@ extension AppState {
     }
     let ids = uniqueTargets.map(\.id)
     let idSet = Set(ids)
+    let intentItems = uniqueTargets.map { torrent in
+      BatchOperationItem(
+        torrentID: torrent.id,
+        torrentIdentityKey: torrent.stableIdentityKey,
+        status: .requested,
+        wasLocalDataDeletionRequested: deleteLocalData,
+        updatedAt: nowProvider()
+      )
+    }
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .removal,
+        items: intentItems
+      )
+    else {
+      return
+    }
 
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.removeTorrents(ids: ids, deleteLocalData: deleteLocalData)
       }
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(for: batchRecord, status: .confirmed)
+      )
       guard epoch == connectionEpoch else { return }
       refreshGeneration += 1
       torrents.removeAll { idSet.contains($0.id) }
@@ -653,6 +757,15 @@ extension AppState {
       }
       await refresh(forceSessionFetch: false)
     } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
       guard epoch == connectionEpoch else { return }
       if Self.isCancellationOrProfileChange(error) {
         return
@@ -1014,18 +1127,62 @@ extension AppState {
     )
     let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
     let addAutoManaged = supportsCategories ? autoManaged : nil
-    let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
-      try await client.addTorrent(
-        metainfoBase64: metainfoBase64,
-        downloadDir: downloadDir,
-        paused: paused,
-        labels: labelPlan.addLabels,
-        category: addCategory,
-        autoManaged: addAutoManaged,
-        filesUnwanted: filesUnwanted,
-        canSubmit: canSubmit
+    let importDigest = BatchOperationDigest.forImport(
+      sourceKind: "metainfo",
+      destinationPath: downloadDir
+    )
+    let intentItem = BatchOperationItem(
+      torrentID: BatchOperationSanitizer.makePendingImportTorrentID(),
+      status: .requested,
+      evidenceDigest: importDigest,
+      updatedAt: nowProvider()
+    )
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .importTorrent,
+        items: [intentItem]
+      )
+    else {
+      throw BatchOperationLogError.writeFailed(
+        batchHistoryLastError ?? L10n.string("Could not record operation intent.")
       )
     }
+    let result: AddTorrentResult
+    do {
+      result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
+        try await client.addTorrent(
+          metainfoBase64: metainfoBase64,
+          downloadDir: downloadDir,
+          paused: paused,
+          labels: labelPlan.addLabels,
+          category: addCategory,
+          autoManaged: addAutoManaged,
+          filesUnwanted: filesUnwanted,
+          canSubmit: canSubmit
+        )
+      }
+    } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
+      throw error
+    }
+    updateBatchItems(
+      recordID: batchRecord.id,
+      updates: Self.uniformBatchItemUpdates(
+        for: batchRecord,
+        status: result.isDuplicate ? .skipped : .confirmed,
+        failureCategory: result.isDuplicate ? .duplicate : nil,
+        resolvedTorrentID: result.id
+      )
+    )
     guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
@@ -1068,17 +1225,64 @@ extension AppState {
     )
     let addCategory = supportsCategories ? TorrentCategoryUtility.normalizeName(category) : nil
     let addAutoManaged = supportsCategories ? autoManaged : nil
-    let result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
-      try await client.addTorrent(
-        filenameOrMagnet: filenameOrMagnet,
-        downloadDir: downloadDir,
-        paused: paused,
-        labels: labelPlan.addLabels,
-        category: addCategory,
-        autoManaged: addAutoManaged,
-        canSubmit: canSubmit
+    let extractedID =
+      BatchOperationSanitizer.extractInfoHash(fromMagnet: filenameOrMagnet)
+      ?? BatchOperationSanitizer.makePendingImportTorrentID()
+    let importDigest = BatchOperationDigest.forImport(
+      sourceKind: "uri_or_magnet",
+      destinationPath: downloadDir
+    )
+    let intentItem = BatchOperationItem(
+      torrentID: extractedID,
+      status: .requested,
+      evidenceDigest: importDigest,
+      updatedAt: nowProvider()
+    )
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .importTorrent,
+        items: [intentItem]
+      )
+    else {
+      throw BatchOperationLogError.writeFailed(
+        batchHistoryLastError ?? L10n.string("Could not record operation intent.")
       )
     }
+    let result: AddTorrentResult
+    do {
+      result = try await withBoundClient(for: epoch, isCurrent: isCurrent) { client in
+        try await client.addTorrent(
+          filenameOrMagnet: filenameOrMagnet,
+          downloadDir: downloadDir,
+          paused: paused,
+          labels: labelPlan.addLabels,
+          category: addCategory,
+          autoManaged: addAutoManaged,
+          canSubmit: canSubmit
+        )
+      }
+    } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
+      throw error
+    }
+    updateBatchItems(
+      recordID: batchRecord.id,
+      updates: Self.uniformBatchItemUpdates(
+        for: batchRecord,
+        status: result.isDuplicate ? .skipped : .confirmed,
+        failureCategory: result.isDuplicate ? .duplicate : nil,
+        resolvedTorrentID: result.id
+      )
+    )
     guard isCurrent() else { throw CancellationError() }
     await finalizeAddedTorrent(
       result,
@@ -1232,29 +1436,108 @@ extension AppState {
     successMessage: String,
     epoch: Int
   ) async {
+    var intentItems: [BatchOperationItem] = []
+    var itemIDByTorrentID: [TorrentID: UUID] = [:]
+    for group in updates {
+      for id in group.ids {
+        let live = torrentsByID[id]
+        let priorLabels = live?.labels ?? []
+        let delta = BatchLabelDelta.makeSafe(prior: priorLabels, target: group.labels)
+        let item = BatchOperationItem(
+          torrentID: id,
+          torrentIdentityKey: live?.stableIdentityKey ?? id.stableIdentityKey,
+          status: .requested,
+          labelDelta: delta,
+          updatedAt: nowProvider()
+        )
+        itemIDByTorrentID[id] = item.id
+        intentItems.append(item)
+      }
+    }
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .labelChange,
+        items: intentItems
+      )
+    else {
+      return
+    }
+
+    var itemUpdates: [UUID: BatchOperationItemUpdate] = [:]
     var firstError: Error?
     var succeededGroups = 0
     var failedGroups = 0
     var stagedLabelsByID: [TorrentID: [String]] = [:]
+    var aborted = false
+    var discardStagedOptimisticUpdates = false
+    var abortCategory: BatchFailureCategory = .cancelled
+
     for group in updates {
-      guard epoch == connectionEpoch else { return }
+      if aborted || epoch != connectionEpoch {
+        let reason: BatchFailureCategory =
+          epoch == connectionEpoch ? abortCategory : .profileChanged
+        for id in group.ids {
+          if let itemID = itemIDByTorrentID[id] {
+            itemUpdates[itemID] = BatchOperationItemUpdate(
+              status: .skipped,
+              failureCategory: reason
+            )
+          }
+        }
+        continue
+      }
       do {
         try await withBoundClient(for: epoch) { client in
           try await client.setTorrentLabels(ids: group.ids, labels: group.labels)
         }
-        guard epoch == connectionEpoch else { return }
+        guard epoch == connectionEpoch else {
+          for id in group.ids {
+            if let itemID = itemIDByTorrentID[id] {
+              itemUpdates[itemID] = BatchOperationItemUpdate(
+                status: .unknown,
+                failureCategory: .profileChanged
+              )
+            }
+          }
+          aborted = true
+          discardStagedOptimisticUpdates = true
+          abortCategory = .profileChanged
+          continue
+        }
         for id in group.ids {
           stagedLabelsByID[id] = group.labels
+          if let itemID = itemIDByTorrentID[id] {
+            itemUpdates[itemID] = BatchOperationItemUpdate(
+              status: .confirmed,
+              failureCategory: nil
+            )
+          }
         }
         succeededGroups += 1
       } catch {
-        guard epoch == connectionEpoch else { return }
+        let classified = Self.classifyBatchOutcome(for: error)
+        for id in group.ids {
+          if let itemID = itemIDByTorrentID[id] {
+            itemUpdates[itemID] = BatchOperationItemUpdate(
+              status: classified.status,
+              failureCategory: classified.failureCategory
+            )
+          }
+        }
         if Self.isCancellationOrProfileChange(error) {
           if case TransmissionRPCError.profileChanged = error {
-            return
+            discardStagedOptimisticUpdates = true
           }
-          applyCommittedLabelsOptimistically(stagedLabelsByID)
-          return
+          aborted = true
+          abortCategory = classified.failureCategory
+          continue
+        }
+        guard epoch == connectionEpoch else {
+          aborted = true
+          discardStagedOptimisticUpdates = true
+          abortCategory = .profileChanged
+          continue
         }
         failedGroups += 1
         if firstError == nil {
@@ -1263,8 +1546,15 @@ extension AppState {
       }
     }
 
+    updateBatchItems(recordID: batchRecord.id, updates: itemUpdates)
+
     guard epoch == connectionEpoch else { return }
-    applyCommittedLabelsOptimistically(stagedLabelsByID)
+    if !discardStagedOptimisticUpdates {
+      applyCommittedLabelsOptimistically(stagedLabelsByID)
+    }
+    if aborted && firstError == nil {
+      return
+    }
     if let firstError {
       let rawDetail =
         (firstError as? LocalizedError)?.errorDescription ?? firstError.localizedDescription
@@ -1311,6 +1601,26 @@ extension AppState {
     }
 
     let preferTrackerList = supportsTrackerList
+    let addedURL = plan.legacyUpdate.trackerAdd?.first ?? announce
+    let trackerDigest = BatchOperationDigest.forTrackerChange(action: "add", urls: [addedURL])
+    let intentItem = BatchOperationItem(
+      torrentID: liveTorrent.id,
+      torrentIdentityKey: liveTorrent.stableIdentityKey,
+      status: .requested,
+      evidenceDigest: trackerDigest,
+      updatedAt: nowProvider()
+    )
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .trackerEdit,
+        items: [intentItem]
+      )
+    else {
+      throw BatchOperationLogError.writeFailed(
+        batchHistoryLastError ?? L10n.string("Could not record operation intent.")
+      )
+    }
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.updateTorrentTrackers(
@@ -1321,6 +1631,15 @@ extension AppState {
         )
       }
     } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
       if Self.isCancellationOrProfileChange(error) {
         throw error
       }
@@ -1334,9 +1653,12 @@ extension AppState {
       }
       throw redactedTrackerError(error)
     }
+    updateBatchItems(
+      recordID: batchRecord.id,
+      updates: Self.uniformBatchItemUpdates(for: batchRecord, status: .confirmed)
+    )
 
     guard epoch == connectionEpoch else { return }
-    let addedURL = plan.legacyUpdate.trackerAdd?.first ?? announce
     let redactedURL = SensitiveTextRedactor.redactTrackerURL(addedURL)
     showNotice(
       L10n.format("Added tracker (%@) to %@", redactedURL, liveTorrent.name),
@@ -1381,6 +1703,29 @@ extension AppState {
     }
 
     let preferTrackerList = supportsTrackerList
+    let updatedURL = plan.legacyUpdate.trackerReplace?.first?.announce ?? newAnnounce
+    let trackerDigest = BatchOperationDigest.forTrackerChange(
+      action: "replace",
+      urls: [expectedAnnounce ?? "", updatedURL]
+    )
+    let intentItem = BatchOperationItem(
+      torrentID: liveTorrent.id,
+      torrentIdentityKey: liveTorrent.stableIdentityKey,
+      status: .requested,
+      evidenceDigest: trackerDigest,
+      updatedAt: nowProvider()
+    )
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .trackerEdit,
+        items: [intentItem]
+      )
+    else {
+      throw BatchOperationLogError.writeFailed(
+        batchHistoryLastError ?? L10n.string("Could not record operation intent.")
+      )
+    }
     do {
       try await withBoundClient(for: epoch) { client in
         try await client.updateTorrentTrackers(
@@ -1391,6 +1736,15 @@ extension AppState {
         )
       }
     } catch {
+      let classified = Self.classifyBatchOutcome(for: error)
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(
+          for: batchRecord,
+          status: classified.status,
+          failureCategory: classified.failureCategory
+        )
+      )
       if Self.isCancellationOrProfileChange(error) {
         throw error
       }
@@ -1404,9 +1758,12 @@ extension AppState {
       }
       throw redactedTrackerError(error)
     }
+    updateBatchItems(
+      recordID: batchRecord.id,
+      updates: Self.uniformBatchItemUpdates(for: batchRecord, status: .confirmed)
+    )
 
     guard epoch == connectionEpoch else { return }
-    let updatedURL = plan.legacyUpdate.trackerReplace?.first?.announce ?? newAnnounce
     let redactedURL = SensitiveTextRedactor.redactTrackerURL(updatedURL)
     showNotice(
       L10n.format("Updated tracker (%@) on %@", redactedURL, liveTorrent.name),
@@ -1436,12 +1793,35 @@ extension AppState {
     guard await syncClientProfileIfNeeded(for: epoch) else { return }
 
     let preferTrackerList = supportsTrackerList
+    var activeBatchRecord: BatchOperationRecord?
     do {
       let plan = try TrackerListBuilder.planRemove(
         trackerID: trackerID,
         expectedAnnounce: expectedAnnounce,
         from: liveTorrent.trackerStats
       )
+      let removeURL = expectedAnnounce ?? targetTracker?.announce ?? ""
+      let trackerDigest = BatchOperationDigest.forTrackerChange(
+        action: "remove",
+        urls: [removeURL]
+      )
+      let intentItem = BatchOperationItem(
+        torrentID: liveTorrent.id,
+        torrentIdentityKey: liveTorrent.stableIdentityKey,
+        status: .requested,
+        evidenceDigest: trackerDigest,
+        updatedAt: nowProvider()
+      )
+      guard
+        let batchRecord = recordBatchIntent(
+          profile: selectedProfile,
+          kind: .trackerEdit,
+          items: [intentItem]
+        )
+      else {
+        return
+      }
+      activeBatchRecord = batchRecord
       try await withBoundClient(for: epoch) { client in
         try await client.updateTorrentTrackers(
           ids: [liveTorrent.id],
@@ -1450,6 +1830,10 @@ extension AppState {
           preferTrackerList: preferTrackerList
         )
       }
+      updateBatchItems(
+        recordID: batchRecord.id,
+        updates: Self.uniformBatchItemUpdates(for: batchRecord, status: .confirmed)
+      )
       guard epoch == connectionEpoch else { return }
       let redactedURL =
         targetTracker?.redactedAnnounceURL ?? targetTracker?.displayHost ?? L10n.string("Tracker")
@@ -1460,6 +1844,17 @@ extension AppState {
       refreshGeneration += 1
       await refresh(forceSessionFetch: false)
     } catch {
+      if let batchRecord = activeBatchRecord {
+        let classified = Self.classifyBatchOutcome(for: error)
+        updateBatchItems(
+          recordID: batchRecord.id,
+          updates: Self.uniformBatchItemUpdates(
+            for: batchRecord,
+            status: classified.status,
+            failureCategory: classified.failureCategory
+          )
+        )
+      }
       guard epoch == connectionEpoch else { return }
       if Self.isCancellationOrProfileChange(error) {
         return
@@ -1497,6 +1892,53 @@ extension AppState {
         firstErrorMessage: nil
       )
     }
+    var intentItems: [BatchOperationItem] = []
+    var itemIDByTorrentID: [TorrentID: UUID] = [:]
+    intentItems.reserveCapacity(preview.torrentPlans.count)
+    for plan in preview.torrentPlans {
+      let live = torrentsByID[plan.torrentID]
+      let digest = BatchOperationDigest.forTrackerChange(
+        action: "batch_replace",
+        urls: plan.replacements.map(\.announce)
+      )
+      let item = BatchOperationItem(
+        torrentID: plan.torrentID,
+        torrentIdentityKey: live?.stableIdentityKey ?? plan.torrentID.stableIdentityKey,
+        status: .requested,
+        evidenceDigest: digest,
+        updatedAt: nowProvider()
+      )
+      itemIDByTorrentID[plan.torrentID] = item.id
+      intentItems.append(item)
+    }
+    guard
+      let batchRecord = recordBatchIntent(
+        profile: selectedProfile,
+        kind: .trackerEdit,
+        items: intentItems
+      )
+    else {
+      return BatchTrackerReplaceOutcome(
+        updatedTorrentCount: 0,
+        updatedTrackerCount: 0,
+        failedTorrentCount: 0,
+        firstErrorMessage: batchHistoryLastError
+      )
+    }
+
+    var itemUpdates: [UUID: BatchOperationItemUpdate] = [:]
+    defer {
+      let remainingCategory: BatchFailureCategory =
+        epoch == connectionEpoch ? .cancelled : .profileChanged
+      for item in batchRecord.items where itemUpdates[item.id] == nil {
+        itemUpdates[item.id] = BatchOperationItemUpdate(
+          status: .skipped,
+          failureCategory: remainingCategory
+        )
+      }
+      updateBatchItems(recordID: batchRecord.id, updates: itemUpdates)
+    }
+
     var updatedTorrentCount = 0
     var updatedTrackerCount = 0
     var failedTorrentCount = 0
@@ -1509,6 +1951,21 @@ extension AppState {
         let redacted = redactedTrackerError(error)
         let raw = (redacted as? LocalizedError)?.errorDescription ?? redacted.localizedDescription
         firstErrorMessage = SensitiveTextRedactor.redactSensitiveText(raw)
+      }
+    }
+
+    func markPlans(
+      _ plans: [BatchTrackerReplacePreview.TorrentPlan],
+      status: BatchOutcomeStatus,
+      failureCategory: BatchFailureCategory? = nil
+    ) {
+      for plan in plans {
+        if let itemID = itemIDByTorrentID[plan.torrentID] {
+          itemUpdates[itemID] = BatchOperationItemUpdate(
+            status: status,
+            failureCategory: failureCategory
+          )
+        }
       }
     }
 
@@ -1526,10 +1983,16 @@ extension AppState {
             preferTrackerList: preferTrackerList
           )
         }
-        guard epoch == connectionEpoch else { return false }
+        guard epoch == connectionEpoch else {
+          markPlans([plan], status: .unknown, failureCategory: .profileChanged)
+          return false
+        }
+        markPlans([plan], status: .confirmed)
         updatedTorrentCount += 1
         updatedTrackerCount += plan.replacements.count
       } catch {
+        let classified = Self.classifyBatchOutcome(for: error)
+        markPlans([plan], status: classified.status, failureCategory: classified.failureCategory)
         guard epoch == connectionEpoch else { return false }
         if Self.isCancellationOrProfileChange(error) {
           return false
@@ -1570,6 +2033,7 @@ extension AppState {
             )
           }
           guard epoch == connectionEpoch else {
+            markPlans(group.plans, status: .unknown, failureCategory: .profileChanged)
             return BatchTrackerReplaceOutcome(
               updatedTorrentCount: updatedTorrentCount,
               updatedTrackerCount: updatedTrackerCount,
@@ -1577,10 +2041,17 @@ extension AppState {
               firstErrorMessage: firstErrorMessage
             )
           }
+          markPlans(group.plans, status: .confirmed)
           updatedTorrentCount += group.plans.count
           updatedTrackerCount += group.plans.reduce(0) { $0 + $1.replacements.count }
         } catch let error as TransmissionRPCError {
           guard epoch == connectionEpoch else {
+            let classified = Self.classifyBatchOutcome(for: error)
+            markPlans(
+              group.plans,
+              status: classified.status,
+              failureCategory: classified.failureCategory
+            )
             return BatchTrackerReplaceOutcome(
               updatedTorrentCount: updatedTorrentCount,
               updatedTrackerCount: updatedTrackerCount,
@@ -1600,10 +2071,17 @@ extension AppState {
               }
             }
           } else {
+            let classified = Self.classifyBatchOutcome(for: error)
+            markPlans(
+              group.plans,
+              status: classified.status,
+              failureCategory: classified.failureCategory
+            )
             recordFailure(error, torrentCount: group.plans.count)
           }
         } catch is TrackerURLValidationError {
           guard epoch == connectionEpoch else {
+            markPlans(group.plans, status: .failed, failureCategory: .validation)
             return BatchTrackerReplaceOutcome(
               updatedTorrentCount: updatedTorrentCount,
               updatedTrackerCount: updatedTrackerCount,
@@ -1622,6 +2100,12 @@ extension AppState {
             }
           }
         } catch {
+          let classified = Self.classifyBatchOutcome(for: error)
+          markPlans(
+            group.plans,
+            status: classified.status,
+            failureCategory: classified.failureCategory
+          )
           guard epoch == connectionEpoch else {
             return BatchTrackerReplaceOutcome(
               updatedTorrentCount: updatedTorrentCount,

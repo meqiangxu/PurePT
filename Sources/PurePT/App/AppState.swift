@@ -1295,6 +1295,12 @@ final class AppState {
   )
   internal var activeLifecycleObserverCountForTesting: Int { lifecycleObserverBag.count }
   @ObservationIgnored let transferHistoryStore: any TransferHistoryStoring
+  @ObservationIgnored let batchOperationLogStore: any BatchOperationLogStoring
+  var batchOperationRecords: [BatchOperationRecord] = []
+  var batchHistoryRetention: BatchHistoryRetentionPolicy = .default
+  var isBatchHistorySheetPresented: Bool = false
+  var pendingLabelUndoPreview: BatchLabelUndoPreview?
+  var batchHistoryLastError: String?
   let widgetSnapshotStore: WidgetSnapshotStore?
   let widgetCenterReloader: any WidgetCenterReloading
   @ObservationIgnored var widgetSnapshotWriteTask: Task<Void, Never>?
@@ -1393,6 +1399,7 @@ final class AppState {
     nowProvider: @escaping @Sendable () -> Date = Date.init,
     mainWindowOpener: (@MainActor () -> Void)? = nil,
     transferHistoryStore: (any TransferHistoryStoring)? = nil,
+    batchOperationLogStore: (any BatchOperationLogStoring)? = nil,
     widgetSnapshotStore: WidgetSnapshotStore? = nil,
     widgetCenterReloader: (any WidgetCenterReloading)? = nil,
     backupStorage: SettingsBackupStorage? = nil,
@@ -1412,6 +1419,12 @@ final class AppState {
       ?? (autoStartPolling
         ? FileTransferHistoryStore(loadSynchronously: false)
         : InMemoryTransferHistoryStore())
+    let usesLiveBatchLogStorage = autoStartPolling && userDefaults === UserDefaults.standard
+    self.batchOperationLogStore =
+      batchOperationLogStore
+      ?? (usesLiveBatchLogStorage
+        ? FileBatchOperationLogStore()
+        : InMemoryBatchOperationLogStore())
     self.notificationDeliverer =
       notificationDeliverer
       ?? (autoStartPolling ? SystemNotificationDeliverer() : NoopNotificationDeliverer())
@@ -1635,6 +1648,20 @@ final class AppState {
     self.pushNotificationSettings = Self.loadPushNotificationSettings(from: userDefaults)
     self.trackerQuotaAlertPolicy = Self.loadTrackerQuotaAlertPolicy(from: userDefaults)
     self.transferHistory = self.transferHistoryStore.history(for: resolvedProfileID)
+    if let loadError = self.batchOperationLogStore.loadError {
+      self.batchHistoryLastError = SensitiveTextRedactor.redactSensitiveText(loadError)
+    } else {
+      do {
+        try self.batchOperationLogStore.markRestartPendingAsUnknown(now: nowProvider())
+        try self.batchOperationLogStore.pruneExpired(now: nowProvider())
+      } catch {
+        self.batchHistoryLastError = SensitiveTextRedactor.redactSensitiveText(
+          error.localizedDescription
+        )
+      }
+    }
+    self.batchHistoryRetention = self.batchOperationLogStore.loadRetentionPolicy()
+    self.batchOperationRecords = self.batchOperationLogStore.loadAll()
     if let rawMode = userDefaults.string(forKey: Keys.menuBarDisplayMode),
       let mode = MenuBarDisplayMode(rawValue: rawMode)
     {
@@ -1832,6 +1859,7 @@ final class AppState {
       clipboardWriter: NoopClipboardWriter(),
       externalURLOpener: NoopExternalURLOpener(),
       transferHistoryStore: InMemoryTransferHistoryStore(),
+      batchOperationLogStore: InMemoryBatchOperationLogStore(),
       widgetSnapshotStore: nil,
       widgetCenterReloader: NoopWidgetCenterReloader()
     )
@@ -1845,6 +1873,7 @@ final class AppState {
       && notificationDeliverer is NoopNotificationDeliverer
       && languageApplier is NoopLanguageApplier
       && transferHistoryStore is InMemoryTransferHistoryStore
+      && batchOperationLogStore is InMemoryBatchOperationLogStore
       && widgetSnapshotStore == nil
       && widgetCenterReloader is NoopWidgetCenterReloader
       && pollingTask == nil
