@@ -194,7 +194,7 @@ struct BackupSettingsSection: View {
           .buttonStyle(.bordered)
           .controlSize(.mini)
         }
-        if !appState.restoreSafetyHold.heldRSSFeedIDs.isEmpty {
+        if !appState.releasableRestoredRSSFeedIDs.isEmpty {
           Button("Enable RSS polling") {
             appState.releaseAllRestoredRSSFeedsHold()
           }
@@ -236,6 +236,18 @@ struct BackupSettingsSection: View {
           .buttonStyle(.bordered)
           .controlSize(.mini)
         }
+      }
+      let pendingRSSCount = appState.restoreSafetyHold.pendingRSSFeedURLReentryIDs.count
+      if pendingRSSCount > 0 {
+        Text(
+          L10n.format(
+            "%lld RSS feed(s) remain paused until you re-enter the URL or inspect and confirm "
+              + "the saved source in RSS Manager.",
+            Int64(pendingRSSCount)
+          )
+        )
+        .font(.caption2)
+        .foregroundStyle(.orange)
       }
       if !appState.restoreSafetyHold.heldPushChannelIDs.isEmpty {
         Text(

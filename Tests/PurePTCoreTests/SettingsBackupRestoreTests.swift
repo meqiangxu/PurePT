@@ -2482,4 +2482,31 @@ struct SettingsBackupRestoreTests {
     #expect(existingPlan.finalWatchFolder == BackupWatchFolderSettings())
     #expect(existingPlan.safetyHoldState.holdWatchFolder == false)
   }
+
+  @Test("Pending RSS URL re-entry keeps feed held even when heldRSSFeedIDs is empty")
+  func pendingRSSURLReentryFailsClosed() {
+    let feedA = UUID()
+    let feedB = UUID()
+    let hold = RestoreSafetyHoldState(
+      credentialsRequiringReentry: [
+        CredentialReentryItem(kind: .rssFeedURL, targetID: feedA, displayName: "Tracker A")
+      ]
+    )
+    #expect(hold.hasPendingRSSFeedURLReentry(feedA))
+    #expect(!hold.hasPendingRSSFeedURLReentry(feedB))
+    #expect(hold.pendingRSSFeedURLReentryIDs == [feedA])
+    #expect(hold.isRSSFeedHeld(feedA))
+    #expect(!hold.isRSSFeedHeld(feedB))
+    #expect(hold.hasAnyActiveHold)
+  }
+
+  @Test("RSS URLChange tracks whether it writes a feed URL versus deleting it")
+  func rssURLChangeTracksWriteFlag() {
+    let replacement = RSSFeedStore.URLChange(
+      replacement: "https://tracker.example/rss.php?passkey=SECRET"
+    )
+    let deletion = RSSFeedStore.URLChange(replacement: nil)
+    #expect(replacement.writesFeedURL)
+    #expect(!deletion.writesFeedURL)
+  }
 }
