@@ -790,7 +790,8 @@ public struct PurePTStore: Sendable {
     mode: SingleServerSaveMode,
     existingProfile: ServerProfile?,
     credentialUpdate: ProfileCredentialUpdate,
-    allowMultipleProfiles: Bool
+    allowMultipleProfiles: Bool,
+    selectAddedProfile: Bool
   ) throws {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
@@ -814,7 +815,9 @@ public struct PurePTStore: Sendable {
         if case .credentialSaveFailed = error { finishMembershipChange() }
         throw error
       }
-      setSelectedProfileID(candidate.id)
+      if profiles.isEmpty || selectAddedProfile {
+        setSelectedProfileID(candidate.id)
+      }
       if !candidate.password.isEmpty { finishMembershipChange() }
 
     case .edit(let id):

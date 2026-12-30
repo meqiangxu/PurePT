@@ -154,8 +154,8 @@ struct AddTorrentSheet: View {
         }
       }
       .interactiveDismissDisabled(isSubmitting)
-      .onChange(of: profile) { _, _ in
-        guard availableServers.count == 1 else { return }
+      .onChange(of: shouldDismissInvalidDestination, initial: true) { _, invalid in
+        guard invalid else { return }
         coordinator.cancel()
         dismiss()
       }
@@ -170,6 +170,13 @@ struct AddTorrentSheet: View {
         }
       }
     }
+  }
+
+  private var shouldDismissInvalidDestination: Bool {
+    // Preserve the outcome if a request has already been sent.
+    if isSubmitting || didCompleteAdd { return false }
+    if case .completed = coordinator.state { return false }
+    return !availableServers.contains(selectedServer) || !coordinator.isDestinationCurrent(profile)
   }
 
   private var isSubmitting: Bool {

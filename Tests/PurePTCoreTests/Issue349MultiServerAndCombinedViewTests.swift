@@ -548,6 +548,23 @@ struct Issue349MultiServerAndCombinedViewTests {
     #expect(coordinator.visibleRows.isEmpty)
   }
 
+  @Test("Duplicate stored server identities cannot enter the combined browser")
+  func testDuplicateProfileIDs() throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue349-duplicate")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: InMemoryCredentialStore())
+    let first = ServerProfile(name: "First", host: "192.168.1.10")
+    var other = first
+    other.host = "192.168.1.20"
+    try store.saveProfiles([first, other])
+    let controller = SingleServerProfileController(store: store)
+    guard case .corruptStore = controller.loadAllServers() else {
+      Issue.record("Ambiguous server IDs must fail closed")
+      return
+    }
+    #expect(try store.loadStoredProfilesStrict() == [first, other])
+  }
+
   @Test("Free -> Pro -> Revoked Pro -> Restored Pro retains all profiles and Keychain secrets")
   func testEntitlementLifecycleAndProfileRetention() async throws {
     let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue349-tier")

@@ -1020,6 +1020,48 @@ struct PurePTMobileTests {
     #expect(shell.serverTestState != .testing)
     #expect(shell.ptSafeAssessment.isUnavailable)
 
+    // An add verified in another window may finish after an explicit switch.
+    let adding = GatedSessionBackend(
+      profile: profile, gate: gate, config: try await backend.getSession())
+    let windows = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in adding }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true,
+        initialPurchaseState: .pro))
+    let delayedAdd = Task {
+      await windows.saveServer(
+        draft: ServerEndpointDraft(name: "Third", host: "192.168.1.79"), mode: .add)
+    }
+    try await adding.statsGate.waitForEntries(1)
+    #expect(windows.switchToServer(id: profile.id))
+    await adding.statsGate.releaseAll()
+    let added = try await delayedAdd.value.get()
+    #expect(windows.savedServers.contains { $0.id == added.state.id })
+    #expect(windows.activeServerID == profile.id)
+    #expect(store.selectedProfileID() == profile.id)
+    #expect(windows.transferScope == .singleServer(profile.id))
+
+    // Reloading credentials must not let an old probe overwrite a later endpoint edit.
+    let old = GatedSessionBackend(
+      profile: profile, gate: gate, config: try await backend.getSession())
+    let reloaded = MobileShellModel(
+      environment: MobileAppEnvironment(
+        store: store, backendFactory: { _ in old }, localNetworkProber: OfflineProber(),
+        resourceChecker: MobileCoreResourceStatus.checkLive, usesStubBackendByDefault: true))
+    let oldProbe = Task { await reloaded.testServerConnection(id: profile.id) }
+    try await old.statsGate.waitForEntries(1)
+    reloaded.reloadSavedServer()
+    var changed = ServerEndpointDraft(editing: profile, hasStoredPassword: false)
+    changed.host = "192.168.1.80"
+    let edit = await reloaded.saveServer(
+      draft: changed, mode: .edit(existingID: profile.id), expectedProfile: profile,
+      verifyConnection: false)
+    await old.statsGate.releaseAll()
+    await oldProbe.value
+    _ = try edit.get()
+    #expect(reloaded.serverTestState(for: profile.id) == .idle)
+    store.setSelectedProfileID(second.id)
+
     // An enforcement awaiting its initial read must not write to a removed server.
     let pendingRead = Gate()
     let removed = GatedSessionBackend(
@@ -1743,16 +1785,25 @@ struct PurePTMobileTests {
     #expect(await box.backendA.removedCalls.count == 1)
     #expect(await box.backendB.removedCalls.isEmpty)
 
+    let pendingImport = model.makeImportCoordinator(for: savedA)
+    #expect(pendingImport.isDestinationCurrent(savedA))
+
     // Revoke Pro: profiles and credentials stay retained, combined view exits to single server.
     model.setPurchaseState(.revokedPro)
     #expect(!model.isCombinedViewActive)
     #expect(model.savedServers.count == 2)
     #expect(credentials.snapshot() == [savedA.id: "pw-a", savedB.id: "pw-b"])
 
+    #expect(!pendingImport.isDestinationCurrent(savedA))
+    let freeImport = model.makeImportCoordinator(for: savedB)
+    #expect(freeImport.isDestinationCurrent(savedB))
+
     // User can choose either retained server as the active Free server.
     #expect(model.switchToServer(id: savedA.id))
     #expect(model.activeServerID == savedA.id)
     #expect(!model.inspectTask(serverID: savedB.id, torrentID: sharedID, owner: owner))
+    #expect(!freeImport.isDestinationCurrent(savedB))
+    #expect(model.makeImportCoordinator(for: savedA).isDestinationCurrent(savedA))
 
     // Restore Pro: both profiles and combined view return with no reconfiguration.
     model.setPurchaseState(.pro)

@@ -174,9 +174,16 @@ public struct SingleServerProfileController: Sendable {
 
   /// Loads all persisted server profiles with per-profile isolated Keychain status.
   public func loadAllServers() -> MultiServerLoadOutcome {
-    store.retryReplacementCleanup()
     let result: ProfileLoadResult
     do {
+      // Ambiguous IDs cannot safely identify a credential or a combined transfer.
+      let stored = try store.loadStoredProfilesStrict()
+      guard Set(stored.map(\.id)).count == stored.count else {
+        return .corruptStore(
+          L10n.string(
+            "Saved servers have duplicate identifiers. Their settings were left unchanged."))
+      }
+      store.retryReplacementCleanup()
       try store.recoverMembershipChange()
       try store.recoverPendingEdit(requireCleanup: false)
       result = try store.loadPersistedProfilesWithCredentials()
@@ -335,6 +342,7 @@ public struct SingleServerProfileController: Sendable {
     verifyConnection: Bool = true,
     usedStubBackend: Bool = false,
     allowMultipleProfiles: @autoclosure () -> Bool = false,
+    selectAddedProfile: @autoclosure () -> Bool = true,
     isolation: isolated (any Actor)? = #isolation
   ) async -> Result<SavedServerResult, SingleServerSaveError> {
     if mode == .add && !allowMultipleProfiles() {
@@ -392,7 +400,8 @@ public struct SingleServerProfileController: Sendable {
         existingProfile: snapshot,
         credentialUpdate: credentialUpdate,
         // Recheck on the caller's actor after the probe, immediately before persistence.
-        allowMultipleProfiles: allowMultipleProfiles()
+        allowMultipleProfiles: allowMultipleProfiles(),
+        selectAddedProfile: selectAddedProfile()
       )
     } catch let error as SingleServerSaveError {
       return .failure(error)

@@ -1299,6 +1299,11 @@ public final class MobileTorrentImportCoordinator {
     self.entryPoint = entryPoint
   }
 
+  /// Whether the current import can still target this profile after a server or access change.
+  public func isDestinationCurrent(_ profile: ServerProfile) -> Bool {
+    profileIsCurrent(profile)
+  }
+
   /// Validates input, checks PT Safe Mode, detects duplicates, and enters `.preview`.
   public func prepare(
     input: MobileImportInput,

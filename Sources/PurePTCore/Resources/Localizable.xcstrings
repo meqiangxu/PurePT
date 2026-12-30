@@ -57377,6 +57377,28 @@
         }
       }
     },
+    "Saved servers have duplicate identifiers. Their settings were left unchanged.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved servers have duplicate identifiers. Their settings were left unchanged."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay servidores guardados con identificadores duplicados. No se modificó su configuración."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的服务器标识符重复。其设置未更改。"
+          }
+        }
+      }
+    },
     "View Mobile Pro Options": {
       "localizations": {
         "en": {

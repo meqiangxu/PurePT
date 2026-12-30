@@ -113,7 +113,7 @@ final class MobileShellModel {
   private var sceneActivity: TransferSceneActivity = .inactive
   private var needsInitialServerLoad = true
   private var scopeGeneration: UInt64 = 0
-  private var serverTestGenerations: [UUID: UInt64] = [:]
+  private var serverTestTokens: [UUID: UUID] = [:]
   private var ptSafeGeneration: UInt64 = 0
   private var lastErrorCategory: DiagnosticErrorCategory = .none
 
@@ -253,7 +253,7 @@ final class MobileShellModel {
     scopeGeneration &+= 1
     importServerGeneration &+= 1
     if serverTestStatesByID[id] == .testing {
-      serverTestGenerations[id] = (serverTestGenerations[id] ?? 0) &+ 1
+      serverTestTokens.removeValue(forKey: id)
       serverTestStatesByID[id] = .idle
     }
     resetInspector()
@@ -723,7 +723,7 @@ final class MobileShellModel {
   func reloadSavedServer() {
     needsInitialServerLoad = false
     scopeGeneration &+= 1
-    serverTestGenerations.removeAll()
+    serverTestTokens.removeAll()
     serverTestStatesByID.removeAll()
     switch serverController.loadAllServers() {
     case .empty:
@@ -779,8 +779,8 @@ final class MobileShellModel {
       lastActionError = nil
     }
     guard let current = savedServers.first(where: { $0.id == id }) else { return }
-    let nextGen = (serverTestGenerations[id] ?? 0) &+ 1
-    serverTestGenerations[id] = nextGen
+    let token = UUID()
+    serverTestTokens[id] = token
     let isActiveServer = (id == savedServer?.id)
     let safetyGeneration = isActiveServer ? advancePTSafeGeneration() : ptSafeGeneration
     serverTestStatesByID[id] = .testing
@@ -789,7 +789,7 @@ final class MobileShellModel {
       profile: current.profile,
       usedStubBackend: usesStubBackend
     )
-    guard serverTestGenerations[id] == nextGen,
+    guard serverTestTokens[id] == token,
       savedServers.contains(where: { $0.id == id })
     else {
       return
@@ -883,6 +883,7 @@ final class MobileShellModel {
       return .failure(error)
     }
     let snapshotBefore = savedServers
+    let initialScope = scopeGeneration
     let safetyGeneration = ptSafeGeneration
     let result = await serverController.saveServer(
       draft: draft,
@@ -890,7 +891,8 @@ final class MobileShellModel {
       existingProfile: expected,
       verifyConnection: verifyConnection,
       usedStubBackend: usesStubBackend,
-      allowMultipleProfiles: hasProAccess
+      allowMultipleProfiles: hasProAccess,
+      selectAddedProfile: scopeGeneration == initialScope
     )
     if case .success(let savedResult) = result {
       guard savedServers == snapshotBefore else {
@@ -905,10 +907,12 @@ final class MobileShellModel {
       switch mode {
       case .add:
         updatedList.append(newState)
-        activeServerID = newState.id
-        affectedActive = true
-        if transferScope != .combined {
-          transferScope = .singleServer(newState.id)
+        affectedActive = savedServers.isEmpty || scopeGeneration == initialScope
+        if affectedActive {
+          activeServerID = newState.id
+          if transferScope != .combined {
+            transferScope = .singleServer(newState.id)
+          }
         }
       case .edit(let id), .replace(let id):
         if let index = updatedList.firstIndex(where: { $0.id == id }) {
@@ -928,7 +932,7 @@ final class MobileShellModel {
         }
       }
       savedServers = updatedList
-      serverTestGenerations[newState.id] = (serverTestGenerations[newState.id] ?? 0) &+ 1
+      serverTestTokens.removeValue(forKey: newState.id)
 
       let currentSummary = safetyGeneration == ptSafeGeneration ? savedResult.summary : nil
       if let summary = currentSummary {
@@ -975,7 +979,7 @@ final class MobileShellModel {
     }
     do {
       try serverController.removeServer(id: current.profile.id)
-      serverTestGenerations.removeValue(forKey: current.id)
+      serverTestTokens.removeValue(forKey: current.id)
       serverTestStatesByID.removeValue(forKey: current.id)
       savedServers.removeAll { $0.id == current.id }
       storeLoadError = nil
