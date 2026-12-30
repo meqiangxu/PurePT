@@ -362,21 +362,25 @@ struct Issue340MultiServerImportTests {
     host: String,
     port: Int = 9091,
     engine: EngineKind = .transmission,
+    rpcPath: String? = nil,
+    rpcPathIsPercentEncoded: Bool = false,
     mappings: [RemotePathMapping] = [],
     alternatives: [ServerEndpoint] = []
   ) -> ServerProfile {
-    ServerProfile(
+    var profile = ServerProfile(
       id: UUID(),
       name: name,
       host: host,
       port: port,
-      rpcPath: engine.defaultRPCPath,
+      rpcPath: rpcPath ?? engine.defaultRPCPath,
       useHTTPS: false,
       downloadDirPresets: [],
       remotePathMappings: mappings,
       engine: engine,
       alternativeEndpoints: alternatives
     )
+    profile.rpcPathIsPercentEncoded = rpcPathIsPercentEncoded
+    return profile
   }
 
   @Test("Two distinct servers: additional copy defaults paused, metadata and categories accurate")
@@ -488,7 +492,7 @@ struct Issue340MultiServerImportTests {
     #expect(Set(records.compactMap(\.parentBatchID)) == [result.parentBatchID])
   }
 
-  @Test("Two addresses for the same server are deduplicated (loopback, DNS dot, alias)")
+  @Test("Two addresses for the same server are deduplicated (loopback, DNS dot, slash, IPv6)")
   func duplicateAddressesDeduplicated() async {
     let primary = Self.makeServer(name: "Local A", host: "127.0.0.1", port: 9091)
     let loopbackAlias = Self.makeServer(name: "Local B", host: "localhost", port: 9091)
@@ -503,8 +507,46 @@ struct Issue340MultiServerImportTests {
     )
     let nasSameDNS = Self.makeServer(name: "NAS Upper", host: "NAS.LOCAL", port: 9092)
     let nasVPN = Self.makeServer(name: "NAS VPN", host: "10.8.0.5", port: 9092)
+    let qbtPrimary = Self.makeServer(
+      name: "qBT Proxy",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/api/v2"
+    )
+    let qbtTrailingSlash = Self.makeServer(
+      name: "qBT Proxy Slash",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/api/v2/"
+    )
+    let ipv6Expanded = Self.makeServer(
+      name: "qBT IPv6 Expanded",
+      host: "2001:0db8:0000:0000:0000:0000:0000:0001",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/api/v2"
+    )
+    let ipv6Compressed = Self.makeServer(
+      name: "qBT IPv6 Compressed",
+      host: "[2001:db8::1]",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/api/v2/"
+    )
 
-    let all = [primary, loopbackAlias, loopbackDotAlias, nasPrimary, nasSameDNS, nasVPN]
+    let all = [
+      primary, loopbackAlias, loopbackDotAlias, nasPrimary, nasSameDNS, nasVPN,
+      qbtPrimary, qbtTrailingSlash, ipv6Expanded, ipv6Compressed,
+    ]
+    let emptyQBTIdentity = ServerIdentitySnapshot(
+      engine: .qbittorrent,
+      daemonVersion: "5.0.0",
+      downloadDir: "/downloads",
+      torrentCount: 0,
+      sampleInfoHashes: []
+    )
     let probes = Dictionary(
       uniqueKeysWithValues: all.enumerated().map { index, server in
         (
@@ -514,7 +556,8 @@ struct Issue340MultiServerImportTests {
             connectionGeneration: 1,
             isAvailable: true,
             sessionDownloadDir: "/downloads-\(index)",
-            isPTSafe: true
+            isPTSafe: true,
+            identitySnapshot: server.engine == .qbittorrent ? emptyQBTIdentity : nil
           )
         )
       }
@@ -534,12 +577,23 @@ struct Issue340MultiServerImportTests {
     #expect(plan.targets[3].disposition == .ready)
     #expect(plan.targets[4].disposition == .skippedDuplicateEndpoint)
     #expect(plan.targets[5].disposition == .skippedDuplicateEndpoint)
+    #expect(plan.targets[6].disposition == .ready)
+    #expect(plan.targets[7].disposition == .skippedDuplicateEndpoint)
+    #expect(plan.targets[8].disposition == .ready)
+    #expect(plan.targets[9].disposition == .skippedDuplicateEndpoint)
 
     let primaryBackend = ImportMockBackend(profile: primary)
     let aliasBackend = ImportMockBackend(profile: loopbackAlias)
     let dotBackend = ImportMockBackend(profile: loopbackDotAlias)
     let nasBackend = ImportMockBackend(profile: nasPrimary)
     let vpnBackend = ImportMockBackend(profile: nasVPN)
+    let qbtPrimaryBackend = ImportMockBackend(
+      profile: qbtPrimary,
+      addHandler: { throw URLError(.networkConnectionLost) }
+    )
+    let qbtSlashBackend = ImportMockBackend(profile: qbtTrailingSlash)
+    let ipv6ExpandedBackend = ImportMockBackend(profile: ipv6Expanded)
+    let ipv6CompressedBackend = ImportMockBackend(profile: ipv6Compressed)
     let result = await MultiServerImportCoordinator.execute(
       plan: plan,
       config: MultiServerImportConfig(ptSafeModeEnabled: true, defaultPaused: true),
@@ -568,6 +622,26 @@ struct Issue340MultiServerImportTests {
             return MultiServerImportResolvedServer(
               profile: nasVPN, connectionGeneration: 1, isAvailable: true, backend: vpnBackend
             )
+          case qbtPrimary.id:
+            return MultiServerImportResolvedServer(
+              profile: qbtPrimary, connectionGeneration: 1, isAvailable: true,
+              backend: qbtPrimaryBackend
+            )
+          case qbtTrailingSlash.id:
+            return MultiServerImportResolvedServer(
+              profile: qbtTrailingSlash, connectionGeneration: 1, isAvailable: true,
+              backend: qbtSlashBackend
+            )
+          case ipv6Expanded.id:
+            return MultiServerImportResolvedServer(
+              profile: ipv6Expanded, connectionGeneration: 1, isAvailable: true,
+              backend: ipv6ExpandedBackend
+            )
+          case ipv6Compressed.id:
+            return MultiServerImportResolvedServer(
+              profile: ipv6Compressed, connectionGeneration: 1, isAvailable: true,
+              backend: ipv6CompressedBackend
+            )
           default:
             return nil
           }
@@ -575,13 +649,110 @@ struct Issue340MultiServerImportTests {
         logStore: InMemoryBatchOperationLogStore()
       )
     )
-    #expect(result.totalCounts.confirmed == 2)
-    #expect(result.totalCounts.skipped == 4)
+    #expect(result.totalCounts.confirmed == 3)
+    #expect(result.totalCounts.unknown == 1)
+    #expect(result.totalCounts.skipped == 6)
+    #expect(result.targetOutcomes[6].status == .unknown)
+    #expect(result.targetOutcomes[6].submissionAttemptCount == 1)
+    #expect(result.targetOutcomes[7].status == .skipped)
+    #expect(result.targetOutcomes[7].submissionAttemptCount == 0)
+    #expect(result.targetOutcomes[8].status == .confirmed)
+    #expect(result.targetOutcomes[8].submissionAttemptCount == 1)
+    #expect(result.targetOutcomes[9].status == .skipped)
+    #expect(result.targetOutcomes[9].submissionAttemptCount == 0)
     #expect(await primaryBackend.addCalls.count == 1)
     #expect(await aliasBackend.addCalls.count == 0)
     #expect(await dotBackend.addCalls.count == 0)
     #expect(await nasBackend.addCalls.count == 1)
     #expect(await vpnBackend.addCalls.count == 0)
+    #expect(await qbtPrimaryBackend.addCalls.count == 1)
+    #expect(await qbtSlashBackend.addCalls.count == 0)
+    #expect(await ipv6ExpandedBackend.addCalls.count == 1)
+    #expect(await ipv6CompressedBackend.addCalls.count == 0)
+
+    // Verify canonical deduplication directly for loopback, qBittorrent slash, and encoding rules.
+    let qbtEncoded = Self.makeServer(
+      name: "qBT Encoded",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/a%20b/api/v2",
+      rpcPathIsPercentEncoded: true
+    )
+    let qbtEncodedSlash = Self.makeServer(
+      name: "qBT Encoded Slash",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/a%20b/api/v2/",
+      rpcPathIsPercentEncoded: true
+    )
+    let qbtLiteralPercent = Self.makeServer(
+      name: "qBT Literal Percent",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/a%20b/api/v2",
+      rpcPathIsPercentEncoded: false
+    )
+    let qbtEncodedTrailing = Self.makeServer(
+      name: "qBT Encoded Slash Byte",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/api/v2%2F",
+      rpcPathIsPercentEncoded: true
+    )
+    let qbtPlainEncodedFlag = Self.makeServer(
+      name: "qBT No Percent Flagged",
+      host: "qbt.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/proxy/api/v2/",
+      rpcPathIsPercentEncoded: true
+    )
+    let transNoSlash = Self.makeServer(
+      name: "Trans",
+      host: "trans.example.org",
+      port: 9091,
+      engine: .transmission,
+      rpcPath: "/transmission/rpc"
+    )
+    let transWithSlash = Self.makeServer(
+      name: "Trans Slash",
+      host: "trans.example.org",
+      port: 9091,
+      engine: .transmission,
+      rpcPath: "/transmission/rpc/"
+    )
+    let ipv6Loopback = Self.makeServer(name: "Local IPv6", host: "[::1]", port: 9091)
+    let ipv4Loopback = Self.makeServer(name: "Local IPv4", host: "127.0.0.1", port: 9091)
+
+    let key = MultiServerImportCoordinator.canonicalEndpointDeduplicationKey
+    #expect(
+      key(ipv6Loopback.primaryEndpoint, .transmission)
+        == key(ipv4Loopback.primaryEndpoint, .transmission)
+    )
+    #expect(
+      key(qbtEncoded.primaryEndpoint, .qbittorrent)
+        == key(qbtEncodedSlash.primaryEndpoint, .qbittorrent)
+    )
+    #expect(
+      key(qbtEncoded.primaryEndpoint, .qbittorrent)
+        != key(qbtLiteralPercent.primaryEndpoint, .qbittorrent)
+    )
+    #expect(
+      key(qbtPrimary.primaryEndpoint, .qbittorrent)
+        != key(qbtEncodedTrailing.primaryEndpoint, .qbittorrent)
+    )
+    #expect(
+      key(qbtPrimary.primaryEndpoint, .qbittorrent)
+        == key(qbtPlainEncodedFlag.primaryEndpoint, .qbittorrent)
+    )
+    #expect(
+      key(transNoSlash.primaryEndpoint, .transmission)
+        != key(transWithSlash.primaryEndpoint, .transmission)
+    )
   }
 
   @Test("Suspected same daemon via matching identity snapshot requires review")
