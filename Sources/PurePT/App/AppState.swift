@@ -33,7 +33,7 @@ final class AppState {
 
   var profiles: [ServerProfile] {
     didSet {
-      if !isApplyingSettingsRestore {
+      if !isApplyingSettingsRestore && !isCommittingConnectionImport {
         holdChangedTrackerDestinations(previousServers: oldValue)
         persistProfiles()
       }
@@ -102,6 +102,7 @@ final class AppState {
   }
 
   @ObservationIgnored var isApplyingSettingsRestore = false
+  @ObservationIgnored var isCommittingConnectionImport = false
 
   var ptSafeModeEnabled: Bool {
     didSet {

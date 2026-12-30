@@ -124,6 +124,7 @@ struct OnboardingWizardView: View {
   @State private var isFinishing: Bool = false
   @State private var didCopyInstallCommand: Bool = false
   @State private var isRestoreSheetPresented: Bool = false
+  @State private var isConnectExistingSheetPresented: Bool = false
 
   private var step1ConnectionDraftKey: Step1ConnectionDraftKey {
     Step1ConnectionDraftKey(
@@ -174,6 +175,9 @@ struct OnboardingWizardView: View {
     }
     .sheet(isPresented: $isRestoreSheetPresented) {
       SettingsRestoreSheet(isFromOnboarding: true)
+    }
+    .sheet(isPresented: $isConnectExistingSheetPresented) {
+      ConnectExistingServerSheet()
     }
   }
 
@@ -267,7 +271,15 @@ struct OnboardingWizardView: View {
           .foregroundStyle(.red)
       }
 
-      HStack {
+      HStack(spacing: 8) {
+        Button {
+          isConnectExistingSheetPresented = true
+        } label: {
+          Label("Connect to an Existing Server…", systemImage: "server.rack")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+
         Button {
           isRestoreSheetPresented = true
         } label: {
