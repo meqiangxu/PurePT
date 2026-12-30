@@ -52,13 +52,16 @@ extension AppState {
     undoneFromRecordID: UUID? = nil
   ) -> BatchOperationRecord? {
     guard !items.isEmpty else { return nil }
+    let effectiveProfile =
+      resolvedFleetServerBinding(for: profile)?.effectiveProfile
+      ?? effectiveConnectionProfile(for: profile)
     let now = nowProvider()
     let record = BatchOperationRecord(
       createdAt: now,
       updatedAt: now,
-      serverID: profile.id,
-      serverEngine: profile.engine,
-      serverConnectionToken: profile.fleetConnectionToken,
+      serverID: effectiveProfile.id,
+      serverEngine: effectiveProfile.engine,
+      serverConnectionToken: effectiveProfile.fleetConnectionToken,
       kind: kind,
       items: items,
       parentBatchID: parentBatchID,
@@ -170,7 +173,9 @@ extension AppState {
     guard let record = batchOperationRecords.first(where: { $0.id == recordID }) else {
       return nil
     }
-    let liveProfile = profilesByID[record.serverID]
+    let liveProfile = profilesByID[record.serverID].flatMap {
+      resolvedFleetServerBinding(for: $0)?.effectiveProfile
+    }
     let liveTorrents = authoritativeLiveTorrents(for: record.serverID)
     let now = nowProvider()
     let report = BatchOperationReconciler.reconcile(
@@ -218,9 +223,12 @@ extension AppState {
 
   /// Evaluates whether explicitly failed items in `record` may be offered for retry.
   func retryEligibility(for record: BatchOperationRecord) -> BatchRetryEligibility {
-    BatchOperationReconciler.retryEligibility(
+    let liveProfile = profilesByID[record.serverID].flatMap {
+      resolvedFleetServerBinding(for: $0)?.effectiveProfile
+    }
+    return BatchOperationReconciler.retryEligibility(
       for: record,
-      liveProfile: profilesByID[record.serverID]
+      liveProfile: liveProfile
     )
   }
 
@@ -229,7 +237,9 @@ extension AppState {
     guard let record = batchOperationRecords.first(where: { $0.id == recordID }) else {
       return nil
     }
-    let liveProfile = profilesByID[record.serverID]
+    let liveProfile = profilesByID[record.serverID].flatMap {
+      resolvedFleetServerBinding(for: $0)?.effectiveProfile
+    }
     let liveTorrents = authoritativeLiveTorrents(for: record.serverID)
     let labelsOK: Bool
     if liveTorrents != nil {
@@ -282,7 +292,8 @@ extension AppState {
     }
     guard epoch == connectionEpoch,
       originalRecord.serverID == selectedProfile.id,
-      let liveProfile = profilesByID[originalRecord.serverID],
+      let rawProfile = profilesByID[originalRecord.serverID],
+      let liveProfile = resolvedFleetServerBinding(for: rawProfile)?.effectiveProfile,
       originalRecord.matchesServerBinding(liveProfile)
     else {
       showNotice(

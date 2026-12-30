@@ -40,6 +40,7 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetControlTask: Task<Void, Never>?
   @ObservationIgnored var fleetBatchExecutionTask: Task<FleetBatchExecutionResult, Never>?
   @ObservationIgnored var fleetBatchPrepareGeneration: UInt64 = 0
+  @ObservationIgnored var fleetBatchReconcileGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeTask: Task<Void, Never>?
   @ObservationIgnored var multiServerImportExecutionTask:
@@ -54,6 +55,9 @@ final class FleetBridgeStore {
   @ObservationIgnored var pendingFleetResetProfileIDs: Set<UUID> = []
   @ObservationIgnored var fleetProfileGenerationByID: [UUID: UInt64] = [:]
   @ObservationIgnored var fleetProfileTokenByID: [UUID: String] = [:]
+  @ObservationIgnored var fleetActiveBindingTokenByID: [UUID: String] = [:]
+  @ObservationIgnored var backgroundFleetActiveEndpoints: [UUID: ServerEndpoint] = [:]
+  @ObservationIgnored var backgroundFleetMonitorGenerations: [UUID: UInt64] = [:]
   @ObservationIgnored var fleetSessionRotationByID: [UUID: Int] = [:]
   @ObservationIgnored var lastSuccessfulRefreshAt: Date?
 

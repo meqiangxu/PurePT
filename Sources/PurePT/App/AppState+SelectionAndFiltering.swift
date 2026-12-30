@@ -766,6 +766,7 @@ extension AppState {
       fleetBridge.fleetBatchRetryBlockedMessage = nil
     }
     fleetBridge.fleetBatchPrepareGeneration &+= 1
+    fleetBridge.fleetBatchReconcileGeneration &+= 1
     fleetBridge.isFleetBatchReconciling = false
     fleetBridge.isMultiServerImportSheetPresented = false
     if !fleetBridge.isMultiServerImportExecuting {
