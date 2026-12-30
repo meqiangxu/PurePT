@@ -57,6 +57,29 @@ struct MobileProStoreKitTests {
     }
   }
 
+  // StoreKitTest can replay a prior purchase after the first empty read.
+  // Check both the session and the app's entitlement query before observing updates.
+  @MainActor
+  private static func waitForEmptyStore(
+    _ session: SKTestSession, client: StoreKitMobileProClient
+  ) async throws {
+    var emptySince: ContinuousClock.Instant?
+    try await Self.waitForStoreKit("StoreKitTest did not reset the test transaction") {
+      let status = try await client.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID)
+      guard session.allTransactions().isEmpty && status == .notEntitled else {
+        session.clearTransactions()
+        emptySince = nil
+        return false
+      }
+      if let emptySince {
+        return ContinuousClock.now - emptySince >= .milliseconds(250)
+      }
+      emptySince = .now
+      return false
+    }
+  }
+
   private static func makeStore() throws -> (PurePTStore, InMemoryCredentialStore) {
     let defaults = try #require(IsolatedDefaults(suiteName: nil))
     let credentials = InMemoryCredentialStore()
@@ -219,7 +242,7 @@ struct MobileProStoreKitTests {
     #expect(controller.isProUnlocked)
   }
 
-  @Test("Ask to Buy pending purchase unlocks after approval and allows retry after decline")
+  @Test("Ask to Buy pending purchase unlocks only after approval")
   @MainActor
   func testAskToBuyPendingApproval() async throws {
     let session = try Self.makeSession()
@@ -227,13 +250,15 @@ struct MobileProStoreKitTests {
       session.clearTransactions()
       session.resetToDefaultState()
     }
+    let client = StoreKitMobileProClient()
+    try await Self.waitForEmptyStore(session, client: client)
     session.askToBuyEnabled = true
 
     let (store, _) = try Self.makeStore()
     let mirror = try Self.makeMirror()
     let controller = MobileProEntitlementController(
       store: store,
-      storeClient: StoreKitMobileProClient(),
+      storeClient: client,
       sharedMirror: mirror
     )
     controller.startObservingTransactions()
@@ -242,8 +267,14 @@ struct MobileProStoreKitTests {
     await controller.purchase()
     #expect(controller.snapshot.isPendingApproval)
     #expect(!controller.isProUnlocked)
+    #expect(mirror.loadSnapshot()?.isProUnlocked != true)
 
-    let pendingTx = try #require(session.allTransactions().first)
+    let requests = session.allTransactions()
+    try #require(requests.count == 1)
+    let pendingTx = try #require(requests.first)
+    try #require(pendingTx.productIdentifier == MobileProProductCatalog.productID)
+    try #require(pendingTx.pendingAskToBuyConfirmation)
+    try #require(pendingTx.state == .deferred)
     try session.approveAskToBuyTransaction(identifier: pendingTx.identifier)
     try await Self.waitForStoreKit("No verified update for the approved purchase") {
       controller.isProUnlocked
@@ -260,27 +291,8 @@ struct MobileProStoreKitTests {
       session.clearTransactions()
       session.resetToDefaultState()
     }
-    // StoreKitTest may replay a previous purchase after the first empty read. Wait for
-    // both the session and the same entitlement query used by the app to stay empty.
     let client = StoreKitMobileProClient()
-    func waitForEmptyStore() async throws {
-      var emptySince: ContinuousClock.Instant?
-      try await Self.waitForStoreKit("StoreKitTest did not reset the test transaction") {
-        let status = try await client.currentEntitlementStatus(
-          productID: MobileProProductCatalog.productID)
-        guard session.allTransactions().isEmpty && status == .notEntitled else {
-          session.clearTransactions()
-          emptySince = nil
-          return false
-        }
-        if let emptySince {
-          return ContinuousClock.now - emptySince >= .milliseconds(250)
-        }
-        emptySince = .now
-        return false
-      }
-    }
-    try await waitForEmptyStore()
+    try await Self.waitForEmptyStore(session, client: client)
     session.askToBuyEnabled = true
 
     let (store, _) = try Self.makeStore()
@@ -330,7 +342,7 @@ struct MobileProStoreKitTests {
       try session.deleteTransaction(identifier: declinedTx.identifier)
     }
     try #require(session.allTransactions().isEmpty)
-    try await waitForEmptyStore()
+    try await Self.waitForEmptyStore(session, client: client)
     controller.startObservingTransactions()
     await controller.refreshEntitlements()
     #expect(!controller.isProUnlocked)
@@ -356,12 +368,14 @@ struct MobileProStoreKitTests {
       session.clearTransactions()
       session.resetToDefaultState()
     }
+    let client = StoreKitMobileProClient()
+    try await Self.waitForEmptyStore(session, client: client)
     session.interruptedPurchasesEnabled = true
 
     let (store, _) = try Self.makeStore()
     let controller = MobileProEntitlementController(
       store: store,
-      storeClient: StoreKitMobileProClient()
+      storeClient: client
     )
     controller.startObservingTransactions()
     defer { controller.stopObservingTransactions() }
