@@ -20,6 +20,10 @@ This extension ships **5 commands** (there is no general torrent search command)
 
 Optional preferences: `cliPath` (defaults to `PurePT.app/Contents/Helpers/purept` or `PATH`) and `defaultServer` (server profile name or UUID; omits `--server` when unset to use PurePT's active profile).
 
+## Install
+
+Install directly from the **[Raycast Store (`qiangxu2/purept`)](https://www.raycast.com/qiangxu2/purept)**.
+
 ## Development & Offline Verification
 
 ```bash

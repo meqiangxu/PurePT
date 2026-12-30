@@ -16,6 +16,8 @@
   <a href="https://github.com/meqiangxu/PurePT/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/meqiangxu/PurePT/ci.yml?label=CI&style=flat&labelColor=18181B&color=10B981" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-27272A?style=flat&labelColor=18181B" alt="MIT License" /></a>
   <a href="https://github.com/sponsors/meqiangxu"><img src="https://img.shields.io/badge/Sponsor-GitHub-DB2777?style=flat&labelColor=18181B&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
+  <a href="https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Companion-27272A?style=flat&labelColor=18181B&logo=googlechrome&logoColor=white" alt="Chrome Web Store" /></a>
+  <a href="https://www.raycast.com/qiangxu2/purept"><img src="https://img.shields.io/badge/Raycast%20Store-PurePT-27272A?style=flat&labelColor=18181B&logo=raycast&logoColor=FF6363" alt="Raycast Store" /></a>
   <a href="https://www.tensorblock.co/mcp/servers/github-meqiangxu-purept-994e03d8"><img src="https://mcp-index.tensorblock.co/v1/servers/github-meqiangxu-purept-994e03d8/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
@@ -159,8 +161,8 @@ brew install --cask meqiangxu/tap/purept
         <li><b>PT RSS 自动订阅</b> — 订阅链接仅存钥匙串，支持关键词/正则 + 体积规则、首次基线记录与 PT Safe Mode 校验。</li>
         <li><b>PT 制种工具（<kbd>⌘</kbd> <kbd>N</kbd>）</b> — 原生创建 <code>.torrent</code>，默认开启 BEP 27 <code>private=1</code>、流式 SHA-1 与一键即时做种。</li>
         <li><b>推送与 Webhook</b> — Bark、Telegram、ntfy、Pushover 与通用 Webhook（企业微信、飞书、钉钉、Discord、Home Assistant），载荷全脱敏。</li>
-        <li><b>浏览器扩展与原生生态</b> — Chrome/Edge/Arc 与 Safari <a href="Extensions/Browser/README.md">伴侣扩展</a>、监控目录、快捷指令、<code>purept://</code> 协议、中/英/西三语与 Sparkle 2 更新。</li>
-        <li><b>MCP 服务、CLI、Raycast 与 WidgetKit</b> — 本地 stdio <code>purept-mcp</code>（Claude Desktop、Cursor、Codex）、可脚本化 <code>purept</code> CLI、5 命令 <a href="Extensions/Raycast/README.md">Raycast 扩展</a>，以及需签名描述文件的 <a href="Extensions/Widget/README.md">macOS WidgetKit</a> 小组件。详见<a href="#开发者指南">开发者指南</a>。</li>
+        <li><b>浏览器扩展与原生生态</b> — <a href="https://chromewebstore.google.com/detail/implfiiaeamihllldkipcnbindfglmdf">Chrome 应用商店</a> / Edge / Arc 与 Safari <a href="Extensions/Browser/README.md">伴侣扩展</a>、监控目录、快捷指令、<code>purept://</code> 协议、中/英/西三语与 Sparkle 2 更新。</li>
+        <li><b>MCP 服务、CLI、Raycast 与 WidgetKit</b> — 本地 stdio <code>purept-mcp</code>（Claude Desktop、Cursor、Codex）、可脚本化 <code>purept</code> CLI、5 命令 <a href="https://www.raycast.com/qiangxu2/purept">Raycast 商店</a>（<a href="Extensions/Raycast/README.md">文档</a>），以及需签名描述文件的 <a href="Extensions/Widget/README.md">macOS WidgetKit</a> 小组件。详见<a href="#开发者指南">开发者指南</a>。</li>
       </ul>
     </td>
   </tr>
