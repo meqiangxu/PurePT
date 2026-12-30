@@ -1,8 +1,18 @@
 import AppKit
+import CryptoKit
 import Foundation
 import OSLog
 import PurePTCore
 import SwiftUI
+
+struct RSSFeedSourceVerification: Equatable, Sendable {
+  let redactedURLPreview: String
+  let fingerprint: String
+
+  var shortFingerprint: String {
+    String(fingerprint.prefix(12))
+  }
+}
 
 extension AppState {
   // MARK: - RSS Watcher
@@ -79,6 +89,19 @@ extension AppState {
     hasCompletedInitialRSSLoad = true
     initialRSSLoad = nil
     rssLoadTask = nil
+
+    if !restoreSafetyHold.holdAllAfterCorruptState && loaded.loadErrorMessage == nil {
+      let activeIDs = Set(merged.map(\.id)).union(pendingRSSURLChanges.keys)
+      let orphanedReentryIDs = restoreSafetyHold.pendingRSSFeedURLReentryIDs.subtracting(activeIDs)
+      for id in orphanedReentryIDs {
+        clearRestoredRSSFeedHold(for: id)
+      }
+      let orphanedHeldIDs = restoreSafetyHold.heldRSSFeedIDs.subtracting(activeIDs)
+      if !orphanedHeldIDs.isEmpty {
+        restoreSafetyHold.heldRSSFeedIDs.subtract(orphanedHeldIDs)
+        restoreSafetyHold.save(to: userDefaults)
+      }
+    }
 
     if let loadError = loaded.loadErrorMessage {
       showNotice(loadError, style: .warning)
@@ -172,6 +195,16 @@ extension AppState {
           change.restoreSource(in: &rssFeeds[index])
         }
         pendingRSSURLChanges.removeValue(forKey: id)
+      }
+    }
+    for (id, change) in pendingRSSURLChanges {
+      if change.isCommitted && change.writesFeedURL {
+        clearRestoredRSSFeedHold(for: id)
+      } else if change.isCommitted || change.isMetadataPublished,
+        !change.writesFeedURL,
+        !rssFeeds.contains(where: { $0.id == id })
+      {
+        clearRestoredRSSFeedHold(for: id)
       }
     }
     pendingRSSURLChanges = pendingRSSURLChanges.filter { !$0.value.isCommitted }
@@ -312,6 +345,13 @@ extension AppState {
           updated.hasCompletedInitialBaseline = false
           updated.lastFetchedAt = nil
           updated.lastErrorMessage = nil
+        } else if existingIndex != nil,
+          restoreSafetyHold.hasPendingRSSFeedURLReentry(updated.id)
+        {
+          // Always re-baseline after replacing a restored feed's URL while keeping seen keys.
+          updated.hasCompletedInitialBaseline = false
+          updated.lastFetchedAt = nil
+          updated.lastErrorMessage = nil
         }
       case .failure(let validationError):
         let detail = validationError.errorDescription ?? validationError.localizedDescription
@@ -429,6 +469,71 @@ extension AppState {
     }
   }
 
+  func clearRestoredRSSFeedHold(for id: UUID) {
+    guard !restoreSafetyHold.holdAllAfterCorruptState else { return }
+    let removedHold = restoreSafetyHold.heldRSSFeedIDs.remove(id) != nil
+    let beforeCount = restoreSafetyHold.credentialsRequiringReentry.count
+    restoreSafetyHold.credentialsRequiringReentry.removeAll {
+      $0.kind == .rssFeedURL && $0.targetID == id
+    }
+    if removedHold || restoreSafetyHold.credentialsRequiringReentry.count != beforeCount {
+      restoreSafetyHold.save(to: userDefaults)
+    }
+  }
+
+  /// Reads the saved local Keychain RSS URL and returns a redacted preview and SHA-256 digest.
+  func loadRSSFeedSourceVerification(for feedID: UUID) throws -> RSSFeedSourceVerification {
+    guard rssFeeds.contains(where: { $0.id == feedID }) else {
+      throw RSSFeedStoreError.missingFeedURL
+    }
+    guard let rawURL = try rssFeedStore.loadFeedURL(for: feedID) else {
+      throw RSSFeedStoreError.missingFeedURL
+    }
+    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw RSSFeedStoreError.missingFeedURL
+    }
+    switch RSSFeedStore.validateFeedURL(trimmed) {
+    case .success:
+      let digest = SHA256.hash(data: Data(trimmed.utf8))
+      let fingerprint = digest.map { String(format: "%02x", $0) }.joined()
+      return RSSFeedSourceVerification(
+        redactedURLPreview: SensitiveTextRedactor.redactTrackerURL(trimmed),
+        fingerprint: fingerprint
+      )
+    case .failure(let validationError):
+      throw RSSFeedStoreError.invalidURL(validationError)
+    }
+  }
+
+  /// Explicitly approves the saved local Keychain RSS source if its digest still matches.
+  @discardableResult
+  func confirmRestoredRSSFeedSource(id: UUID, expectedFingerprint: String) -> Bool {
+    guard !restoreSafetyHold.holdAllAfterCorruptState,
+      rssFeeds.contains(where: { $0.id == id }),
+      pendingRSSURLChanges[id]?.pendingURL == nil,
+      pendingRSSURLChanges[id]?.isExplicitReplacement != true,
+      !expectedFingerprint.isEmpty
+    else { return false }
+    do {
+      let current = try loadRSSFeedSourceVerification(for: id)
+      guard current.fingerprint == expectedFingerprint else {
+        showNotice(
+          L10n.string(
+            "The stored RSS feed URL changed before confirmation. Inspect it again."
+          ),
+          style: .warning
+        )
+        return false
+      }
+    } catch {
+      showNotice(redactedRSSErrorMessage(error), style: .error)
+      return false
+    }
+    clearRestoredRSSFeedHold(for: id)
+    return true
+  }
+
   func hasPendingRSSURLReplacement(for feedID: UUID) -> Bool {
     pendingRSSURLChanges[feedID]?.pendingURL != nil
   }
@@ -505,7 +610,8 @@ extension AppState {
   }
 
   func markAllRSSItemsSeen(forFeedID feedID: UUID) {
-    guard let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }),
+    guard !restoreSafetyHold.isRSSFeedHeld(feedID),
+      let feedIndex = rssFeeds.firstIndex(where: { $0.id == feedID }),
       let items = rssPreviewItemsByFeedID[feedID],
       !items.isEmpty
     else {
@@ -533,6 +639,7 @@ extension AppState {
   @discardableResult
   func testFetchRSSFeed(id feedID: UUID) async -> [RSSFeedItem] {
     guard !inFlightRSSFeedIDs.contains(feedID),
+      !restoreSafetyHold.hasPendingRSSFeedURLReentry(feedID),
       pendingRSSURLChanges[feedID]?.isExplicitReplacement != true
     else {
       return rssPreviewItemsByFeedID[feedID] ?? []
