@@ -1,0 +1,750 @@
+import Foundation
+import PurePTCore
+import Testing
+
+@testable import PurePT
+
+@Suite("Issue #337 Cross-Server Fleet Browser App Integration")
+struct Issue337FleetBrowserAppTests {
+  @Test("AppState bumps connection generation on A -> B -> A edits and rejects stale updates")
+  @MainActor
+  func connectionGenerationMonotonicAndStaleRejection() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.gen")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let active = ServerProfile(name: "Active", host: "127.0.0.1", port: 9091)
+    let remote = ServerProfile(
+      id: UUID(),
+      name: "Remote",
+      host: "10.0.0.10",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+
+    let state = AppState(
+      profiles: [active, remote],
+      selectedProfileID: active.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    let gen1 = state.fleetConnectionGeneration(for: remote.id)
+    #expect(gen1 == 1)
+
+    var editedB = remote
+    editedB.host = "10.0.0.20"
+    _ = state.updateProfile(editedB)
+    let gen2 = state.fleetConnectionGeneration(for: remote.id)
+    #expect(gen2 > gen1)
+
+    // Returning to endpoint A must yield a brand-new generation, not reuse gen1.
+    var editedBackToA = editedB
+    editedBackToA.host = "10.0.0.10"
+    _ = state.updateProfile(editedBackToA)
+    let gen3 = state.fleetConnectionGeneration(for: remote.id)
+    #expect(gen3 > gen2)
+
+    // Never implicitly enables monitoring for opt-out profiles.
+    let optOut = ServerProfile(
+      name: "OptOut",
+      host: "10.0.0.30",
+      port: 9091,
+      fleetMonitoringEnabled: false
+    )
+    state.addProfile(optOut)
+    let buildInput = state.makeFleetBrowserBuildInput(now: Date())
+    let optOutInput = buildInput.otherServerInputs.first { $0.snapshot.id == optOut.id }
+    #expect(optOutInput?.availability == .unmonitored)
+    #expect(
+      state.profiles.first { $0.id == optOut.id }?.fleetMonitoringEnabled == false
+    )
+  }
+
+  @Test(
+    "openFleetBrowserRow opens on owning server and rejects stale connection or reused fallback")
+  @MainActor
+  func openFleetBrowserRowSafety() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.open")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let serverA = ServerProfile(name: "A", host: "127.0.0.1", port: 9091)
+    let serverB = ServerProfile(
+      name: "B",
+      host: "10.0.0.2",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+    let state = AppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    let hash = TorrentID("cccccccccccccccccccccccccccccccccccccccc")
+    let validGen = state.fleetConnectionGeneration(for: serverB.id)
+    let validRow = FleetBrowserRow(
+      id: FleetRowID(serverID: serverB.id, connectionGeneration: validGen, torrentID: hash),
+      serverID: serverB.id,
+      serverName: serverB.name,
+      serverEngine: serverB.engine,
+      serverAvailability: .live,
+      connectionToken: serverB.fleetConnectionToken,
+      connectionGeneration: validGen,
+      summary: FleetTorrentSummary(
+        id: hash,
+        name: "Remote Release",
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: 1000,
+        rateDownload: 0,
+        rateUpload: 50,
+        hasError: false
+      ),
+      hitAndRunState: .unknown,
+      sameHashServerCount: 1
+    )
+
+    // Stale generation row must NOT switch servers.
+    let staleRow = FleetBrowserRow(
+      id: FleetRowID(serverID: serverB.id, connectionGeneration: validGen + 99, torrentID: hash),
+      serverID: serverB.id,
+      serverName: serverB.name,
+      serverEngine: serverB.engine,
+      serverAvailability: .live,
+      connectionToken: serverB.fleetConnectionToken,
+      connectionGeneration: validGen + 99,
+      summary: validRow.summary,
+      hitAndRunState: .unknown,
+      sameHashServerCount: 1
+    )
+    state.openFleetOverview(tab: .torrents)
+    state.openFleetBrowserRow(staleRow)
+    #expect(state.selectedProfileID == serverA.id)
+    #expect(state.actionNotice?.style == .info)
+
+    // Valid row switches to serverB and schedules deferred jump with token + generation.
+    state.openFleetBrowserRow(validRow, openInspector: true)
+    #expect(state.selectedProfileID == serverB.id)
+    #expect(!state.isFleetOverviewActive)
+    #expect(state.pendingJumpTarget?.profileID == serverB.id)
+    #expect(state.pendingJumpTarget?.expectedConnectionGeneration == validGen)
+    #expect(state.pendingJumpTarget?.expectedConnectionToken == serverB.fleetConnectionToken)
+  }
+
+  @Test(
+    "FleetBrowserCoordinator keeps selection stable on rate patches and drops on fallback rename")
+  @MainActor
+  func coordinatorSelectionStability() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.coord")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    let coordinator = FleetBrowserCoordinator()
+    let now = Date()
+    let hash = TorrentID("dddddddddddddddddddddddddddddddddddddddd")
+    let fallbackID = TorrentID.fallback(transmissionID: 42)
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+
+    func makeDataset(fallbackName: String, generation: UInt64, downSpeed: Int64)
+      -> FleetBrowserDataset?
+    {
+      let snap = FleetServerSnapshot(
+        id: server.id,
+        profileName: server.name,
+        displayAddress: server.displayAddress,
+        isSelected: true,
+        isMonitoringEnabled: true,
+        health: .healthy,
+        isConnected: true,
+        downloadSpeed: downSpeed,
+        uploadSpeed: 0,
+        activeTorrentCount: 2,
+        totalTorrentCount: 2,
+        errorTorrentCount: 0,
+        isPTSafe: true,
+        lastUpdatedAt: now,
+        connectionGeneration: generation,
+        torrentSummaries: [
+          FleetTorrentSummary(
+            id: hash,
+            name: "Canonical Movie",
+            status: .download,
+            percentDone: 0.4,
+            totalSize: 5000,
+            rateDownload: downSpeed,
+            rateUpload: 0,
+            hasError: false
+          ),
+          FleetTorrentSummary(
+            id: fallbackID,
+            name: fallbackName,
+            status: .seed,
+            percentDone: 1.0,
+            totalSize: 2000,
+            rateDownload: 0,
+            rateUpload: 100,
+            hasError: false,
+            transmissionID: 42
+          ),
+        ]
+      )
+      return FleetBrowserEngine.buildDataset(from: [
+        FleetBrowserServerInput(
+          snapshot: snap,
+          connectionToken: server.fleetConnectionToken,
+          connectionGeneration: generation,
+          availability: .live
+        )
+      ])
+    }
+
+    let ds1 = try #require(makeDataset(fallbackName: "Task One", generation: 1, downSpeed: 100))
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: .defaultFilter,
+      runner: { _, filter in
+        guard let filtered = FleetBrowserEngine.filterAndSort(dataset: ds1, filter: filter) else {
+          return nil
+        }
+        return (ds1, filtered, nil)
+      }
+    )
+
+    let hashRowID = try #require(coordinator.rows.first { $0.summary.id == hash }?.id)
+    let fallbackRowID = try #require(coordinator.rows.first { $0.summary.id == fallbackID }?.id)
+    coordinator.selection = [hashRowID, fallbackRowID]
+
+    // Speed-only patch preserves both selections identically.
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: hashRowID, rateDownload: 9999, rateUpload: 500)],
+      filter: .defaultFilter,
+      freezeSortOrder: true
+    )
+    #expect(coordinator.selection == [hashRowID, fallbackRowID])
+    #expect(coordinator.row(for: hashRowID)?.summary.rateDownload == 9999)
+
+    // Reusing fallback numeric ID 42 for a different task drops only the fallback selection.
+    let ds2 = try #require(makeDataset(fallbackName: "Task Two", generation: 1, downSpeed: 9999))
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: .defaultFilter,
+      runner: { _, filter in
+        guard let filtered = FleetBrowserEngine.filterAndSort(dataset: ds2, filter: filter) else {
+          return nil
+        }
+        return (ds2, filtered, nil)
+      }
+    )
+    #expect(coordinator.selection == [hashRowID])
+  }
+
+  @Test("AccessibilityFormatter localizes availability, H&R, and row summaries")
+  func accessibilityLabelsAcrossLocales() {
+    let row = FleetBrowserRow(
+      id: FleetRowID(
+        serverID: UUID(),
+        connectionGeneration: 1,
+        torrentID: TorrentID("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+      ),
+      serverID: UUID(),
+      serverName: "NAS",
+      serverEngine: .qbittorrent,
+      serverAvailability: .stale,
+      connectionToken: "tok",
+      connectionGeneration: 1,
+      summary: FleetTorrentSummary(
+        id: TorrentID("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
+        name: "Archive",
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: 4096,
+        rateDownload: 0,
+        rateUpload: 120,
+        hasError: false
+      ),
+      hitAndRunState: .unknown,
+      sameHashServerCount: 2
+    )
+
+    L10n.withLanguageMode(.english) {
+      #expect(AccessibilityFormatter.fleetAvailabilityLabel(.stale) == "Stale")
+      #expect(AccessibilityFormatter.fleetAvailabilityLabel(.unmonitored) == "Monitoring Off")
+      #expect(AccessibilityFormatter.fleetHitAndRunLabel(.unknown) == "Unknown")
+      let label = AccessibilityFormatter.fleetBrowserRowLabel(row: row)
+      #expect(label.contains("Archive"))
+      #expect(label.contains("NAS"))
+      #expect(label.contains("Stale"))
+    }
+
+    L10n.withLanguageMode(.simplifiedChinese) {
+      #expect(!AccessibilityFormatter.fleetAvailabilityLabel(.stale).isEmpty)
+      #expect(!AccessibilityFormatter.fleetHitAndRunLabel(.protected).isEmpty)
+      #expect(AccessibilityFormatter.fleetBrowserRowValue(row: row).contains("H&R"))
+    }
+  }
+
+  @Test("applyBackgroundFleetSnapshotUpdate rejects pre-edit A -> B -> A updates")
+  @MainActor
+  func rejectsPreEditRoundTripUpdates() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.aba")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let active = ServerProfile(name: "Active", host: "127.0.0.1", port: 9091)
+    let remote = ServerProfile(
+      id: UUID(),
+      name: "Remote",
+      host: "10.0.0.10",
+      port: 9091,
+      fleetMonitoringEnabled: true
+    )
+    let tokenA = remote.fleetConnectionToken
+
+    let state = AppState(
+      profiles: [active, remote],
+      selectedProfileID: active.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    let initialSnap = FleetServerSnapshot(
+      id: remote.id,
+      profileName: remote.name,
+      displayAddress: remote.displayAddress,
+      isSelected: false,
+      isMonitoringEnabled: true,
+      health: .healthy,
+      isConnected: true,
+      downloadSpeed: 100,
+      uploadSpeed: 0,
+      activeTorrentCount: 1,
+      totalTorrentCount: 1,
+      errorTorrentCount: 0,
+      isPTSafe: true,
+      lastUpdatedAt: Date(),
+      connectionGeneration: 1
+    )
+    state.applyBackgroundFleetSnapshotUpdateForTesting(
+      FleetSnapshotUpdate(
+        sequence: 1,
+        connectionToken: tokenA,
+        connectionGeneration: 1,
+        snapshot: initialSnap
+      )
+    )
+    #expect(state.backgroundFleetSnapshots[remote.id]?.downloadSpeed == 100)
+
+    // Edit A -> B -> A without running reconcile in between.
+    var editedB = remote
+    editedB.host = "10.0.0.20"
+    _ = state.updateProfile(editedB)
+    var editedA = editedB
+    editedA.host = "10.0.0.10"
+    _ = state.updateProfile(editedA)
+    #expect(state.pendingFleetResetProfileIDs.contains(remote.id))
+
+    // Late response from original A (matching tokenA, higher seq, older generation 1) rejected.
+    let staleSnap = FleetServerSnapshot(
+      id: remote.id,
+      profileName: remote.name,
+      displayAddress: remote.displayAddress,
+      isSelected: false,
+      isMonitoringEnabled: true,
+      health: .healthy,
+      isConnected: true,
+      downloadSpeed: 9999,
+      uploadSpeed: 0,
+      activeTorrentCount: 1,
+      totalTorrentCount: 1,
+      errorTorrentCount: 0,
+      isPTSafe: true,
+      lastUpdatedAt: Date(),
+      connectionGeneration: 1
+    )
+    state.applyBackgroundFleetSnapshotUpdateForTesting(
+      FleetSnapshotUpdate(
+        sequence: 2,
+        connectionToken: tokenA,
+        connectionGeneration: 1,
+        snapshot: staleSnap
+      )
+    )
+    #expect(state.backgroundFleetSnapshots[remote.id] == nil)
+
+    // Fresh response after reset (generation 2) is accepted.
+    let freshSnap = FleetServerSnapshot(
+      id: remote.id,
+      profileName: remote.name,
+      displayAddress: remote.displayAddress,
+      isSelected: false,
+      isMonitoringEnabled: true,
+      health: .healthy,
+      isConnected: true,
+      downloadSpeed: 500,
+      uploadSpeed: 0,
+      activeTorrentCount: 1,
+      totalTorrentCount: 1,
+      errorTorrentCount: 0,
+      isPTSafe: true,
+      lastUpdatedAt: Date(),
+      connectionGeneration: 2
+    )
+    state.applyBackgroundFleetSnapshotUpdateForTesting(
+      FleetSnapshotUpdate(
+        sequence: 3,
+        connectionToken: tokenA,
+        connectionGeneration: 2,
+        snapshot: freshSnap
+      )
+    )
+    #expect(state.backgroundFleetSnapshots[remote.id]?.downloadSpeed == 500)
+  }
+
+  @Test("consumePendingJumpTargetIfReady rejects reused fallback ID when name changed")
+  @MainActor
+  func deferredJumpRejectsReusedFallbackTaskName() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.fallbackjump")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let active = ServerProfile(name: "Active", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [active],
+      selectedProfileID: active.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+
+    let fallbackID = TorrentID.fallback(transmissionID: 9)
+    let gen = state.fleetConnectionGeneration(for: active.id)
+    let newTask = Torrent(
+      id: fallbackID,
+      transmissionID: 9,
+      name: "Completely New Task",
+      status: .download,
+      percentDone: 0.1,
+      totalSize: 1000,
+      leftUntilDone: 900,
+      rateDownload: 10,
+      rateUpload: 0,
+      uploadRatio: 0,
+      uploadedEver: 0,
+      downloadedEver: 100,
+      eta: 90,
+      error: 0,
+      errorString: "",
+      downloadDir: "/downloads",
+      addedDate: 0,
+      trackerStats: [],
+      files: [],
+      fileStats: [],
+      labels: []
+    )
+    state.applyDeltaTorrentsForTesting([newTask], changedTorrents: [newTask])
+    state.hasCompletedFullTorrentSync = true
+    state.pendingJumpTarget = PendingFleetJumpTarget(
+      profileID: active.id,
+      torrentID: fallbackID,
+      openInspector: true,
+      expectedConnectionToken: active.fleetConnectionToken,
+      expectedConnectionGeneration: gen,
+      expectedFallbackName: "Old Task"
+    )
+    state.consumePendingJumpTargetIfReady()
+    #expect(state.selectedTorrentIDs.isEmpty)
+    #expect(!state.isInspectorPresented)
+    #expect(state.actionNotice?.style == .info)
+  }
+
+  @Test("Editing tracker profile in place bumps trackerProfilesRevision and dataset key")
+  @MainActor
+  func trackerProfileEditInvalidatesDatasetKey() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.trackerrev")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let profile = TrackerProfile(
+      displayName: "Alpha",
+      hostRules: [TrackerHostRule(host: "alpha.example")]
+    )
+    state.trackerProfiles = [profile]
+    let now = Date()
+    let key1 = FleetBrowserDatasetKey.current(in: state, now: now)
+
+    var updated = profile
+    updated.hostRules = [TrackerHostRule(host: "beta.example")]
+    state.trackerProfiles = [updated]
+    let key2 = FleetBrowserDatasetKey.current(in: state, now: now)
+
+    #expect(key1 != key2)
+    #expect(key2.trackerProfilesRevision > key1.trackerProfilesRevision)
+  }
+
+  @Test(
+    "Coordinator keeps rows consistent across overlapping rebuild/refilter and filters selection")
+  @MainActor
+  func coordinatorRaceAndVisibleSelection() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.race")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let now = Date()
+    let hashA = TorrentID("1111111111111111111111111111111111111111")
+    let hashB = TorrentID("2222222222222222222222222222222222222222")
+    let ds = try #require(
+      FleetBrowserEngine.buildDataset(from: [
+        FleetBrowserServerInput(
+          snapshot: FleetServerSnapshot(
+            id: server.id,
+            profileName: server.name,
+            displayAddress: server.displayAddress,
+            isSelected: true,
+            isMonitoringEnabled: true,
+            health: .healthy,
+            isConnected: true,
+            downloadSpeed: 0,
+            uploadSpeed: 0,
+            activeTorrentCount: 0,
+            totalTorrentCount: 2,
+            errorTorrentCount: 0,
+            isPTSafe: true,
+            lastUpdatedAt: now,
+            connectionGeneration: 1,
+            torrentSummaries: [
+              FleetTorrentSummary(
+                id: hashA,
+                name: "Alpha",
+                status: .seed,
+                percentDone: 1.0,
+                totalSize: 100,
+                rateDownload: 0,
+                rateUpload: 0,
+                hasError: false
+              ),
+              FleetTorrentSummary(
+                id: hashB,
+                name: "Beta",
+                status: .seed,
+                percentDone: 1.0,
+                totalSize: 200,
+                rateDownload: 0,
+                rateUpload: 0,
+                hasError: false
+              ),
+            ]
+          ),
+          connectionToken: server.fleetConnectionToken,
+          connectionGeneration: 1,
+          availability: .live
+        )
+      ])
+    )
+
+    let coordinator = FleetBrowserCoordinator()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    var latestFilter = FleetBrowserFilter.defaultFilter
+    let rebuildGate = AsyncGate()
+
+    let rebuildTask = Task {
+      await coordinator.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { latestFilter },
+        runner: { _, filter in
+          await rebuildGate.wait()
+          return (
+            ds,
+            FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [],
+            nil
+          )
+        }
+      )
+    }
+
+    await rebuildGate.waitUntilEntered()
+    // Start a refilter while rebuild is in flight.
+    latestFilter = FleetBrowserFilter(query: "Beta")
+    let refilterTask = Task {
+      await coordinator.refilter(filter: latestFilter, debounceNanoseconds: 0)
+    }
+    try await Task.sleep(for: .milliseconds(20))
+    await rebuildGate.open()
+    await rebuildTask.value
+    await refilterTask.value
+
+    // Rebuild must honor the newer "Beta" filter instead of overwriting with defaultFilter.
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta"])
+
+    // Selecting a hidden row ID must not appear in visibleSelectedRows.
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    coordinator.selection = [alphaID, betaID]
+    #expect(coordinator.visibleSelectedRows.map(\.summary.name) == ["Beta"])
+    #expect(coordinator.visibleRow(for: alphaID) == nil)
+    #expect(coordinator.visibleRow(for: betaID)?.summary.name == "Beta")
+  }
+
+  @Test("refilter capturing stale dataset during rebuild is discarded after rebuild commits")
+  @MainActor
+  func refilterFromStaleDatasetDiscardedAfterRebuild() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue337.stalerefilter")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let now = Date()
+    let hashA = TorrentID("3333333333333333333333333333333333333333")
+
+    func makeDataset(generation: UInt64, name: String) -> FleetBrowserDataset? {
+      FleetBrowserEngine.buildDataset(from: [
+        FleetBrowserServerInput(
+          snapshot: FleetServerSnapshot(
+            id: server.id,
+            profileName: server.name,
+            displayAddress: server.displayAddress,
+            isSelected: true,
+            isMonitoringEnabled: true,
+            health: .healthy,
+            isConnected: true,
+            downloadSpeed: 0,
+            uploadSpeed: 0,
+            activeTorrentCount: 0,
+            totalTorrentCount: 1,
+            errorTorrentCount: 0,
+            isPTSafe: true,
+            lastUpdatedAt: now,
+            connectionGeneration: generation,
+            torrentSummaries: [
+              FleetTorrentSummary(
+                id: hashA,
+                name: name,
+                status: .seed,
+                percentDone: 1.0,
+                totalSize: 100,
+                rateDownload: 0,
+                rateUpload: 0,
+                hasError: false
+              )
+            ]
+          ),
+          connectionToken: server.fleetConnectionToken,
+          connectionGeneration: generation,
+          availability: .live
+        )
+      ])
+    }
+
+    let ds1 = try #require(makeDataset(generation: 1, name: "Beta-OldGen"))
+    let ds2 = try #require(makeDataset(generation: 2, name: "Beta-NewGen"))
+    let coordinator = FleetBrowserCoordinator()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+
+    // Seed coordinator with ds1.
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: .defaultFilter,
+      runner: { _, filter in
+        (ds1, FleetBrowserEngine.filterAndSort(dataset: ds1, filter: filter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.connectionGeneration) == [1])
+
+    let rebuildGate = AsyncGate()
+    let refilterGate = AsyncGate()
+    var activeFilter = FleetBrowserFilter.defaultFilter
+
+    // Start rebuild to ds2 and pause it while in flight.
+    let rebuildTask = Task {
+      await coordinator.rebuild(
+        key: key,
+        makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+        filter: .defaultFilter,
+        currentFilter: { activeFilter },
+        runner: { _, filter in
+          await rebuildGate.wait()
+          return (ds2, FleetBrowserEngine.filterAndSort(dataset: ds2, filter: filter) ?? [], nil)
+        }
+      )
+    }
+    await rebuildGate.waitUntilEntered()
+
+    // Start refilter while rebuild is suspended; refilter captures ds1 (stale version).
+    activeFilter = FleetBrowserFilter(query: "Beta")
+    let refilterTask = Task {
+      await coordinator.refilter(
+        filter: activeFilter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, filter in
+          await refilterGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: filter)
+        }
+      )
+    }
+    await refilterGate.waitUntilEntered()
+
+    // Complete rebuild first (commits ds2 and bumps committedDatasetVersion).
+    await rebuildGate.open()
+    await rebuildTask.value
+    #expect(coordinator.rows.map(\.connectionGeneration) == [2])
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta-NewGen"])
+
+    // Now allow the stale refilter (built from ds1) to finish — it must be discarded.
+    await refilterGate.open()
+    await refilterTask.value
+    #expect(coordinator.rows.map(\.connectionGeneration) == [2])
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta-NewGen"])
+  }
+}
+
+private actor AsyncGate {
+  private var entered = false
+  private var opened = false
+  private var enterWaiters: [CheckedContinuation<Void, Never>] = []
+  private var openWaiters: [CheckedContinuation<Void, Never>] = []
+
+  func wait() async {
+    entered = true
+    for waiter in enterWaiters { waiter.resume() }
+    enterWaiters.removeAll()
+    if opened { return }
+    await withCheckedContinuation { openWaiters.append($0) }
+  }
+
+  func waitUntilEntered() async {
+    if entered { return }
+    await withCheckedContinuation { enterWaiters.append($0) }
+  }
+
+  func open() {
+    opened = true
+    for waiter in openWaiters { waiter.resume() }
+    openWaiters.removeAll()
+  }
+}

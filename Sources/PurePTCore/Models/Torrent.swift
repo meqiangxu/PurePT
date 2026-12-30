@@ -627,6 +627,12 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var ratio = true
     var seedingTime = true
     var trackerStats = true
+    var downloadDir = true
+    var addedDate = true
+    var uploadedEver = true
+    var peersConnected = true
+    var completion = true
+    var category = true
   }
 
   var telemetry = TelemetryAvailability()
@@ -897,7 +903,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     percentDone = rawPercentDone.isFinite ? min(max(rawPercentDone, 0), 1) : 0
     let decodedTotalSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0)
     totalSize = decodedTotalSize
-    leftUntilDone = max(0, try c.decodeIfPresent(Int64.self, forKey: .leftUntilDone) ?? 0)
+    let wireLeftUntilDone = try c.decodeIfPresent(Int64.self, forKey: .leftUntilDone)
+    leftUntilDone = max(0, wireLeftUntilDone ?? 0)
     let wireRateDownload = try c.decodeIfPresent(Int64.self, forKey: .rateDownload)
     telemetry.download = wireRateDownload != nil
     rateDownload = max(0, wireRateDownload ?? 0)
@@ -907,13 +914,19 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let wireUploadRatio = try c.decodeIfPresent(Double.self, forKey: .uploadRatio)
     telemetry.ratio = wireUploadRatio != nil
     uploadRatio = wireUploadRatio ?? 0
-    uploadedEver = max(0, try c.decodeIfPresent(Int64.self, forKey: .uploadedEver) ?? 0)
+    let wireUploadedEver = try c.decodeIfPresent(Int64.self, forKey: .uploadedEver)
+    telemetry.uploadedEver = wireUploadedEver != nil
+    uploadedEver = max(0, wireUploadedEver ?? 0)
     downloadedEver = max(0, try c.decodeIfPresent(Int64.self, forKey: .downloadedEver) ?? 0)
     eta = try c.decodeIfPresent(Int64.self, forKey: .eta) ?? -1
     error = try c.decodeIfPresent(Int.self, forKey: .error) ?? 0
     errorString = try c.decodeIfPresent(String.self, forKey: .errorString) ?? ""
-    downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
-    let rawAddedDate = try c.decodeIfPresent(TimeInterval.self, forKey: .addedDate) ?? 0
+    let wireDownloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir)
+    telemetry.downloadDir = wireDownloadDir != nil
+    downloadDir = wireDownloadDir ?? ""
+    let wireAddedDate = try c.decodeIfPresent(TimeInterval.self, forKey: .addedDate)
+    telemetry.addedDate = wireAddedDate.map(\.isFinite) ?? false
+    let rawAddedDate = wireAddedDate ?? 0
     addedDate = rawAddedDate.isFinite ? max(0, rawAddedDate) : 0
     let wireTrackers = try c.decodeIfPresent([TrackerStat].self, forKey: .trackerStats)
     telemetry.trackerStats = wireTrackers != nil
@@ -922,9 +935,9 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     fileStats = try c.decodeIfPresent([TorrentFileStat].self, forKey: .fileStats) ?? []
     let rawLabels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
     labels = TorrentLabelUtility.normalizeList(rawLabels)
-    category = TorrentCategoryUtility.normalizeName(
-      try c.decodeIfPresent(String.self, forKey: .category)
-    )
+    let wireCategory = try c.decodeIfPresent(String.self, forKey: .category)
+    telemetry.category = wireCategory != nil
+    category = TorrentCategoryUtility.normalizeName(wireCategory)
     autoManaged = try c.decodeIfPresent(Bool.self, forKey: .autoManaged)
     let privacy = try c.decodeIfPresent(Bool.self, forKey: .isPrivate)
     isPrivate = privacy ?? false
@@ -932,18 +945,24 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
       try c.decodeIfPresent(Bool.self, forKey: .isPrivateUnknown) ?? (privacy == nil)
     let decodedSizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone)
     sizeWhenDone = max(0, decodedSizeWhenDone ?? decodedTotalSize)
+    telemetry.completion =
+      wireLeftUntilDone != nil && decodedSizeWhenDone != nil
     let wireRecheckProgress = try c.decodeIfPresent(Double.self, forKey: .recheckProgress)
     telemetry.recheck = wireRecheckProgress != nil
     let rawRecheck = wireRecheckProgress ?? 0
     recheckProgress = rawRecheck.isFinite ? min(max(rawRecheck, 0), 1) : 0
-    peersConnected = max(0, try c.decodeIfPresent(Int.self, forKey: .peersConnected) ?? 0)
+    let wirePeersConnected = try c.decodeIfPresent(Int.self, forKey: .peersConnected)
+    telemetry.peersConnected = wirePeersConnected != nil
+    peersConnected = max(0, wirePeersConnected ?? 0)
     peersSendingToUs = max(0, try c.decodeIfPresent(Int.self, forKey: .peersSendingToUs) ?? 0)
     peersGettingFromUs = max(0, try c.decodeIfPresent(Int.self, forKey: .peersGettingFromUs) ?? 0)
     peers = try c.decodeIfPresent([TorrentPeer].self, forKey: .peers) ?? []
     pieces = try c.decodeIfPresent(String.self, forKey: .pieces)
     pieceCount = max(0, try c.decodeIfPresent(Int.self, forKey: .pieceCount) ?? 0)
     pieceSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .pieceSize) ?? 0)
-    secondsSeeding = max(0, try c.decodeIfPresent(Int64.self, forKey: .secondsSeeding) ?? 0)
+    let wireSecondsSeeding = try c.decodeIfPresent(Int64.self, forKey: .secondsSeeding)
+    telemetry.seedingTime = wireSecondsSeeding != nil
+    secondsSeeding = max(0, wireSecondsSeeding ?? 0)
     secondsDownloading = max(0, try c.decodeIfPresent(Int64.self, forKey: .secondsDownloading) ?? 0)
     let rawDoneDate = try c.decodeIfPresent(TimeInterval.self, forKey: .doneDate) ?? 0
     doneDate = rawDoneDate.isFinite ? max(0, rawDoneDate) : 0
@@ -975,36 +994,36 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     if telemetry.status { try c.encode(status, forKey: .status) }
     if telemetry.progress { try c.encode(percentDone, forKey: .percentDone) }
     try c.encode(totalSize, forKey: .totalSize)
-    try c.encode(leftUntilDone, forKey: .leftUntilDone)
+    if telemetry.completion { try c.encode(leftUntilDone, forKey: .leftUntilDone) }
     if telemetry.download { try c.encode(rateDownload, forKey: .rateDownload) }
     if telemetry.upload { try c.encode(rateUpload, forKey: .rateUpload) }
     if telemetry.ratio { try c.encode(uploadRatio, forKey: .uploadRatio) }
-    try c.encode(uploadedEver, forKey: .uploadedEver)
+    if telemetry.uploadedEver { try c.encode(uploadedEver, forKey: .uploadedEver) }
     try c.encode(downloadedEver, forKey: .downloadedEver)
     try c.encode(eta, forKey: .eta)
     try c.encode(error, forKey: .error)
     try c.encode(errorString, forKey: .errorString)
-    try c.encode(downloadDir, forKey: .downloadDir)
-    try c.encode(addedDate, forKey: .addedDate)
+    if telemetry.downloadDir { try c.encode(downloadDir, forKey: .downloadDir) }
+    if telemetry.addedDate { try c.encode(addedDate, forKey: .addedDate) }
     if telemetry.trackerStats { try c.encode(trackerStats, forKey: .trackerStats) }
     try c.encode(files, forKey: .files)
     try c.encode(fileStats, forKey: .fileStats)
     try c.encode(labels, forKey: .labels)
-    try c.encodeIfPresent(category, forKey: .category)
+    if telemetry.category { try c.encode(category ?? "", forKey: .category) }
     try c.encodeIfPresent(autoManaged, forKey: .autoManaged)
     try c.encode(hashString, forKey: .hashString)
     try c.encode(isPrivate, forKey: .isPrivate)
     try c.encode(isPrivateUnknown, forKey: .isPrivateUnknown)
-    try c.encode(sizeWhenDone, forKey: .sizeWhenDone)
+    if telemetry.completion { try c.encode(sizeWhenDone, forKey: .sizeWhenDone) }
     if telemetry.recheck { try c.encode(recheckProgress, forKey: .recheckProgress) }
-    try c.encode(peersConnected, forKey: .peersConnected)
+    if telemetry.peersConnected { try c.encode(peersConnected, forKey: .peersConnected) }
     try c.encode(peersSendingToUs, forKey: .peersSendingToUs)
     try c.encode(peersGettingFromUs, forKey: .peersGettingFromUs)
     try c.encode(peers, forKey: .peers)
     try c.encodeIfPresent(pieces, forKey: .pieces)
     try c.encode(pieceCount, forKey: .pieceCount)
     try c.encode(pieceSize, forKey: .pieceSize)
-    try c.encode(secondsSeeding, forKey: .secondsSeeding)
+    if telemetry.seedingTime { try c.encode(secondsSeeding, forKey: .secondsSeeding) }
     try c.encode(secondsDownloading, forKey: .secondsDownloading)
     try c.encode(doneDate, forKey: .doneDate)
     try c.encode(activityDate, forKey: .activityDate)
@@ -1313,6 +1332,41 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     }
   }
 
+  /// True when the torrent carries explicit connected-peer count evidence.
+  public var hasPeerCountEvidence: Bool {
+    telemetry.peersConnected
+  }
+
+  /// Returns `true` when non-volatile fleet browser fields and evidence flags match `other`.
+  public func fleetBrowserStructuralFieldsMatch(_ other: Torrent) -> Bool {
+    category == other.category
+      && telemetry.category == other.telemetry.category
+      && isPrivate == other.isPrivate
+      && isPrivateUnknown == other.isPrivateUnknown
+      && isCompleted == other.isCompleted
+      && telemetry.completion == other.telemetry.completion
+      && downloadDir == other.downloadDir
+      && telemetry.downloadDir == other.telemetry.downloadDir
+      && uploadRatio.bitPattern == other.uploadRatio.bitPattern
+      && telemetry.ratio == other.telemetry.ratio
+      && secondsSeeding == other.secondsSeeding
+      && telemetry.seedingTime == other.telemetry.seedingTime
+      && uploadedEver == other.uploadedEver
+      && telemetry.uploadedEver == other.telemetry.uploadedEver
+      && addedDate.bitPattern == other.addedDate.bitPattern
+      && telemetry.addedDate == other.telemetry.addedDate
+      && transmissionID == other.transmissionID
+  }
+
+  /// Returns `true` when volatile fleet browser rate, progress, and peer fields match `other`.
+  public func fleetBrowserVolatileFieldsMatch(_ other: Torrent) -> Bool {
+    rateDownload == other.rateDownload
+      && rateUpload == other.rateUpload
+      && displayedProgress.bitPattern == other.displayedProgress.bitPattern
+      && peersConnected == other.peersConnected
+      && telemetry.peersConnected == other.telemetry.peersConnected
+  }
+
   /// True when the torrent has no assigned category.
   public var isUncategorized: Bool {
     category == nil
@@ -1414,6 +1468,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     if status != nil { copy.telemetry.status = true }
     if rateDownload != nil { copy.telemetry.download = true }
     if rateUpload != nil { copy.telemetry.upload = true }
+    if category != nil { copy.telemetry.category = true }
     return copy
   }
 }

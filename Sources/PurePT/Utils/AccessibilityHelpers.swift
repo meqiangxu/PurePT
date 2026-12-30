@@ -137,6 +137,75 @@ enum AccessibilityFormatter: Sendable {
     }
     return L10n.string("Connected", locale: locale)
   }
+
+  static func fleetAvailabilityLabel(
+    _ availability: FleetServerAvailability,
+    locale: String? = nil
+  ) -> String {
+    switch availability {
+    case .live:
+      return L10n.string("Live", locale: locale)
+    case .stale:
+      return L10n.string("Stale", locale: locale)
+    case .connecting:
+      return L10n.string("Connecting", locale: locale)
+    case .disconnected:
+      return L10n.string("Disconnected", locale: locale)
+    case .unmonitored:
+      return L10n.string("Monitoring Off", locale: locale)
+    }
+  }
+
+  static func fleetHitAndRunLabel(
+    _ state: FleetHitAndRunState,
+    locale: String? = nil
+  ) -> String {
+    switch state {
+    case .protected:
+      return L10n.string("Protected", locale: locale)
+    case .pendingCompletion:
+      return L10n.string("Pending", locale: locale)
+    case .satisfied:
+      return L10n.string("Satisfied", locale: locale)
+    case .notApplicable:
+      return L10n.string("N/A", locale: locale)
+    case .unknown:
+      return L10n.string("Unknown", locale: locale)
+    }
+  }
+
+  static func fleetBrowserRowLabel(row: FleetBrowserRow, locale: String? = nil) -> String {
+    var parts: [String] = [row.summary.name, row.serverName]
+    if row.isStale {
+      parts.append(fleetAvailabilityLabel(.stale, locale: locale))
+    }
+    if row.isSameHashAcrossServers {
+      parts.append(
+        L10n.format("Same hash on %lld servers", locale: locale, row.sameHashServerCount)
+      )
+    }
+    if row.summary.hasError {
+      parts.append(L10n.string("Error", locale: locale))
+    }
+    return parts.joined(separator: ", ")
+  }
+
+  static func fleetBrowserRowValue(row: FleetBrowserRow, locale: String? = nil) -> String {
+    var parts: [String] = [
+      row.summary.status.label,
+      Formatters.compactBytes(row.summary.totalSize),
+    ]
+    if row.summary.rateDownload > 0 {
+      parts.append("↓ \(Formatters.compactSpeed(row.summary.rateDownload))")
+    }
+    if row.summary.rateUpload > 0 {
+      parts.append("↑ \(Formatters.compactSpeed(row.summary.rateUpload))")
+    }
+    if row.hitAndRunState == .protected || row.hitAndRunState == .unknown {
+      parts.append("H&R: \(fleetHitAndRunLabel(row.hitAndRunState, locale: locale))")
+    }
+    return parts.joined(separator: ", ")
+  }
 }
 
 /// Pure, localized engine-aware daemon branding formatters.
