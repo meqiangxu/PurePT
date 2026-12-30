@@ -1715,13 +1715,41 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
-  private func reportTorrents(using backend: any TorrentBackend) async throws -> [Torrent] {
+  // Keep tracker coverage and evaluation bound to the same rules in automation reports.
+  private func currentReport(
+    using backend: any TorrentBackend
+  ) async throws -> ([Torrent], HitAndRunPolicy, [TrackerProfile]) {
+    guard backend.engineKind == .qbittorrent else {
+      let torrents = try await backend.getTorrents()
+      return (torrents, store.loadHitAndRunPolicy(), store.loadTrackerProfiles())
+    }
+    let policy = store.loadHitAndRunPolicy()
+    func readProfiles() throws -> [TrackerProfile] {
+      if policy.isEnabled { return try store.loadTrackerProfilesStrict() ?? [] }
+      return store.loadTrackerProfiles()
+    }
+    let profiles = try readProfiles()
+    let torrents = try await reportTorrents(
+      using: backend, policy: policy, trackerProfiles: profiles)
+    guard policy == store.loadHitAndRunPolicy(),
+      profiles == (try readProfiles())
+    else { throw TransmissionRPCError.profileChanged }
+    return (torrents, policy, profiles)
+  }
+
+  private func reportTorrents(
+    using backend: any TorrentBackend,
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile]
+  ) async throws -> [Torrent] {
+    guard backend.engineKind == .qbittorrent, policy.isEnabled,
+      !policy.trackerOverrides.isEmpty
+        || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
+    else { return try await backend.getTorrents() }
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.ruleReportTorrents()
+    }
     let torrents = try await backend.getTorrents()
-    guard backend.engineKind == .qbittorrent, store.loadHitAndRunPolicy().isEnabled,
-      try store.loadTrackerProfilesStrict()?.contains(where: {
-        $0.linkedHitAndRunOverrideID != nil
-      }) == true
-    else { return torrents }
     return try await DaemonSafetyOperations.loadTargetsWithTrackers(
       torrents, using: backend, includePaused: true
     )
@@ -1729,16 +1757,151 @@ public struct PurePTAutomationService: Sendable {
 
   /// Fetches live daemon status, PT Safe status, Turtle Mode state, and H&R timers.
   public func getStatus(server: String? = nil) async throws -> RedactedStatusReport {
-    let profile = try resolveProfile(matching: server)
-    let backend = await backend(for: profile)
+    try await getStatus(server: server, timeout: nil)
+  }
 
-    // Sequential RPC calls ensure HTTP 409 / SID session negotiation coalesces cleanly.
-    let (config, speeds, torrents) = try await performRPC(profile: profile) {
-      let fetchedConfig = try await backend.getSession()
-      let fetchedSpeeds = try await backend.getTransferSpeeds()
-      let fetchedTorrents = try await reportTorrents(using: backend)
-      return (fetchedConfig, fetchedSpeeds, fetchedTorrents)
+  /// Fetches live daemon status with an optional per-query timeout.
+  public func getStatus(
+    server: String? = nil,
+    timeout: TimeInterval?
+  ) async throws -> RedactedStatusReport {
+    let profile = try resolveProfile(matching: server)
+    return try await performRPC(profile: profile) {
+      try await getStatusSnapshot(for: profile, timeout: timeout).report
     }
+  }
+
+  /// Structured error diagnosis report paired with category counts and observation timestamp.
+  public struct ErrorDiagnosisBreakdown: Sendable {
+    /// Existing redacted diagnosis report preserving JSON/CLI compatibility.
+    public let report: RedactedErrorDiagnosisReport
+    /// Total number of torrents reported by the server at observation time.
+    public let totalTorrentCount: Int
+    /// Count of errored torrents classified as tracker errors or warnings.
+    public let trackerErrorCount: Int
+    /// Count of errored torrents classified as local client/disk errors.
+    public let localErrorCount: Int
+    /// Timestamp when the server snapshot was observed.
+    public let observedAt: Date
+  }
+
+  /// Structured H&R snapshot derived from daemon status and configured rules.
+  public struct HitAndRunStatusSnapshot: Sendable {
+    /// Underlying redacted status report from `getStatus`.
+    public let report: RedactedStatusReport
+    /// Count of torrents actively protected under the configured H&R policy.
+    public let protectedCount: Int
+    /// Total torrent count observed on the server.
+    public let totalCount: Int
+    /// Nearest remaining seeding duration in seconds among duration-constrained protected tasks.
+    public let nearestRemainingSeconds: Int64?
+    /// Redacted short obligation summary (duration or ratio delta) without task/tracker names.
+    public let nearestObligationSummary: String?
+    /// True when tracker-override-only rules could not be checked due to missing tracker metadata.
+    public let hasIncompleteTrackerMetadata: Bool
+    /// Timestamp when the snapshot was observed.
+    public let observedAt: Date
+  }
+
+  struct MobileTransferSnapshot: Sendable {
+    let observedAt: Date
+    let uploadSpeedBytesPerSecond: Int64
+    let downloadSpeedBytesPerSecond: Int64
+    let activeTorrentCount: Int
+    let totalTorrentCount: Int
+    let isTurtleModeEnabled: Bool
+  }
+
+  // Match RemoteTransferBrowser's full sync without coupling rates to H&R inspection.
+  func mobileTransferSnapshot(for profile: ServerProfile, timeout: TimeInterval) async throws
+    -> MobileTransferSnapshot
+  {
+    let backend = await backend(for: profile)
+    return try await Self.withOptionalTimeout(timeout) {
+      var session = try await DaemonSafetyOperations.readSafetySession(
+        using: backend, timeout: timeout)
+      let configSession = await backend.sessionSyncState
+      var response = try await backend.getTorrentDelta(target: .all)
+      // An automatic retry can succeed against a different daemon session.
+      let transferSession = await backend.sessionSyncState
+      if transferSession != configSession {
+        try Task.checkCancellation()
+        session = try await DaemonSafetyOperations.readSafetySession(
+          using: backend, timeout: timeout)
+        guard await backend.sessionSyncState == transferSession else {
+          throw TransmissionRPCError.decodingError("Inconsistent transfer snapshot")
+        }
+        // A qB tracker probe can reauthenticate after the main data was captured.
+        if backend.engineKind == .qbittorrent {
+          try Task.checkCancellation()
+          response = try await backend.getTorrentDelta(target: .all)
+          guard await backend.sessionSyncState == transferSession else {
+            throw TransmissionRPCError.decodingError("Inconsistent transfer snapshot")
+          }
+        }
+      }
+      guard !response.hasUnresolvedIdentityChanges else {
+        throw TransmissionRPCError.decodingError("Incomplete transfer snapshot")
+      }
+      let rows = response.torrents
+      var upload: Int64? = 0
+      var download: Int64? = 0
+      var active = 0
+      for row in rows {
+        upload = row.telemetry.upload ? upload.map { $0 &+ row.rateUpload } : nil
+        download = row.telemetry.download ? download.map { $0 &+ row.rateDownload } : nil
+        if row.isActive { active += 1 }
+      }
+      let rates = response.rateAvailability
+      guard let up = (rates.upload ? response.sessionStats?.uploadSpeed : nil) ?? upload,
+        let down = (rates.download ? response.sessionStats?.downloadSpeed : nil) ?? download
+      else {
+        throw TransmissionRPCError.decodingError("Incomplete transfer rates")
+      }
+      return MobileTransferSnapshot(
+        observedAt: nowProvider(),
+        uploadSpeedBytesPerSecond: up,
+        downloadSpeedBytesPerSecond: down,
+        activeTorrentCount: active,
+        totalTorrentCount: rows.count,
+        isTurtleModeEnabled: session.altSpeedEnabled
+      )
+    }
+  }
+
+  internal struct StatusSnapshotResult: Sendable {
+    let report: RedactedStatusReport
+    let observedAt: Date
+    let torrents: [Torrent]
+  }
+
+  internal func getStatusSnapshot(
+    for profile: ServerProfile,
+    timeout: TimeInterval?,
+    rules: (policy: HitAndRunPolicy, profiles: [TrackerProfile])? = nil
+  ) async throws -> StatusSnapshotResult {
+    let resolvedBackend = await backend(for: profile)
+    // Sequential RPC calls ensure HTTP 409 / SID session negotiation coalesces cleanly.
+    let (config, speeds, inventory) = try await Self.withOptionalTimeout(timeout) {
+      let fetchedConfig: SessionConfig
+      let fetchedSpeeds: SessionTransferSpeeds
+      if let timeout, timeout.isFinite, timeout > 0 {
+        fetchedConfig = try await DaemonSafetyOperations.readSafetySession(
+          using: resolvedBackend, timeout: timeout)
+        fetchedSpeeds = try await resolvedBackend.getTransferSpeeds(timeout: timeout)
+      } else {
+        fetchedConfig = try await resolvedBackend.getSession()
+        fetchedSpeeds = try await resolvedBackend.getTransferSpeeds()
+      }
+      if let rules {
+        let torrents = try await reportTorrents(
+          using: resolvedBackend, policy: rules.policy, trackerProfiles: rules.profiles)
+        return (fetchedConfig, fetchedSpeeds, (torrents, rules.policy, rules.profiles))
+      }
+      let current = try await currentReport(using: resolvedBackend)
+      return (fetchedConfig, fetchedSpeeds, current)
+    }
+    let (torrents, policy, trackerProfiles) = inventory
 
     let pausedCount = torrents.filter { $0.status.isPaused }.count
     let totalCount = torrents.count
@@ -1751,8 +1914,7 @@ public struct PurePTAutomationService: Sendable {
       uploadSpeed: speeds.uploadSpeed
     )
 
-    let policy = store.loadHitAndRunPolicy()
-    let trackerProfiles = store.loadTrackerProfiles()
+    let observedAt = nowProvider()
     let snapshot = WidgetStatusSnapshot.build(
       profile: profile,
       sessionStats: consistentStats,
@@ -1761,10 +1923,10 @@ public struct PurePTAutomationService: Sendable {
       hitAndRunPolicy: policy,
       trackerProfiles: trackerProfiles,
       isConnected: true,
-      now: nowProvider()
+      now: observedAt
     )
 
-    return RedactedStatusReport(
+    let report = RedactedStatusReport(
       serverID: profile.id,
       serverName: snapshot.serverName,
       engine: profile.engine,
@@ -1783,6 +1945,261 @@ public struct PurePTAutomationService: Sendable {
       protectedHitAndRunCount: snapshot.protectedHitAndRunCount,
       topHitAndRunTimers: snapshot.topHitAndRunTimers
     )
+    return StatusSnapshotResult(report: report, observedAt: observedAt, torrents: torrents)
+  }
+
+  /// Performs a strictly read-only PT Safe Mode assessment without modifying daemon settings.
+  public func assessPTSafetyReadOnly(
+    server: String? = nil,
+    timeout: TimeInterval = 10
+  ) async throws -> (assessment: PTSafeModeAssessment, observedAt: Date) {
+    let profile = try resolveProfile(matching: server)
+    return try await assessPTSafetyReadOnly(for: profile, timeout: timeout)
+  }
+
+  internal func assessPTSafetyReadOnly(
+    for profile: ServerProfile,
+    timeout: TimeInterval = 10
+  ) async throws -> (assessment: PTSafeModeAssessment, observedAt: Date) {
+    let resolvedBackend = await backend(for: profile)
+    let observedAt = nowProvider()
+    let session = try await Self.withOptionalTimeout(timeout) {
+      try await DaemonSafetyOperations.withProfileBinding(for: resolvedBackend) {
+        try await DaemonSafetyOperations.readSafetySession(
+          using: resolvedBackend,
+          timeout: timeout
+        )
+      }
+    }
+    let assessment = PTSafeModeEvaluator.evaluate(
+      session: session,
+      capabilities: resolvedBackend.capabilities,
+      engine: profile.engine,
+      policyEnabled: store.isPTSafeModeEnabled(),
+      checkedAt: observedAt
+    )
+    return (assessment, observedAt)
+  }
+
+  /// Evaluates H&R protection counts and nearest obligation derived from `getStatus` data.
+  public func evaluateHitAndRunSnapshot(
+    server: String? = nil,
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile],
+    locale: String? = nil,
+    timeout: TimeInterval? = nil
+  ) async throws -> HitAndRunStatusSnapshot {
+    let profile = try resolveProfile(matching: server)
+    return try await performRPC(profile: profile) {
+      try await evaluateHitAndRunSnapshot(
+        for: profile,
+        policy: policy,
+        trackerProfiles: trackerProfiles,
+        locale: locale,
+        timeout: timeout
+      )
+    }
+  }
+
+  internal func evaluateHitAndRunSnapshot(
+    for profile: ServerProfile,
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile],
+    locale: String? = nil,
+    timeout: TimeInterval? = nil
+  ) async throws -> HitAndRunStatusSnapshot {
+    let snapshot = try await getStatusSnapshot(
+      for: profile,
+      timeout: timeout,
+      rules: (policy, trackerProfiles)
+    )
+    let evaluations = snapshot.torrents.map {
+      (torrent: $0, evaluation: policy.evaluate(for: $0, trackerProfiles: trackerProfiles))
+    }
+    // Older qBittorrent inventories omit seeding time. A missing duration can
+    // change protection or the remaining obligation, even when the ratio is known.
+    if evaluations.contains(where: {
+      !$0.torrent.telemetry.seedingTime && $0.evaluation.isProtected
+        && $0.evaluation.requiredSeedSeconds != nil
+    }) {
+      throw TransmissionRPCError.decodingError("Missing seeding time")
+    }
+    let protectedEvaluations = evaluations.filter(\.evaluation.isProtected).map(\.evaluation)
+    let protectedCount = protectedEvaluations.count
+
+    let nearestTimed =
+      protectedEvaluations
+      .filter { $0.requiredSeedSeconds != nil && !$0.isDurationMet }
+      .min { $0.remainingSeedSeconds < $1.remainingSeedSeconds }
+    let nearestRemainingSeconds = nearestTimed?.remainingSeedSeconds
+
+    let localizedSummary: () -> String? = {
+      if let nearestTimed, nearestTimed.appliedRule?.conditionMode == .both,
+        !nearestTimed.isRatioMet
+      {
+        return nearestTimed.shortRemainingSummary
+      }
+      if let nearestDuration = nearestRemainingSeconds {
+        let formatted = Formatters.hoursDuration(nearestDuration)
+        return formatted.isEmpty ? nil : formatted
+      } else if let ratioCandidate =
+        protectedEvaluations
+        .filter({ $0.requiredRatio != nil && !$0.isRatioMet })
+        .min(by: { $0.remainingRatio < $1.remainingRatio })
+      {
+        let summary = ratioCandidate.shortRemainingSummary
+        return summary.isEmpty ? nil : summary
+      } else {
+        return nil
+      }
+    }
+
+    let nearestObligationSummary: String?
+    if let locale,
+      let mode = AppLanguageMode(rawValue: L10n.normalizeLocale(locale)),
+      mode != .system
+    {
+      nearestObligationSummary = L10n.withLanguageMode(mode) { localizedSummary() }
+    } else {
+      nearestObligationSummary = localizedSummary()
+    }
+
+    let hasApplicableOverrides =
+      policy.isEnabled
+      && (!policy.trackerOverrides.isEmpty
+        || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil }))
+    let hasIncompleteTrackerMetadata =
+      hasApplicableOverrides
+      && snapshot.torrents.contains(where: {
+        !$0.telemetry.trackerStats
+          || !$0.trackerStats.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
+      })
+
+    return HitAndRunStatusSnapshot(
+      report: snapshot.report,
+      protectedCount: protectedCount,
+      totalCount: snapshot.report.totalTorrentCount,
+      nearestRemainingSeconds: nearestRemainingSeconds,
+      nearestObligationSummary: nearestObligationSummary,
+      hasIncompleteTrackerMetadata: hasIncompleteTrackerMetadata,
+      observedAt: snapshot.observedAt
+    )
+  }
+
+  /// Fetches daemon error diagnoses along with aggregate tracker/local counts and total task count.
+  public func diagnoseErrorsWithBreakdown(
+    server: String? = nil,
+    locale: String = L10n.currentLocale,
+    timeout: TimeInterval? = nil
+  ) async throws -> ErrorDiagnosisBreakdown {
+    let profile = try resolveProfile(matching: server)
+    return try await performRPC(profile: profile) {
+      try await diagnoseErrorsWithBreakdown(for: profile, locale: locale, timeout: timeout)
+    }
+  }
+
+  internal func diagnoseErrorsWithBreakdown(
+    for profile: ServerProfile,
+    torrentIDs: [String]? = nil,
+    locale: String = L10n.currentLocale,
+    timeout: TimeInterval? = nil,
+    requireCompleteTrackers: Bool = true
+  ) async throws -> ErrorDiagnosisBreakdown {
+    let resolvedBackend = await backend(for: profile)
+    let torrents = try await Self.withOptionalTimeout(timeout) {
+      guard requireCompleteTrackers, resolvedBackend.engineKind == .qbittorrent else {
+        return try await resolvedBackend.getTorrents()
+      }
+      // The ordinary qB list probes only a subset of trackers. Read the inventory
+      // once and verify every tracker without fetching unrelated inspector fields.
+      if let qb = resolvedBackend as? QBittorrentBackend {
+        return try await qb.mobileErrorTorrents()
+      }
+      let rows = try await resolvedBackend.getTorrents()
+      return try await DaemonSafetyOperations.loadTargetsWithTrackers(
+        rows, using: resolvedBackend, includePaused: true)
+    }
+    let observedAt = nowProvider()
+
+    let targetTorrents: [Torrent]
+    if let torrentIDs, !torrentIDs.isEmpty {
+      let resolved = Self.resolveTorrents(matching: torrentIDs, in: torrents)
+      targetTorrents = resolved.matched.filter(\.hasError)
+    } else {
+      targetTorrents = torrents.filter(\.hasError)
+    }
+
+    let normalizedLocale = L10n.normalizeLocale(locale)
+    var diagnoses: [RedactedTorrentErrorDiagnosis] = []
+    diagnoses.reserveCapacity(targetTorrents.count)
+    var localErrorCount = 0
+    var trackerErrorCount = 0
+
+    for torrent in targetTorrents {
+      let rawMessage =
+        torrent.displayErrorMessage ?? L10n.string("Unknown error", locale: normalizedLocale)
+      let redactedMessage = SensitiveTextRedactor.redactSensitiveText(rawMessage)
+      let matched = errorDictionary.diagnose(rawError: redactedMessage, locale: normalizedLocale)
+      if torrent.error == 3 {
+        localErrorCount += 1
+      } else {
+        trackerErrorCount += 1
+      }
+      diagnoses.append(
+        RedactedTorrentErrorDiagnosis(
+          torrentID: torrent.id.rawValue,
+          torrentName: SensitiveTextRedactor.redactSensitiveText(torrent.name),
+          trackerHosts: torrent.allTrackerHosts,
+          redactedErrorMessage: matched?.redactedSourceMessage ?? redactedMessage,
+          matchedEntryID: matched?.entryID,
+          category: matched?.category,
+          title: matched?.title,
+          explanation: matched?.explanation,
+          recommendedAction: matched?.action
+        )
+      )
+    }
+
+    let report = RedactedErrorDiagnosisReport(
+      serverID: profile.id,
+      serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
+      errorCount: diagnoses.count,
+      diagnoses: diagnoses
+    )
+    return ErrorDiagnosisBreakdown(
+      report: report,
+      totalTorrentCount: torrents.count,
+      trackerErrorCount: trackerErrorCount,
+      localErrorCount: localErrorCount,
+      observedAt: observedAt
+    )
+  }
+
+  /// Timeout error emitted when a bounded read-only automation query exceeds its deadline.
+  internal struct QueryTimeoutError: Error, Sendable {}
+
+  internal static func withOptionalTimeout<T: Sendable>(
+    _ timeout: TimeInterval?,
+    operation: @Sendable @escaping () async throws -> T
+  ) async throws -> T {
+    guard let timeout, timeout.isFinite, timeout > 0 else {
+      return try await operation()
+    }
+    return try await withThrowingTaskGroup(of: T.self) { group in
+      group.addTask {
+        try await operation()
+      }
+      group.addTask {
+        try await Task.sleep(for: .seconds(timeout))
+        throw QueryTimeoutError()
+      }
+      guard let result = try await group.next() else {
+        group.cancelAll()
+        throw QueryTimeoutError()
+      }
+      group.cancelAll()
+      return result
+    }
   }
 
   /// Lists torrents matching `filter` with all names, errors, and tracker hosts redacted.
@@ -1816,11 +2233,9 @@ public struct PurePTAutomationService: Sendable {
 
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
-    let torrents = try await performRPC(profile: profile) {
-      try await reportTorrents(using: backend)
+    let (torrents, policy, trackerProfiles) = try await performRPC(profile: profile) {
+      try await currentReport(using: backend)
     }
-    let policy = store.loadHitAndRunPolicy()
-    let trackerProfiles = store.loadTrackerProfiles()
 
     let hasStatusFilter = normalizedStatus != nil && normalizedStatus != .all
     let hasSearchFilter = !(searchFilter?.isEmpty ?? true)
@@ -1924,44 +2339,15 @@ public struct PurePTAutomationService: Sendable {
     locale: String = L10n.currentLocale
   ) async throws -> RedactedErrorDiagnosisReport {
     let profile = try resolveProfile(matching: server)
-    let backend = await backend(for: profile)
-    let torrents = try await performRPC(profile: profile) {
-      try await backend.getTorrents()
+    return try await performRPC(profile: profile) {
+      try await diagnoseErrorsWithBreakdown(
+        for: profile,
+        torrentIDs: torrentIDs,
+        locale: locale,
+        timeout: nil,
+        requireCompleteTrackers: false
+      ).report
     }
-
-    let targetTorrents: [Torrent]
-    if let torrentIDs, !torrentIDs.isEmpty {
-      let resolved = Self.resolveTorrents(matching: torrentIDs, in: torrents)
-      targetTorrents = resolved.matched.filter(\.hasError)
-    } else {
-      targetTorrents = torrents.filter(\.hasError)
-    }
-
-    let normalizedLocale = L10n.normalizeLocale(locale)
-    let diagnoses = targetTorrents.map { torrent in
-      let rawMessage =
-        torrent.displayErrorMessage ?? L10n.string("Unknown error", locale: normalizedLocale)
-      let redactedMessage = SensitiveTextRedactor.redactSensitiveText(rawMessage)
-      let matched = errorDictionary.diagnose(rawError: redactedMessage, locale: normalizedLocale)
-      return RedactedTorrentErrorDiagnosis(
-        torrentID: torrent.id.rawValue,
-        torrentName: SensitiveTextRedactor.redactSensitiveText(torrent.name),
-        trackerHosts: torrent.allTrackerHosts,
-        redactedErrorMessage: matched?.redactedSourceMessage ?? redactedMessage,
-        matchedEntryID: matched?.entryID,
-        category: matched?.category,
-        title: matched?.title,
-        explanation: matched?.explanation,
-        recommendedAction: matched?.action
-      )
-    }
-
-    return RedactedErrorDiagnosisReport(
-      serverID: profile.id,
-      serverName: SensitiveTextRedactor.redactSensitiveText(profile.name),
-      errorCount: diagnoses.count,
-      diagnoses: diagnoses
-    )
   }
 
   /// Finds disk reclamation candidates using `SeedingReclaimer` while locking out H&R torrents.
@@ -1974,11 +2360,9 @@ public struct PurePTAutomationService: Sendable {
   ) async throws -> RedactedReclaimReport {
     let profile = try resolveProfile(matching: server)
     let backend = await backend(for: profile)
-    let torrents = try await performRPC(profile: profile) {
-      try await reportTorrents(using: backend)
+    let (torrents, policy, trackerProfiles) = try await performRPC(profile: profile) {
+      try await currentReport(using: backend)
     }
-    let policy = store.loadHitAndRunPolicy()
-    let trackerProfiles = store.loadTrackerProfiles()
     let report = SeedingReclaimer.evaluate(
       torrents: torrents,
       hitAndRunPolicy: policy,

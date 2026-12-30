@@ -150,6 +150,7 @@ extension QBittorrentBackend {
 
   private enum TrackerProbeOutcome: Sendable {
     case completed
+    case failed
     case cancelled
     case profileChanged
   }
@@ -160,8 +161,13 @@ extension QBittorrentBackend {
     now: Date,
     expectedEpoch: UInt64,
     expectedResetGen: UInt64,
-    resolveTrackers: Bool = false
-  ) async -> Set<String> {
+    resolveTrackers: Bool = false,
+    inspectAllErrors: Bool = false
+  ) async -> (probed: Set<String>, incomplete: Bool) {
+    // A full Errors view needs secondary failures on the first sync. The task
+    // group still bounds concurrency; periodic polls retain the usual budget.
+    let limit = inspectAllErrors ? snapshots.count : Self.maxTrackerProbesPerSync
+    var expectedTrackers: [String: QBittorrentTorrentSnapshot] = [:]
     var candidates: [String] = []
     var retries: [(hash: String, lastProbe: Date)] = []
     candidates.reserveCapacity(min(snapshots.count, Self.maxTrackerProbesPerSync))
@@ -172,7 +178,7 @@ extension QBittorrentBackend {
         !Task.isCancelled,
         profileEpoch == expectedEpoch,
         cache.cacheResetGeneration == expectedResetGen,
-        candidates.count < Self.maxTrackerProbesPerSync
+        candidates.count < limit
       else {
         break
       }
@@ -181,26 +187,35 @@ extension QBittorrentBackend {
         && snapshot.tracker.isEmpty && snapshot.trackersCount > 0
       let needsRuleProbe =
         resolveTrackers && (snapshot.tracker.isEmpty || snapshot.trackersCount != 1)
-      guard !snapshot.hash.isEmpty, needsErrorProbe || needsRuleProbe,
+      let needsFullProbe =
+        inspectAllErrors
+        && (!snapshot.hasTrackersCount || snapshot.trackersCount > 1
+          || (snapshot.trackersCount == 1 && snapshot.tracker.isEmpty))
+      guard !snapshot.hash.isEmpty, needsErrorProbe || needsRuleProbe || needsFullProbe,
         seen.insert(snapshot.hash).inserted
       else { continue }
 
-      if let entry = cache.trackersByHash[snapshot.hash], !entry.healthInvalidated,
+      if !inspectAllErrors, let entry = cache.trackersByHash[snapshot.hash],
+        !entry.healthInvalidated,
         now.timeIntervalSince(entry.fetchedAt) < Self.trackerCacheTTL
       {
         continue
       }
-      if let lastProbe = cache.trackerErrorProbeLastAttempt[snapshot.hash] {
+      if !inspectAllErrors, let lastProbe = cache.trackerErrorProbeLastAttempt[snapshot.hash] {
         guard now.timeIntervalSince(lastProbe) >= Self.trackerErrorProbeCooldown else { continue }
         if resolveTrackers {
           retries.append((snapshot.hash, lastProbe))
           continue
         }
       }
+      // Older servers omit the count. Only validate counts from this exact full sync.
+      if inspectAllErrors && snapshot.hasTrackersCount {
+        expectedTrackers[snapshot.hash] = snapshot
+      }
       candidates.append(snapshot.hash)
     }
     // Give uninspected rows priority even when a large library takes longer than the TTL.
-    let available = Self.maxTrackerProbesPerSync - candidates.count
+    let available = limit - candidates.count
     if available > 0 && !retries.isEmpty {
       retries.sort { $0.lastProbe < $1.lastProbe }
       candidates += retries.prefix(available).map(\.hash)
@@ -211,13 +226,14 @@ extension QBittorrentBackend {
       profileEpoch == expectedEpoch,
       cache.cacheResetGeneration == expectedResetGen
     else {
-      return []
+      return ([], false)
     }
 
     let probeOperationID = UUID()
     cache.pendingFileIndexScans[probeOperationID] = Set(candidates)
     defer { cache.pendingFileIndexScans.removeValue(forKey: probeOperationID) }
 
+    var completed = 0
     let maxConcurrency = min(Self.maxConcurrentFileListRequests, candidates.count)
     await withTaskGroup(of: (hash: String, outcome: TrackerProbeOutcome).self) { group in
       var iterator = candidates.makeIterator()
@@ -237,12 +253,13 @@ extension QBittorrentBackend {
           guard cache.pendingFileIndexScans[probeOperationID]?.contains(hash) == true else {
             continue
           }
-          if let lastProbe = cache.trackerErrorProbeLastAttempt[hash],
+          if !inspectAllErrors, let lastProbe = cache.trackerErrorProbeLastAttempt[hash],
             now.timeIntervalSince(lastProbe) < Self.trackerErrorProbeCooldown
           {
             continue
           }
           cache.trackerErrorProbeLastAttempt[hash] = now
+          let expected = expectedTrackers[hash]
           group.addTask {
             do {
               try Task.checkCancellation()
@@ -251,7 +268,8 @@ extension QBittorrentBackend {
                 forceRefresh: true,
                 expectedEpoch: expectedEpoch,
                 expectedResetGen: expectedResetGen,
-                operationID: probeOperationID
+                operationID: probeOperationID,
+                validateAgainst: expected
               )
               return (hash: hash, outcome: .completed)
             } catch is CancellationError {
@@ -259,8 +277,7 @@ extension QBittorrentBackend {
             } catch TransmissionRPCError.profileChanged {
               return (hash: hash, outcome: .profileChanged)
             } catch {
-              // Best-effort probe ignores transient per-torrent errors.
-              return (hash: hash, outcome: .completed)
+              return (hash: hash, outcome: .failed)
             }
           }
           return true
@@ -291,6 +308,8 @@ extension QBittorrentBackend {
             group.cancelAll()
           }
         case .completed:
+          completed += 1
+        case .failed:
           break
         }
 
@@ -307,7 +326,7 @@ extension QBittorrentBackend {
         }
       }
     }
-    return Set(candidates)
+    return (Set(candidates), inspectAllErrors && completed != candidates.count)
   }
 
   private enum InspectorWorkItem: Sendable {

@@ -476,6 +476,70 @@ extension QBittorrentBackend {
     return trackers.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
   }
 
+  // Use the wire count and explicit privacy from the same fresh inventory. Only
+  // rows that cannot establish both need the full tracker and properties lookup.
+  func ruleReportTorrents() async throws -> [Torrent] {
+    let source = try await safetyInventory()
+    var rows = source.snapshots.map { $0.toTorrent() }
+    let ids = Set(source.snapshots.compactMap { TorrentID(validating: $0.hash) })
+    guard ids.count == rows.count else {
+      throw TransmissionRPCError.decodingError("Incomplete torrent inventory")
+    }
+    let pending = rows.indices.filter {
+      rows[$0].isPrivateUnknown
+        || !Self.isTrackerListComplete(rows[$0].trackerStats, for: source.snapshots[$0])
+    }
+    let verified = try await DaemonSafetyOperations.loadTargetsWithTrackers(
+      pending.map { rows[$0] }, using: self, includePaused: true)
+    try Task.checkCancellation()
+    guard profileEpoch == source.epoch && cache.cacheResetGeneration == source.reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    for (index, row) in zip(pending, verified) {
+      rows[index] = row
+    }
+    return rows
+  }
+
+  // A sole working tracker is already fully represented in torrents/info.
+  // Bound simultaneous requests for the remaining rows, keeping the original order.
+  func mobileErrorTorrents() async throws -> [Torrent] {
+    let source = try await safetyInventory()
+    var rows = source.snapshots.map { $0.toTorrent() }
+    let ids = Set(source.snapshots.compactMap { TorrentID(validating: $0.hash) })
+    guard ids.count == rows.count else {
+      throw TransmissionRPCError.decodingError("Incomplete torrent inventory")
+    }
+    let pending = rows.indices.filter {
+      !Self.isTrackerListComplete(rows[$0].trackerStats, for: source.snapshots[$0])
+    }
+    try await withThrowingTaskGroup(of: (Int, Torrent).self) { group in
+      for (offset, index) in pending.enumerated() {
+        try Task.checkCancellation()
+        if offset >= Self.maxConcurrentFileListRequests, let (i, row) = try await group.next() {
+          rows[i] = row
+        }
+        let snapshot = source.snapshots[index]
+        group.addTask {
+          let live = try await self.resolveTrackers(
+            for: snapshot.hash, forceRefresh: true, expectedEpoch: source.epoch,
+            expectedResetGen: source.reset, validateAgainst: snapshot)
+          let row = snapshot.toTorrent(
+            cachedTrackers: live.trackers, inferredPrivate: live.inferredPrivate)
+          return (index, row)
+        }
+      }
+      for try await (index, row) in group {
+        rows[index] = row
+      }
+    }
+    try Task.checkCancellation()
+    guard profileEpoch == source.epoch && cache.cacheResetGeneration == source.reset else {
+      throw TransmissionRPCError.profileChanged
+    }
+    return rows
+  }
+
   /// Resolve all trackers for the actual affected set, including stopped siblings.
   func safetyTorrents(in source: SafetyInventory, affectedIDs: Set<TorrentID>) async throws
     -> [TorrentID: Torrent]
@@ -629,7 +693,7 @@ extension QBittorrentBackend {
   }
 
   func performSyncMainData(
-    resetToFull: Bool, resolveTrackers: Bool = false
+    resetToFull: Bool, resolveTrackers: Bool = false, inspectAllErrors: Bool = false
   ) async throws -> TorrentDeltaResponse {
     try await acquireSyncMainDataSlot()
     let expectedEpoch = profileEpoch
@@ -675,12 +739,13 @@ extension QBittorrentBackend {
     // Stopped rows may never appear in subsequent deltas. Use the existing bounded
     // probe budget across the inventory and emit newly inspected rows as well.
     let candidates = resolveTrackers ? Array(cache.torrentsByHash.values) : pending.snapshotsToEmit
-    let probed = await probeTrackersForSnapshots(
+    let (probed, incomplete) = await probeTrackersForSnapshots(
       candidates,
       now: pending.now,
       expectedEpoch: expectedEpoch,
       expectedResetGen: expectedResetGen,
-      resolveTrackers: resolveTrackers
+      resolveTrackers: resolveTrackers,
+      inspectAllErrors: inspectAllErrors && resetToFull
     )
     if resolveTrackers && !probed.isEmpty {
       let emitted = Set(pending.snapshotsToEmit.map(\.hash))
@@ -688,7 +753,9 @@ extension QBittorrentBackend {
         probed.contains($0.hash) && !emitted.contains($0.hash)
       }
     }
-    if Task.isCancelled {
+    // A failed Errors read has consumed the cursor but cannot deliver its rows.
+    // Invalidate that chain just as for cancellation so the retry starts at rid 0.
+    if Task.isCancelled || incomplete {
       if profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen {
         chain.firstCancelledGeneration = min(
           chain.firstCancelledGeneration ?? appliedGeneration, appliedGeneration
@@ -697,10 +764,13 @@ extension QBittorrentBackend {
           cache.lastRid = 0
         }
       }
-      throw CancellationError()
+      try Task.checkCancellation()
     }
     guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
       throw TransmissionRPCError.profileChanged
+    }
+    if incomplete {
+      throw TransmissionRPCError.decodingError(L10n.string("Tracker list is incomplete."))
     }
     if let cancelled = chain.firstCancelledGeneration, cancelled < appliedGeneration {
       throw TransmissionRPCError.profileChanged

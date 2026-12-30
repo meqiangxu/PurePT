@@ -939,6 +939,35 @@ public struct PurePTStore: Sendable {
     loadStoredProfiles().contains { $0.id == id }
   }
 
+  enum ReadOnlySelection {
+    case empty
+    case selectionRequired
+    case unavailable
+    case selected(ServerProfile)
+  }
+
+  // Snapshot selection and its credential under one lock. Only the app may finish
+  // interrupted writes or migrate plaintext credentials.
+  func readOnlySelection() throws -> ReadOnlySelection {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    let pending = [Self.pendingReplacementKey, Self.membershipKey, Self.pendingEditKey]
+    guard pending.allSatisfy({ defaults.object(forKey: $0) == nil }) else {
+      return .unavailable
+    }
+    let profiles = try loadPersistedProfilesStrict()
+    guard !profiles.isEmpty else { return .empty }
+    let selectedID = selectedProfileID()
+    let matching = profiles.count == 1 ? profiles : profiles.filter { $0.id == selectedID }
+    guard matching.count == 1, var profile = matching.first else { return .selectionRequired }
+    guard !RestoreSafetyHoldState.load(from: defaults).isProfileHeld(profile.id),
+      profile.password.isEmpty
+    else { return .unavailable }
+    profile.password = try credentialStore.loadPassword(for: profile.id) ?? ""
+    return .selected(profile)
+  }
+
   /// Resolves the active profile and hydrates its credential from secure storage.
   public func resolveActiveProfile() throws -> ServerProfile {
     Self.persistenceLock.lock()

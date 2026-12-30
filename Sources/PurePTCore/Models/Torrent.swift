@@ -625,6 +625,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     var download = true
     var upload = true
     var ratio = true
+    var seedingTime = true
     var trackerStats = true
   }
 

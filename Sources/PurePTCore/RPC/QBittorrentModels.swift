@@ -273,7 +273,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var completionOn: TimeInterval
   var lastActivity: TimeInterval
   var timeActive: Int64
-  var seedingTime: Int64
+  var seedingTime: Int64?
   var tracker: String
   var tags: String
   var category: String?
@@ -316,7 +316,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.completionOn = patch.completionOn ?? 0
     self.lastActivity = patch.lastActivity ?? 0
     self.timeActive = patch.timeActive ?? 0
-    self.seedingTime = patch.seedingTime ?? 0
+    self.seedingTime = patch.seedingTime
     self.tracker = patch.tracker ?? ""
     self.tags = patch.tags ?? ""
     self.category = TorrentCategoryUtility.normalizeName(patch.category)
@@ -508,7 +508,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let resolvedDownloadDir = !savePath.isEmpty ? savePath : (properties?.savePath ?? "")
     let resolvedRecheck: Double = mappedStatus == .check ? (progress ?? 0) : 0
 
-    let downloadingSeconds = max(0, timeActive - seedingTime)
+    let downloadingSeconds = max(0, timeActive - (seedingTime ?? 0))
     let clampedDoneDate = completionOn > 0 ? completionOn : 0
     let clampedActivityDate = lastActivity > 0 ? lastActivity : 0
 
@@ -549,7 +549,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
       pieces: pieces,
       pieceCount: resolvedPieceCount,
       pieceSize: resolvedPieceSize,
-      secondsSeeding: seedingTime,
+      secondsSeeding: seedingTime ?? 0,
       secondsDownloading: downloadingSeconds,
       doneDate: clampedDoneDate,
       activityDate: clampedActivityDate,
@@ -569,7 +569,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
       name: name != nil, status: wireStatus != nil, progress: progress != nil,
       recheck: progress != nil,
       download: dlspeed != nil,
-      upload: upspeed != nil, ratio: validRatio != nil,
+      upload: upspeed != nil, ratio: validRatio != nil, seedingTime: seedingTime != nil,
       trackerStats: hasCompleteTrackerStats
     )
     return torrent
