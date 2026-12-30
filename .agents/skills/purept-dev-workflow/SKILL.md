@@ -25,9 +25,12 @@ PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bun
 ```
 
 - `.github/workflows/ci.yml` skips draft PRs and runs a fail-closed `changes`
-  job (`docs_only`) that skips macOS/Raycast jobs for docs-only PRs
-  (`GEMINI.md` is in `docs_re`, whereas `.agents/` is not, so skill edits run
-  full CI).
+  job (`docs_only`) that skips macOS/Raycast jobs for docs-only PRs (`docs_re`
+  covers root/docs/extension/iOS documentation, `Assets/readme/**`,
+  `Assets/screenshots/**`, and `.github/` templates/`FUNDING.yml`, whereas
+  `.agents/` is not included so skill edits run full CI).
+  `.github/workflows/ci-ios.yml` excludes `iOS/README*.md`,
+  `iOS/CHANGELOG*.md`, and `iOS/docs/**` from its `pull_request.paths` trigger.
 - `test_raycast_extension.sh --require-typecheck` enforces
   `PUREPT_REQUIRE_TYPESCRIPT=1 node --test`, `tsc --noEmit` (including
   `raycast-env.d.ts`), ESLint v9 flat config (`eslint.config.js`,
