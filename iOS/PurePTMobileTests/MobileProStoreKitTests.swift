@@ -44,6 +44,19 @@ struct MobileProStoreKitTests {
     return session
   }
 
+  // The simulator delivers StoreKit events on its own schedule. Keep observation
+  // live and wait for the expected state, without synthesizing a refresh on timeout.
+  @MainActor
+  private static func waitForStoreKit(
+    _ message: Comment, until ready: @MainActor () async throws -> Bool
+  ) async throws {
+    let deadline = ContinuousClock.now + .seconds(60)
+    while try await !ready() {
+      try #require(ContinuousClock.now < deadline, message)
+      try await Task.sleep(for: .milliseconds(50))
+    }
+  }
+
   private static func makeStore() throws -> (PurePTStore, InMemoryCredentialStore) {
     let defaults = try #require(IsolatedDefaults(suiteName: nil))
     let credentials = InMemoryCredentialStore()
@@ -214,8 +227,8 @@ struct MobileProStoreKitTests {
 
     let pendingTx = try #require(session.allTransactions().first)
     try session.approveAskToBuyTransaction(identifier: pendingTx.identifier)
-    for _ in 0..<80 where !controller.isProUnlocked {
-      try await Task.sleep(for: .milliseconds(25))
+    try await Self.waitForStoreKit("No verified update for the approved purchase") {
+      controller.isProUnlocked
     }
     #expect(controller.isProUnlocked)
     #expect(mirror.loadSnapshot()?.isProUnlocked == true)
@@ -232,21 +245,21 @@ struct MobileProStoreKitTests {
     // StoreKitTest may replay a previous purchase after the first empty read. Wait for
     // both the session and the same entitlement query used by the app to stay empty.
     let client = StoreKitMobileProClient()
-    let clock = ContinuousClock()
     func waitForEmptyStore() async throws {
-      let deadline = clock.now + .seconds(4)
-      var emptySince = clock.now
-      while true {
+      var emptySince: ContinuousClock.Instant?
+      try await Self.waitForStoreKit("StoreKitTest did not reset the test transaction") {
         let status = try await client.currentEntitlementStatus(
           productID: MobileProProductCatalog.productID)
-        if session.allTransactions().isEmpty && status == .notEntitled {
-          if clock.now - emptySince >= .milliseconds(250) { break }
-        } else {
+        guard session.allTransactions().isEmpty && status == .notEntitled else {
           session.clearTransactions()
-          emptySince = clock.now
+          emptySince = nil
+          return false
         }
-        try #require(clock.now < deadline, "StoreKitTest did not reset the test transaction")
-        try await Task.sleep(for: .milliseconds(25))
+        if let emptySince {
+          return ContinuousClock.now - emptySince >= .milliseconds(250)
+        }
+        emptySince = .now
+        return false
       }
     }
     try await waitForEmptyStore()
@@ -277,13 +290,10 @@ struct MobileProStoreKitTests {
     try #require(declinedTx.pendingAskToBuyConfirmation)
     try #require(declinedTx.state == .deferred)
     try session.declineAskToBuyTransaction(identifier: declinedTx.identifier)
-    let declineDeadline = clock.now + .seconds(10)
-    while true {
+    try await Self.waitForStoreKit("StoreKitTest did not finish declining the request") {
       let request = try #require(
         session.allTransactions().first { $0.identifier == declinedTx.identifier })
-      if !request.pendingAskToBuyConfirmation && request.state == .failed { break }
-      try #require(clock.now < declineDeadline, "StoreKitTest did not finish declining the request")
-      try await Task.sleep(for: .milliseconds(25))
+      return !request.pendingAskToBuyConfirmation && request.state == .failed
     }
     #expect(!controller.isProUnlocked)
     #expect(mirror.loadSnapshot()?.isProUnlocked != true)
@@ -332,8 +342,8 @@ struct MobileProStoreKitTests {
 
     let tx = try #require(session.allTransactions().first)
     try session.resolveIssueForTransaction(identifier: tx.identifier)
-    for _ in 0..<80 where !controller.isProUnlocked {
-      try await Task.sleep(for: .milliseconds(25))
+    try await Self.waitForStoreKit("No verified update for the resolved purchase") {
+      controller.isProUnlocked
     }
     #expect(controller.isProUnlocked)
   }

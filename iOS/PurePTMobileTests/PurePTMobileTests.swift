@@ -757,28 +757,27 @@ struct PurePTMobileTests {
   func testPTSafeGenerationSupersedingAndStaleTestRejection() async throws {
     actor Gate {
       private var waiters: [CheckedContinuation<Void, Never>] = []
+      private let arrivals = AsyncStream<Int>.makeStream()
       private var entries = 0
       private var released = false
 
       func enterAndWait() async {
         guard !released else { return }
         entries += 1
+        arrivals.continuation.yield(entries)
         await withCheckedContinuation { waiters.append($0) }
       }
 
       func waitForEntries(_ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while entries < count {
-          guard ContinuousClock.now < deadline, !Task.isCancelled else {
-            releaseAll()
-            throw URLError(.timedOut)
-          }
-          await Task.yield()
-        }
+        if entries >= count { return }
+        for await arrived in arrivals.stream where arrived >= count { return }
+        releaseAll()
+        throw CancellationError()
       }
 
       func releaseAll() {
         released = true
+        arrivals.continuation.finish()
         for w in waiters { w.resume() }
         waiters.removeAll()
       }
