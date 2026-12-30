@@ -72,6 +72,11 @@ extension AppState {
       try batchOperationLogStore.recordIntent(record, now: now)
       batchHistoryLastError = nil
       batchOperationRecords = batchOperationLogStore.loadAll()
+      if effectiveProfile.id == selectedProfile.id {
+        // Invalidate any in-flight refresh started before this operation so it cannot commit a
+        // pre-operation snapshot with a post-operation lastSuccessfulSyncAt.
+        refreshGeneration += 1
+      }
       return record
     } catch {
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
@@ -91,6 +96,9 @@ extension AppState {
   ) {
     guard !updates.isEmpty else { return }
     let now = nowProvider()
+    let existingRecord = batchOperationRecords.first(where: { $0.id == recordID })
+    var affectsSelectedServer = existingRecord?.serverID == selectedProfile.id
+    var hasUncertainUpdate = updates.values.contains { $0.status.isUncertain }
     do {
       try batchOperationLogStore.updateItemStatuses(
         recordID: recordID,
@@ -99,7 +107,15 @@ extension AppState {
       )
       batchHistoryLastError = nil
       batchOperationRecords = batchOperationLogStore.loadAll()
+      if existingRecord == nil {
+        affectsSelectedServer =
+          batchOperationRecords.first(where: { $0.id == recordID })?.serverID == selectedProfile.id
+      }
     } catch {
+      hasUncertainUpdate = true
+      if existingRecord == nil {
+        affectsSelectedServer = true
+      }
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       batchHistoryLastError = detail
       // Flag missing post-submit evidence as unknown in memory so the UI never claims success.
@@ -122,6 +138,11 @@ extension AppState {
         ),
         style: .warning
       )
+    }
+    if hasUncertainUpdate && affectsSelectedServer {
+      // Invalidate any in-flight refresh started before this uncertain outcome so reconciliation
+      // cannot accept a pre-operation snapshot as post-operation evidence.
+      refreshGeneration += 1
     }
   }
 
@@ -160,11 +181,63 @@ extension AppState {
     guard selectedProfile.id == serverID,
       connectionState.isConnected,
       hasCompletedFullTorrentSync,
+      !pendingForceFullSync,
       lastSuccessfulSyncAt != nil
     else {
       return nil
     }
     return torrentsByID
+  }
+
+  private func persistReconciliationReport(
+    _ report: BatchReconciliationReport,
+    originalRecord: BatchOperationRecord,
+    now: Date
+  ) -> BatchReconciliationReport {
+    guard report.hasChanges else { return report }
+    do {
+      try batchOperationLogStore.replaceRecord(report.updatedRecord, now: now)
+      batchHistoryLastError = nil
+      batchOperationRecords = batchOperationLogStore.loadAll()
+      return report
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      batchHistoryLastError = detail
+      showNotice(
+        L10n.format("Could not persist operation history: %@", detail),
+        style: .warning
+      )
+      return BatchReconciliationReport(
+        recordID: originalRecord.id,
+        updatedRecord: originalRecord,
+        itemResults: report.itemResults,
+        hasChanges: false,
+        canOfferRetry: false
+      )
+    }
+  }
+
+  private func unavailableReconciliationReport(
+    for record: BatchOperationRecord
+  ) -> BatchReconciliationReport {
+    let itemResults = record.items.compactMap { item -> BatchReconciliationItemResult? in
+      guard item.status.isUncertain else { return nil }
+      return BatchReconciliationItemResult(
+        id: item.id,
+        torrentID: item.torrentID,
+        previousStatus: item.status,
+        proposedStatus: item.status,
+        proposedFailureCategory: item.failureCategory,
+        outcome: .unavailable
+      )
+    }
+    return BatchReconciliationReport(
+      recordID: record.id,
+      updatedRecord: record,
+      itemResults: itemResults,
+      hasChanges: false,
+      canOfferRetry: false
+    )
   }
 
   /// Reconciles one pending or unknown record against live state when server identity matches.
@@ -176,36 +249,120 @@ extension AppState {
     let liveProfile = profilesByID[record.serverID].flatMap {
       resolvedFleetServerBinding(for: $0)?.effectiveProfile
     }
-    let liveTorrents = authoritativeLiveTorrents(for: record.serverID)
+    // Coordinator-written records (parentBatchID != nil) bypass AppState.recordBatchIntent and
+    // updateBatchItems, so they cannot rely on cached lastSuccessfulSyncAt to prove freshness.
+    let liveTorrents =
+      record.parentBatchID == nil ? authoritativeLiveTorrents(for: record.serverID) : nil
+    let inventoryCapturedAt = liveTorrents == nil ? nil : lastSuccessfulSyncAt
     let now = nowProvider()
     let report = BatchOperationReconciler.reconcile(
       record: record,
       liveProfile: liveProfile,
       liveTorrentsByID: liveTorrents,
+      inventoryCapturedAt: inventoryCapturedAt,
       now: now
     )
-    if report.hasChanges {
-      do {
-        try batchOperationLogStore.replaceRecord(report.updatedRecord, now: now)
-        batchHistoryLastError = nil
-        batchOperationRecords = batchOperationLogStore.loadAll()
-      } catch {
-        let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-        batchHistoryLastError = detail
-        showNotice(
-          L10n.format("Could not persist operation history: %@", detail),
-          style: .warning
-        )
-        return BatchReconciliationReport(
-          recordID: record.id,
-          updatedRecord: record,
-          itemResults: report.itemResults,
-          hasChanges: false,
-          canOfferRetry: false
+    return persistReconciliationReport(report, originalRecord: record, now: now)
+  }
+
+  /// Reconciles one pending or unknown record against a fresh, profile-bound daemon fetch.
+  @discardableResult
+  func reconcileBatchRecordLive(_ recordID: UUID) async -> BatchReconciliationReport? {
+    guard let record = batchOperationRecords.first(where: { $0.id == recordID }) else {
+      return nil
+    }
+    let liveProfile = profilesByID[record.serverID].flatMap {
+      resolvedFleetServerBinding(for: $0)?.effectiveProfile
+    }
+    let nowBefore = nowProvider()
+    guard record.needsReconciliation else {
+      return BatchOperationReconciler.reconcile(
+        record: record,
+        liveProfile: liveProfile,
+        liveTorrentsByID: nil,
+        inventoryCapturedAt: nil,
+        now: nowBefore
+      )
+    }
+    guard let liveProfile, record.matchesServerBinding(liveProfile) else {
+      let report = BatchOperationReconciler.reconcile(
+        record: record,
+        liveProfile: liveProfile,
+        liveTorrentsByID: nil,
+        inventoryCapturedAt: nil,
+        now: nowBefore
+      )
+      return persistReconciliationReport(report, originalRecord: record, now: nowBefore)
+    }
+    guard record.serverID == selectedProfile.id, connectionState.isConnected else {
+      return unavailableReconciliationReport(for: record)
+    }
+
+    var seen = Set<TorrentID>()
+    let targetIDs = record.items.compactMap { item -> TorrentID? in
+      guard item.status.isUncertain, item.torrentID.isCanonicalInfoHash else { return nil }
+      return seen.insert(item.torrentID).inserted ? item.torrentID : nil
+    }
+    guard !targetIDs.isEmpty else {
+      return unavailableReconciliationReport(for: record)
+    }
+
+    let epoch = connectionEpoch
+    let fetched: [Torrent]
+    do {
+      fetched = try await withBoundClient(for: epoch) { client in
+        try await DaemonSafetyOperations.fetchFreshTorrentsForLabels(
+          ids: targetIDs,
+          using: client
         )
       }
+    } catch {
+      let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      showNotice(
+        L10n.format("Could not fetch live state for reconciliation: %@", detail),
+        style: .warning
+      )
+      return unavailableReconciliationReport(for: record)
     }
-    return report
+
+    guard epoch == connectionEpoch,
+      let currentRecord = batchOperationRecords.first(where: { $0.id == recordID }),
+      currentRecord.serverID == selectedProfile.id
+    else {
+      return unavailableReconciliationReport(for: record)
+    }
+    let currentProfile = profilesByID[currentRecord.serverID].flatMap {
+      resolvedFleetServerBinding(for: $0)?.effectiveProfile
+    }
+    let grouped = Dictionary(grouping: fetched, by: \.id)
+    // Fail closed if the daemon returned duplicate entries for any queried canonical hash so a
+    // removal can never be falsely confirmed by dropping ambiguous matches.
+    let hasDuplicateMatches = grouped.values.contains { $0.count > 1 }
+    if hasDuplicateMatches {
+      return unavailableReconciliationReport(for: currentRecord)
+    }
+    if currentRecord.kind == .labelChange,
+      grouped.values.contains(where: { $0.first?.hasLabelsEvidence == false })
+    {
+      return unavailableReconciliationReport(for: currentRecord)
+    }
+    var uniqueByID: [TorrentID: Torrent] = [:]
+    uniqueByID.reserveCapacity(grouped.count)
+    for (id, matches) in grouped {
+      if let only = matches.first {
+        uniqueByID[id] = only
+      }
+    }
+
+    let nowAfter = nowProvider()
+    let report = BatchOperationReconciler.reconcile(
+      record: currentRecord,
+      liveProfile: currentProfile,
+      liveTorrentsByID: uniqueByID,
+      inventoryCapturedAt: nil,
+      now: nowAfter
+    )
+    return persistReconciliationReport(report, originalRecord: currentRecord, now: nowAfter)
   }
 
   /// Reconciles every retained record containing `requested` or `unknown` outcomes.
