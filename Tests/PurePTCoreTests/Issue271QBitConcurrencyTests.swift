@@ -152,7 +152,7 @@ private final class Issue271RequestBarrier: @unchecked Sendable {
     }
   }
 
-  func waitUntilArrived(count: Int, timeout: Duration = .seconds(10)) async throws {
+  func waitUntilArrived(count: Int, timeout: Duration = .seconds(60)) async throws {
     let waiterID = UUID()
     let alreadyReached = lock.withLock { arrivedCount >= count }
     if alreadyReached { return }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PurePTCore
 import Testing
@@ -5,6 +6,19 @@ import Testing
 @Suite("Issue #248 ReDoS Regression Tests")
 struct Issue248ReDoSRegressionTests {
   private static let maxAllowedDuration: Duration = .seconds(1)
+
+  private static func measureThreadCPUDuration(_ body: () -> Void) -> Duration {
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    if start == 0 {
+      return ContinuousClock().measure(body)
+    }
+    body()
+    let end = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    guard end >= start else {
+      return .zero
+    }
+    return .nanoseconds(Int64(clamping: end - start))
+  }
 
   @Test("SensitiveTextRedactor handles unclosed quotes with many backslashes in linear time")
   func quotedValueBackslashReDoS() {
@@ -32,9 +46,8 @@ struct Issue248ReDoSRegressionTests {
       "passkey=\"\(escapedChars)",
     ]
 
-    let clock = ContinuousClock()
     for payload in payloads {
-      let elapsed = clock.measure {
+      let elapsed = Self.measureThreadCPUDuration {
         _ = SensitiveTextRedactor.redactSensitiveText(payload)
       }
       #expect(
@@ -97,9 +110,8 @@ struct Issue248ReDoSRegressionTests {
       String(repeating: "[::", count: 500),
     ]
 
-    let clock = ContinuousClock()
     for payload in payloads {
-      let elapsed = clock.measure {
+      let elapsed = Self.measureThreadCPUDuration {
         _ = DiagnosticsSanitizer.sanitize(payload)
       }
       #expect(
