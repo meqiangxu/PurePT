@@ -224,6 +224,8 @@ enum ServerProfileDraftPolicy {
     }
     merged.downloadDirPresets = saved.downloadDirPresets
     merged.remotePathMappings = saved.remotePathMappings
+    merged.alternativeEndpoints = saved.alternativeEndpoints
+    merged.activeEndpointID = saved.activeEndpointID
     return merged
   }
 
@@ -476,6 +478,10 @@ struct ServersSettingsTab: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+          }
+
+          if let savedProfile {
+            ServerEndpointsSection(profile: savedProfile)
           }
 
           Section("Authentication (Optional)") {
@@ -762,6 +768,16 @@ struct ServersSettingsTab: View {
     .onChange(of: savedProfile?.remotePathMappings) { _, newMappings in
       if let newMappings, newMappings != draftProfile.remotePathMappings {
         draftProfile.remotePathMappings = newMappings
+      }
+    }
+    .onChange(of: savedProfile?.alternativeEndpoints) { _, newEndpoints in
+      if let newEndpoints, newEndpoints != draftProfile.alternativeEndpoints {
+        draftProfile.alternativeEndpoints = newEndpoints
+      }
+    }
+    .onChange(of: savedProfile?.activeEndpointID) { _, newActiveID in
+      if newActiveID != draftProfile.activeEndpointID {
+        draftProfile.activeEndpointID = newActiveID
       }
     }
     .onChange(of: hasUnsavedChanges) { _, _ in

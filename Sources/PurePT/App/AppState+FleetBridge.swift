@@ -97,7 +97,7 @@ extension AppState {
     return FleetServerTelemetry(
       id: profile.id,
       profileName: profile.name,
-      displayAddress: profile.displayAddress,
+      displayAddress: profile.activeDisplayAddress,
       engine: profile.engine,
       isSelected: true,
       isMonitoringEnabled: true,

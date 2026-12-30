@@ -363,6 +363,15 @@ public enum SettingsBackupRestoreEngine: Sendable {
     if Set(profileIDs).count != profileIDs.count {
       throw SettingsBackupError.validationFailed("Duplicate server profile IDs in backup.")
     }
+    for profile in payload.serverProfiles {
+      if let alternatives = profile.alternativeEndpoints {
+        let altIDs = alternatives.map(\.id)
+        if Set(altIDs).count != altIDs.count {
+          throw SettingsBackupError.validationFailed(
+            "Duplicate alternative endpoint IDs in backup.")
+        }
+      }
+    }
     let feedIDs = payload.rssFeeds.map(\.id)
     if Set(feedIDs).count != feedIDs.count {
       throw SettingsBackupError.validationFailed("Duplicate RSS feed IDs in backup.")
@@ -568,7 +577,10 @@ public enum SettingsBackupRestoreEngine: Sendable {
           case .keepLocal:
             profileIDRemap[backupProfile.id] = localProfile.id
           case .useBackup:
-            let updated = backupProfile.toServerProfile(withID: localProfile.id)
+            let updated = backupProfile.toServerProfile(
+              withID: localProfile.id,
+              requireEndpointReview: true
+            )
             finalProfiles[localIndex] = updated
             profileIDRemap[backupProfile.id] = localProfile.id
             heldProfileIDs.insert(localProfile.id)
@@ -590,7 +602,10 @@ public enum SettingsBackupRestoreEngine: Sendable {
               continue
             }
             let remappedID = UUID()
-            let added = backupProfile.toServerProfile(withID: remappedID)
+            let added = backupProfile.toServerProfile(
+              withID: remappedID,
+              requireEndpointReview: true
+            )
             finalProfiles.append(added)
             profileIDRemap[backupProfile.id] = remappedID
             heldProfileIDs.insert(remappedID)
@@ -616,7 +631,10 @@ public enum SettingsBackupRestoreEngine: Sendable {
           profileIDRemap[backupProfile.id] = prior.id
           continue
         }
-        let added = backupProfile.toServerProfile(withID: reserved ? UUID() : nil)
+        let added = backupProfile.toServerProfile(
+          withID: reserved ? UUID() : nil,
+          requireEndpointReview: true
+        )
         finalProfiles.append(added)
         profileIDRemap[backupProfile.id] = added.id
         heldProfileIDs.insert(added.id)
@@ -1563,7 +1581,17 @@ public enum SettingsBackupRestoreEngine: Sendable {
     _ backup: BackupServerProfile,
     _ local: ServerProfile
   ) -> Bool {
-    backup.toServerProfile(withID: local.id) == local.withoutPassword()
+    var normalizedLocal = local.withoutPassword()
+    normalizedLocal.activeEndpointID = nil
+    normalizedLocal.alternativeEndpoints = normalizedLocal.alternativeEndpoints.map {
+      $0.requiringReview()
+    }
+    var normalizedBackup = backup.toServerProfile(
+      withID: local.id,
+      requireEndpointReview: true
+    )
+    normalizedBackup.activeEndpointID = nil
+    return normalizedBackup == normalizedLocal
   }
 
   private static func appendRSSComparisonDiff(
