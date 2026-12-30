@@ -851,7 +851,7 @@ public actor FleetMonitor {
       if isCancellationError(error) {
         return nil
       }
-      let redactedError = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      let redactedError = SafetyRedactor.redactError(error, secrets: [profile.password])
       let health = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: true,
         isConnected: false,

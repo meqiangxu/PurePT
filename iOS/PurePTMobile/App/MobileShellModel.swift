@@ -734,6 +734,16 @@ final class MobileShellModel {
       fleetCoordinator.deactivate()
       syncTransferBrowserServer()
     case .loaded(let snapshot):
+      // A confirmation may keep the inspector open even after fleet selection changes.
+      if let id = inspectedTask?.serverID {
+        let previous = savedServers.first { $0.id == id }
+        let current = snapshot.servers.first { $0.id == id }
+        if current == nil || current != previous
+          || current?.profile.fleetConnectionToken != previous?.profile.fleetConnectionToken
+        {
+          resetInspector()
+        }
+      }
       savedServers = snapshot.servers
       activeServerID = snapshot.activeServerID
       storeLoadError = nil

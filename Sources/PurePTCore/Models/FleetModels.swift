@@ -115,7 +115,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
       self.primaryTrackerHost = cleanedHosts.first
       self.allTrackerHosts = cleanedHosts
     }
-    self.labels = Self.deduplicateNonEmpty(labels)
+    self.labels = Self.deduplicateNonEmpty(labels.map(SensitiveTextRedactor.redactSensitiveText))
   }
 
   private static func deduplicateNonEmpty(_ values: [String]) -> [String] {

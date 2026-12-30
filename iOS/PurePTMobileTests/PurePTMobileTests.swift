@@ -1825,5 +1825,21 @@ struct PurePTMobileTests {
     ).get()
     #expect(model.inspectedTask == nil)
     #expect(model.fleetCoordinator.selectedScopedID == nil)
+
+    // A concurrent save can reload the whole list while a removal sheet owns the inspector.
+    #expect(model.inspectTask(serverID: savedA.id, torrentID: sharedID, owner: owner))
+    await model.taskController.refreshDetail()
+    await model.taskController.prepareRemoval(
+      deleteLocalData: false, expectedTorrentID: sharedID, expectedServerID: savedA.id)
+    #expect(model.taskController.removalConfirmation != nil)
+    var moved = savedA
+    moved.host = "192.168.1.88"
+    try store.upsertProfile(moved, credentialUpdate: .keep)
+    model.reloadSavedServer()
+    #expect(model.inspectedTask == nil)
+    #expect(model.taskController.removalConfirmation == nil)
+    await model.taskController.confirmRemoval()
+    #expect(await box.backendA.removedCalls.count == 1)
+    #expect(await box.backendB.removedCalls.isEmpty)
   }
 }

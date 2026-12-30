@@ -276,7 +276,8 @@ struct Issue349MultiServerAndCombinedViewTests {
     rateDownload: Int64 = 1024,
     rateUpload: Int64 = 0,
     errorString: String = "",
-    error: Int = 0
+    error: Int = 0,
+    labels: [String] = []
   ) -> Torrent {
     Torrent(
       id: id,
@@ -295,6 +296,7 @@ struct Issue349MultiServerAndCombinedViewTests {
       errorString: errorString,
       downloadDir: "/downloads",
       addedDate: 1_735_000_000,
+      labels: labels,
       isPrivate: true
     )
   }
@@ -410,6 +412,39 @@ struct Issue349MultiServerAndCombinedViewTests {
     #expect(coordinator.visibleRows.first?.scopedID == rowB.scopedID)
 
     coordinator.deactivate()
+  }
+
+  @Test("Combined errors and searchable labels do not expose credentials")
+  @MainActor
+  func testCombinedRedaction() async throws {
+    struct AuthError: LocalizedError, Sendable {
+      var errorDescription: String? { "Auth failed for my-secret-pw on server" }
+    }
+    let profile = ServerProfile(name: "Home", host: "192.168.1.18", password: "my-secret-pw")
+    let torrent = Self.makeTorrent(name: "Linux ISO", labels: ["passkey=labelsecret", "Featured"])
+    let backend = MockBackend(profile: profile, torrents: [torrent], error: AuthError())
+    let coordinator = MobileFleetTransferCoordinator(backendFactory: { _, _ in backend })
+    coordinator.activate(
+      servers: [SavedServerState(profile: profile, hasStoredPassword: true)],
+      sceneActivity: .inactive)
+    defer { coordinator.deactivate() }
+    await coordinator.refreshAll()
+    guard case .allOffline(let message) = coordinator.viewState else {
+      Issue.record("Expected the all-offline banner")
+      return
+    }
+    #expect(!message.contains(profile.password))
+    #expect(message.contains("REDACTED"))
+    #expect(coordinator.offlineServers.first?.lastErrorMessage == message)
+
+    await backend.setError(nil)
+    await coordinator.refreshAll()
+    coordinator.setSearchQuery("Featured")
+    let row = try #require(coordinator.visibleRows.first)
+    #expect(!row.labels.joined().contains("labelsecret"))
+    #expect(!row.summary.labels.joined().contains("labelsecret"))
+    coordinator.setSearchQuery("labelsecret")
+    #expect(coordinator.visibleRows.isEmpty)
   }
 
   @Test("Offline server is marked stale with redacted error while healthy server stays usable")
