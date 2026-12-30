@@ -2640,12 +2640,14 @@ public struct PurePTAutomationService: Sendable {
     let routingReasonCode: String?
     let matchedProfileName: String?
     let lockedBinding: ImportTargetBinding?
+    let hadPersistedProfiles: Bool
 
     if routeByTracker || explicitCategory != nil {
       let allServers: [ServerProfile]
       do {
         let persisted = try store.loadStoredProfilesStrict()
-        allServers = persisted.isEmpty ? [.defaultLocal] : persisted
+        hadPersistedProfiles = !persisted.isEmpty
+        allServers = hadPersistedProfiles ? persisted : [.defaultLocal]
       } catch {
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         throw PurePTAutomationError.routingHeld(
@@ -2752,14 +2754,41 @@ public struct PurePTAutomationService: Sendable {
       routingReasonCode = nil
       matchedProfileName = nil
       lockedBinding = nil
+      hadPersistedProfiles = false
     }
 
     let backend = await backend(for: profile)
+    let routingLatch = RoutingSubmissionLatch()
+    let submissionCheck: TorrentAddCheck? = lockedBinding.map { binding in
+      let store = self.store
+      let requiresPersisted = hadPersistedProfiles
+      return {
+        if routingLatch.isInvalidated {
+          return false
+        }
+        if Task.isCancelled {
+          return false
+        }
+        let stillValid = Self.isLockedBindingCurrent(
+          binding,
+          in: store,
+          requiresPersistedProfile: requiresPersisted
+        )
+        if !stillValid {
+          routingLatch.invalidate()
+        }
+        return stillValid
+      }
+    }
     let ptSafeRequired = !effectivePaused && store.isPTSafeModeEnabled()
 
     let sessionConfig: SessionConfig?
     if ptSafeRequired {
-      let verifiedConfig = try await performRPC(profile: profile) {
+      let verifiedConfig = try await performRoutedRPC(
+        profile: profile,
+        submissionCheck: submissionCheck,
+        routingLatch: routingLatch
+      ) {
         try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: backend)
       }
       guard verifiedConfig.isPTSafe else {
@@ -2770,7 +2799,11 @@ public struct PurePTAutomationService: Sendable {
       }
       sessionConfig = verifiedConfig
     } else if profile.engine == .transmission && !effectiveLabelsInput.isEmpty {
-      sessionConfig = try await performRPC(profile: profile) {
+      sessionConfig = try await performRoutedRPC(
+        profile: profile,
+        submissionCheck: submissionCheck,
+        routingLatch: routingLatch
+      ) {
         try await backend.getSession()
       }
     } else {
@@ -2778,22 +2811,15 @@ public struct PurePTAutomationService: Sendable {
     }
 
     if let lockedBinding {
-      let liveHold = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
-      guard !liveHold.isProfileHeld(lockedBinding.serverID) else {
-        throw PurePTAutomationError.routingHeld(
-          detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
+      guard
+        !routingLatch.isInvalidated,
+        Self.isLockedBindingCurrent(
+          lockedBinding,
+          in: store,
+          requiresPersistedProfile: hadPersistedProfiles
         )
-      }
-      let liveProfile: ServerProfile
-      do {
-        _ = try store.loadStoredProfilesStrict()
-        liveProfile = try store.resolveProfile(id: lockedBinding.serverID)
-      } catch {
-        throw PurePTAutomationError.routingHeld(
-          detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
-        )
-      }
-      guard lockedBinding.matches(liveProfile: liveProfile) else {
+      else {
+        routingLatch.invalidate()
         throw PurePTAutomationError.routingHeld(
           detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
         )
@@ -2810,7 +2836,11 @@ public struct PurePTAutomationService: Sendable {
       ? TorrentCategoryUtility.normalizeName(effectiveCategory)
       : nil
 
-    let addResult = try await performRPC(profile: profile) {
+    let addResult = try await performRoutedRPC(
+      profile: profile,
+      submissionCheck: submissionCheck,
+      routingLatch: routingLatch
+    ) {
       if let parsedTorrent {
         return try await backend.addTorrent(
           metainfoBase64: parsedTorrent.metainfoBase64,
@@ -2820,7 +2850,7 @@ public struct PurePTAutomationService: Sendable {
           category: addCategory,
           autoManaged: nil,
           filesUnwanted: [],
-          canSubmit: nil
+          canSubmit: submissionCheck
         )
       }
       return try await backend.addTorrent(
@@ -2830,7 +2860,7 @@ public struct PurePTAutomationService: Sendable {
         labels: addLabels,
         category: addCategory,
         autoManaged: nil,
-        canSubmit: nil
+        canSubmit: submissionCheck
       )
     }
 
@@ -2932,6 +2962,41 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
+  private final class RoutingSubmissionLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var invalidated = false
+
+    var isInvalidated: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return invalidated
+    }
+
+    func invalidate() {
+      lock.lock()
+      invalidated = true
+      lock.unlock()
+    }
+  }
+
+  private static func isLockedBindingCurrent(
+    _ binding: ImportTargetBinding,
+    in store: PurePTStore,
+    requiresPersistedProfile: Bool
+  ) -> Bool {
+    let liveHold = RestoreSafetyHoldState.load(from: store.userDefaultsBox.defaults)
+    guard !liveHold.isProfileHeld(binding.serverID) else { return false }
+    do {
+      let liveProfile = try store.resolveProfile(
+        id: binding.serverID,
+        allowDefaultFallback: !requiresPersistedProfile
+      )
+      return binding.matches(liveProfile: liveProfile)
+    } catch {
+      return false
+    }
+  }
+
   private func performRPC<T>(
     profile: ServerProfile,
     operation: () async throws -> T
@@ -2941,6 +3006,35 @@ public struct PurePTAutomationService: Sendable {
     } catch let error as PurePTAutomationError {
       throw error
     } catch {
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      throw PurePTAutomationError.rpcFailed(
+        serverName: profile.name,
+        detail: SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    }
+  }
+
+  private func performRoutedRPC<T: Sendable>(
+    profile: ServerProfile,
+    submissionCheck: TorrentAddCheck?,
+    routingLatch: RoutingSubmissionLatch,
+    operation: () async throws -> T
+  ) async throws -> T {
+    do {
+      if let submissionCheck {
+        return try await BackendProfileBinding.withSubmissionCheck(submissionCheck) {
+          try await operation()
+        }
+      }
+      return try await operation()
+    } catch let error as PurePTAutomationError {
+      throw error
+    } catch {
+      if routingLatch.isInvalidated {
+        throw PurePTAutomationError.routingHeld(
+          detail: ImportRoutingHoldReason.serverRevisionChanged.localizedDescription
+        )
+      }
       let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
       throw PurePTAutomationError.rpcFailed(
         serverName: profile.name,
