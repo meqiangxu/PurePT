@@ -490,8 +490,50 @@ public enum BatchOperationReconciler: Sendable {
       }
       return (.requiresManualVerification, .unknown, item.failureCategory ?? .unknown)
 
-    case .moveData, .trackerEdit:
-      // Raw destination paths and tracker announce URLs are never persisted in history.
+    case .pause:
+      guard item.torrentID.isCanonicalInfoHash else {
+        return (.requiresManualVerification, .unknown, item.failureCategory ?? .unknown)
+      }
+      guard let live = liveTorrentsByID[item.torrentID],
+        live.stableIdentityKey == item.torrentIdentityKey
+      else {
+        return (.unavailable, .unknown, .missingItem)
+      }
+      if live.status.isPaused {
+        return (.confirmedByLiveState, .confirmed, nil)
+      }
+      return (.notApplied, .failed, item.failureCategory ?? .unknown)
+
+    case .resume:
+      guard item.torrentID.isCanonicalInfoHash else {
+        return (.requiresManualVerification, .unknown, item.failureCategory ?? .unknown)
+      }
+      guard let live = liveTorrentsByID[item.torrentID],
+        live.stableIdentityKey == item.torrentIdentityKey
+      else {
+        return (.unavailable, .unknown, .missingItem)
+      }
+      if !live.status.isPaused {
+        return (.confirmedByLiveState, .confirmed, nil)
+      }
+      return (.notApplied, .failed, item.failureCategory ?? .unknown)
+
+    case .verify:
+      guard item.torrentID.isCanonicalInfoHash else {
+        return (.requiresManualVerification, .unknown, item.failureCategory ?? .unknown)
+      }
+      guard let live = liveTorrentsByID[item.torrentID],
+        live.stableIdentityKey == item.torrentIdentityKey
+      else {
+        return (.unavailable, .unknown, .missingItem)
+      }
+      if live.status == .check || live.status == .checkWait {
+        return (.confirmedByLiveState, .confirmed, nil)
+      }
+      return (.requiresManualVerification, .unknown, item.failureCategory ?? .unknown)
+
+    case .reannounce, .moveData, .trackerEdit:
+      // Transient reannounce events, raw destination paths, and tracker URLs are not retained.
       return (.requiresManualVerification, .unknown, item.failureCategory ?? .unknown)
     }
   }

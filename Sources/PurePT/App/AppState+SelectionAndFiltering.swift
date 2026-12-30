@@ -396,6 +396,7 @@ extension AppState {
       || trackerEditorRequest != nil
       || isBatchTrackerReplaceSheetPresented
       || isBatchHistorySheetPresented
+      || fleetBridge.isFleetBatchSheetPresented
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
@@ -757,6 +758,14 @@ extension AppState {
     trackerEditorRequest = nil
     isBatchTrackerReplaceSheetPresented = false
     batchTrackerReplaceTargetIDs = []
+    fleetBridge.isFleetBatchSheetPresented = false
+    if !fleetBridge.isFleetBatchRunning {
+      fleetBridge.activeFleetBatchPreview = nil
+      fleetBridge.activeFleetBatchResult = nil
+      fleetBridge.fleetBatchRetryBlockedMessage = nil
+    }
+    fleetBridge.fleetBatchPrepareGeneration &+= 1
+    fleetBridge.isFleetBatchReconciling = false
     isUpdateSheetPresented = false
     isKeyboardShortcutsPresented = false
     feedbackSheetKind = nil
@@ -820,6 +829,15 @@ extension AppState {
       }
       batchTrackerReplaceTargetIDs = targetIDs
       isBatchTrackerReplaceSheetPresented = true
+    case .batchHistory:
+      openBatchHistorySheet()
+    case .fleetBatchAction:
+      if fleetBridge.activeFleetBatchPreview != nil || fleetBridge.activeFleetBatchResult != nil {
+        fleetBridge.isFleetBatchSheetPresented = true
+        requestMainWindowFocus()
+      } else {
+        presentNextQueuedAddTorrentIfNeeded()
+      }
     case .removal(let request):
       pendingRemoval = request
     case .pauseConfirmation(let confirmation):

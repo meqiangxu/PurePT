@@ -755,7 +755,21 @@ struct FleetBrowserTableView: View {
               }
             }
           } else if ids.count > 1 {
-            Text(L10n.format("%lld selected (read-only)", ids.count))
+            let visible = ids.compactMap { coordinator.visibleRow(for: $0) }
+            if !visible.isEmpty {
+              ForEach(FleetBatchActionKind.allCases) { action in
+                Button {
+                  Task {
+                    _ = await appState.prepareFleetBatchPreview(action: action, rows: visible)
+                  }
+                } label: {
+                  Label(
+                    L10n.format("Preview %@ (%lld)", action.localizedTitle, visible.count),
+                    systemImage: action.symbolName
+                  )
+                }
+              }
+            }
           }
         } primaryAction: { ids in
           guard ids.count == 1, let id = ids.first, let row = coordinator.visibleRow(for: id) else {
@@ -941,9 +955,29 @@ struct FleetBrowserTableView: View {
 
       Spacer()
 
-      Text(L10n.string("Read-only view"))
-        .font(.caption2)
-        .foregroundStyle(.tertiary)
+      if !selected.isEmpty {
+        HStack(spacing: 6) {
+          ForEach(FleetBatchActionKind.allCases) { action in
+            Button {
+              let frozen = selected
+              Task {
+                _ = await appState.prepareFleetBatchPreview(action: action, rows: frozen)
+              }
+            } label: {
+              Label(action.localizedTitle, systemImage: action.symbolName)
+            }
+            .controlSize(.small)
+            .disabled(appState.isFleetBatchRunning || appState.isFleetBatchReconciling)
+            .accessibilityLabel(
+              L10n.format("Preview %@ for %lld selected", action.localizedTitle, selected.count)
+            )
+          }
+        }
+      } else {
+        Text(L10n.string("Select rows for batch actions"))
+          .font(.caption2)
+          .foregroundStyle(.tertiary)
+      }
 
       if selected.count == 1, let single = selected.first {
         Button(L10n.format("Open on %@", single.serverName)) {
