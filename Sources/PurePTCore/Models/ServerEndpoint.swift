@@ -279,6 +279,90 @@ public enum ServerEndpointNormalizer: Sendable {
     return trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
   }
 
+  /// Canonicalizes an IPv6 literal (with optional `%zone`) via `inet_ntop` for equality checks.
+  public static func canonicalIPv6Literal(_ rawLiteral: String) -> String? {
+    var trimmed = rawLiteral.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && trimmed.count > 2 {
+      trimmed = String(trimmed.dropFirst().dropLast())
+    }
+    let addrPart: String
+    let zonePart: String?
+    if let percentIndex = trimmed.firstIndex(of: "%") {
+      let zone = String(trimmed[trimmed.index(after: percentIndex)...])
+      guard !zone.isEmpty, !zone.contains(where: \.isWhitespace) else { return nil }
+      addrPart = String(trimmed[..<percentIndex])
+      zonePart = zone.lowercased()
+    } else {
+      addrPart = trimmed
+      zonePart = nil
+    }
+
+    guard var addr = parseIPv6Address(addrPart) else { return nil }
+    var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+    guard inet_ntop(AF_INET6, &addr, &buffer, socklen_t(buffer.count)) != nil else {
+      return nil
+    }
+    let endIndex = buffer.firstIndex(of: 0) ?? buffer.endIndex
+    let bytes = buffer[..<endIndex].map { UInt8(bitPattern: $0) }
+    let canonical = String(decoding: bytes, as: UTF8.self).lowercased()
+    if let zonePart {
+      return "\(canonical)%\(zonePart)"
+    }
+    return canonical
+  }
+
+  /// Normalizes a host for equality comparisons, compressing IPv6 and trimming trailing dots.
+  public static func canonicalComparisonHost(_ rawHost: String) -> String? {
+    guard let urlHost = normalizedHostForURL(rawHost) else { return nil }
+    if urlHost.hasPrefix("[") && urlHost.hasSuffix("]") {
+      let inner = String(urlHost.dropFirst().dropLast())
+      guard let canonicalIPv6 = canonicalIPv6Literal(inner) else { return nil }
+      return "[\(canonicalIPv6)]"
+    }
+    var canonical = urlHost.lowercased()
+    while canonical.hasSuffix(".") && canonical.count > 1 {
+      canonical.removeLast()
+    }
+    return canonical
+  }
+
+  /// Returns a canonical comparison key compressing IPv6 literals and trailing qBittorrent slashes.
+  public static func canonicalComparisonKey(
+    useHTTPS: Bool,
+    host: String,
+    port: Int,
+    rpcPath: String,
+    engine: EngineKind,
+    isPercentEncoded: Bool = false
+  ) -> String {
+    let hostKey =
+      canonicalComparisonHost(host)
+      ?? normalizedHostForURL(host)?.lowercased()
+      ?? host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var pathKey = normalizedRPCPath(rpcPath, engine: engine)
+    if engine == .qbittorrent {
+      let pathPart: String
+      let queryPart: String?
+      if let queryIndex = pathKey.firstIndex(of: "?") {
+        pathPart = String(pathKey[..<queryIndex])
+        queryPart = String(pathKey[queryIndex...])
+      } else {
+        pathPart = pathKey
+        queryPart = nil
+      }
+      var trimmedPath = pathPart
+      while trimmedPath.count > 1 && trimmedPath.hasSuffix("/") {
+        trimmedPath.removeLast()
+      }
+      pathKey = trimmedPath + (queryPart ?? "")
+    }
+    let scheme = useHTTPS ? "https" : "http"
+    let baseKey = "\(scheme)://\(hostKey):\(port)\(pathKey)"
+    return isPercentEncoded && pathKey.prefix(while: { $0 != "?" }).contains("%")
+      ? "encoded:\(baseKey)"
+      : baseKey
+  }
+
   /// Returns a canonical lowercase origin (`scheme://host:port`), or `nil` if invalid.
   public static func normalizedOrigin(useHTTPS: Bool, host: String, port: Int) -> String? {
     guard (1...65535).contains(port), let urlHost = normalizedHostForURL(host) else {
