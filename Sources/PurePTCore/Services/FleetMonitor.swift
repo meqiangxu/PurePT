@@ -67,6 +67,7 @@ public actor FleetMonitor {
   }
 
   private let transport: any RPCTransport
+  private let backendFactory: @Sendable (ServerProfile, any RPCTransport) -> any TorrentBackend
   private let requestTimeout: TimeInterval
   private let sleepHandler: @Sendable (TimeInterval) async throws -> Void
   private let onPollingLoopExit: (@Sendable (UUID, UInt64) -> Void)?
@@ -93,6 +94,21 @@ public actor FleetMonitor {
     self.init(
       transport: transport,
       requestTimeout: requestTimeout,
+      backendFactory: nil,
+      sleepHandler: { try await Task.sleep(for: .seconds($0)) }
+    )
+  }
+
+  /// Creates a `FleetMonitor` with an optional custom backend factory for isolated testing.
+  public init(
+    transport: (any RPCTransport)? = nil,
+    requestTimeout: TimeInterval = defaultRequestTimeout,
+    backendFactory: (@Sendable (ServerProfile, any RPCTransport) -> any TorrentBackend)?
+  ) {
+    self.init(
+      transport: transport,
+      requestTimeout: requestTimeout,
+      backendFactory: backendFactory,
       sleepHandler: { try await Task.sleep(for: .seconds($0)) }
     )
   }
@@ -100,10 +116,16 @@ public actor FleetMonitor {
   init(
     transport: (any RPCTransport)? = nil,
     requestTimeout: TimeInterval = defaultRequestTimeout,
+    backendFactory: (@Sendable (ServerProfile, any RPCTransport) -> any TorrentBackend)? = nil,
     sleepHandler: @escaping @Sendable (TimeInterval) async throws -> Void,
     onPollingLoopExit: (@Sendable (UUID, UInt64) -> Void)? = nil
   ) {
     self.transport = transport ?? Self.defaultSession
+    self.backendFactory =
+      backendFactory
+      ?? { profile, transport in
+        TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      }
     self.requestTimeout =
       requestTimeout.isFinite && requestTimeout > 0
       ? requestTimeout
@@ -156,10 +178,25 @@ public actor FleetMonitor {
     selectedProfileID: UUID,
     isRunning: Bool
   ) {
-    self.isRunning = isRunning
     let monitoredProfiles = profiles.filter {
       $0.id != selectedProfileID && $0.fleetMonitoringEnabled
     }
+    reconcile(targetProfiles: monitoredProfiles, isRunning: isRunning)
+  }
+
+  /// Reconciles active per-profile polling tasks for all supplied profiles (combined view).
+  public func reconcileAll(
+    profiles: [ServerProfile],
+    isRunning: Bool
+  ) {
+    reconcile(targetProfiles: profiles, isRunning: isRunning)
+  }
+
+  private func reconcile(
+    targetProfiles monitoredProfiles: [ServerProfile],
+    isRunning: Bool
+  ) {
+    self.isRunning = isRunning
     let targetIDs = Set(monitoredProfiles.map(\.id))
 
     for existingID in Array(states.keys) where !targetIDs.contains(existingID) {
@@ -178,10 +215,7 @@ public actor FleetMonitor {
           existing.task?.cancel()
           existing.task = nil
           existing.taskID = 0
-          existing.client = TorrentBackendFactory.makeBackend(
-            profile: profile,
-            transport: transport
-          )
+          existing.client = backendFactory(profile, transport)
           existing.consecutiveFailures = 0
           existing.foregroundAttemptID = nil
           existing.tickCount = 0
@@ -221,7 +255,7 @@ public actor FleetMonitor {
         }
       } else {
         let initial = FleetServerSnapshot.connecting(for: profile, isSelected: false)
-        let client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+        let client = backendFactory(profile, transport)
         let generation = allocatePollGeneration()
         let attemptID = advanceAttemptID(for: profile.id)
         var state = ProfileState(
@@ -279,7 +313,7 @@ public actor FleetMonitor {
       trackedUnmonitored = true
       inFlightUnmonitoredPollsByProfile[profile.id, default: 0] += 1
       let newAttemptID = advanceAttemptID(for: profile.id)
-      client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      client = backendFactory(profile, transport)
       generation = nil
       attemptID = newAttemptID
       previousSession = nil
@@ -362,6 +396,21 @@ public actor FleetMonitor {
     forceSessionFetch: Bool = true
   ) async -> [UUID: FleetSnapshotUpdate] {
     let targets = profiles.filter { $0.id != selectedProfileID && $0.fleetMonitoringEnabled }
+    return await pollUpdatesOnce(targets: targets, forceSessionFetch: forceSessionFetch)
+  }
+
+  /// Concurrently polls all supplied profiles once and returns sequenced updates.
+  public func pollAllUpdatesOnce(
+    profiles: [ServerProfile],
+    forceSessionFetch: Bool = true
+  ) async -> [UUID: FleetSnapshotUpdate] {
+    await pollUpdatesOnce(targets: profiles, forceSessionFetch: forceSessionFetch)
+  }
+
+  private func pollUpdatesOnce(
+    targets: [ServerProfile],
+    forceSessionFetch: Bool
+  ) async -> [UUID: FleetSnapshotUpdate] {
     guard !targets.isEmpty else { return [:] }
 
     var results: [UUID: FleetSnapshotUpdate] = [:]
@@ -420,7 +469,7 @@ public actor FleetMonitor {
         _ = advanceAttemptID(for: profile.id)
         pruneAttemptTrackingIfIdle(for: profile.id)
       }
-      client = TorrentBackendFactory.makeBackend(profile: profile, transport: transport)
+      client = backendFactory(profile, transport)
       expectedGeneration = nil
       attemptID = nil
     }

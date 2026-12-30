@@ -8,6 +8,28 @@ public enum MobilePurchaseState: String, CaseIterable, Codable, Equatable, Hasha
   case pro
   /// Previously unlocked Mobile Pro entitlement that was refunded or revoked.
   case revokedPro
+
+  /// True when Mobile Pro features (multi-server switching and combined view) are unlocked.
+  public var hasProAccess: Bool {
+    self == .pro
+  }
+
+  /// True when a previous Mobile Pro unlock has been refunded or revoked.
+  public var isRevoked: Bool {
+    self == .revokedPro
+  }
+
+  /// Localized display label for the current entitlement tier.
+  public var displayLabel: String {
+    switch self {
+    case .free:
+      return L10n.string("Free")
+    case .pro:
+      return L10n.string("Pro")
+    case .revokedPro:
+      return L10n.string("Pro (Revoked)")
+    }
+  }
 }
 
 /// Entry point invoking a safety preflight check or confirmed action.

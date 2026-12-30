@@ -92,13 +92,20 @@ struct ServerEditorSheet: View {
   @State private var validationMessage: String?
   @State private var persistenceMessage: String?
   @State private var diagnosis: ServerConnectionDiagnosis?
+  @State private var showProRequired = false
 
   let presentation: ServerEditorPresentation
   let model: MobileShellModel
+  let onOpenProOptions: (() -> Void)?
 
-  init(presentation: ServerEditorPresentation, model: MobileShellModel) {
+  init(
+    presentation: ServerEditorPresentation,
+    model: MobileShellModel,
+    onOpenProOptions: (() -> Void)? = nil
+  ) {
     self.presentation = presentation
     self.model = model
+    self.onOpenProOptions = onOpenProOptions
     self._draft = State(initialValue: presentation.initialDraft)
   }
 
@@ -326,6 +333,16 @@ struct ServerEditorSheet: View {
           .fixedSize(horizontal: false, vertical: true)
       }
 
+      if showProRequired, let onOpenProOptions {
+        Button {
+          dismiss()
+          onOpenProOptions()
+        } label: {
+          Label(L10n.string("View Mobile Pro Options"), systemImage: "star.circle.fill")
+        }
+        .buttonStyle(.borderedProminent)
+      }
+
       if let testSummary {
         VStack(alignment: .leading, spacing: 6) {
           Label(L10n.string("Connection Verified"), systemImage: "checkmark.circle.fill")
@@ -382,6 +399,7 @@ struct ServerEditorSheet: View {
     validationMessage = nil
     persistenceMessage = nil
     diagnosis = nil
+    showProRequired = false
   }
 
   private func runTest() async {
@@ -428,6 +446,9 @@ struct ServerEditorSheet: View {
       diagnosis = failureDiagnosis
     case .persistenceFailed(let detail):
       persistenceMessage = detail
+    case .proRequired:
+      validationMessage = SingleServerSaveError.proRequired.localizedDescription
+      showProRequired = true
     }
   }
 }

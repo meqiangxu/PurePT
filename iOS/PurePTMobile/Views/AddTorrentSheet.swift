@@ -12,6 +12,7 @@ struct AddTorrentSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @State private var selectedServer: SavedServerState
   @State private var coordinator: MobileTorrentImportCoordinator
   @State private var sourceMode: SourceMode = .magnet
   @State private var magnetText: String = ""
@@ -24,10 +25,18 @@ struct AddTorrentSheet: View {
   @State private var pendingImportTask: Task<Void, Never>?
   @State private var isSheetVisible = false
 
-  let profile: ServerProfile
-  let redactedEndpoint: String
+  let availableServers: [SavedServerState]
+  let makeCoordinator: ((ServerProfile) -> MobileTorrentImportCoordinator)?
   let initialInput: MobileImportInput?
-  let onCompleted: ((MobileImportSubmissionOutcome) -> Void)?
+  let onCompleted: ((ServerProfile, MobileImportSubmissionOutcome) -> Void)?
+
+  private var profile: ServerProfile {
+    selectedServer.profile
+  }
+
+  private var redactedEndpoint: String {
+    selectedServer.redactedEndpoint
+  }
 
   enum SourceMode: String, CaseIterable, Identifiable {
     case magnet
@@ -59,9 +68,30 @@ struct AddTorrentSheet: View {
     initialInput: MobileImportInput? = nil,
     onCompleted: ((MobileImportSubmissionOutcome) -> Void)? = nil
   ) {
-    self.profile = profile
-    self.redactedEndpoint = redactedEndpoint
+    let server = SavedServerState(
+      profile: profile,
+      hasStoredPassword: !profile.password.isEmpty,
+      redactedEndpoint: redactedEndpoint
+    )
+    self.availableServers = [server]
+    self.makeCoordinator = nil
+    self._selectedServer = State(initialValue: server)
     self._coordinator = State(initialValue: coordinator)
+    self.initialInput = initialInput
+    self.onCompleted = onCompleted.map { handler in { _, outcome in handler(outcome) } }
+  }
+
+  init(
+    availableServers: [SavedServerState],
+    initialServer: SavedServerState,
+    makeCoordinator: @escaping (ServerProfile) -> MobileTorrentImportCoordinator,
+    initialInput: MobileImportInput? = nil,
+    onCompleted: ((ServerProfile, MobileImportSubmissionOutcome) -> Void)? = nil
+  ) {
+    self.availableServers = availableServers
+    self.makeCoordinator = makeCoordinator
+    self._selectedServer = State(initialValue: initialServer)
+    self._coordinator = State(initialValue: makeCoordinator(initialServer.profile))
     self.initialInput = initialInput
     self.onCompleted = onCompleted
   }
@@ -125,6 +155,7 @@ struct AddTorrentSheet: View {
       }
       .interactiveDismissDisabled(isSubmitting)
       .onChange(of: profile) { _, _ in
+        guard availableServers.count == 1 else { return }
         coordinator.cancel()
         dismiss()
       }
@@ -167,7 +198,22 @@ struct AddTorrentSheet: View {
       }
 
       Section(L10n.string("Target Server")) {
-        LabeledContent(L10n.string("Name"), value: displayText(profile.name))
+        if availableServers.count > 1, makeCoordinator != nil {
+          Picker(
+            L10n.string("Destination"),
+            selection: Binding(
+              get: { selectedServer.id },
+              set: { switchDestinationServer(to: $0) }
+            )
+          ) {
+            ForEach(availableServers) { server in
+              Text("\(displayText(server.profile.name)) (\(server.profile.engine.shortBadge))")
+                .tag(server.id)
+            }
+          }
+        } else {
+          LabeledContent(L10n.string("Name"), value: displayText(profile.name))
+        }
         LabeledContent(L10n.string("Engine"), value: profile.engine.displayName)
         LabeledContent(L10n.string("Endpoint")) {
           Text(redactedEndpoint)
@@ -325,6 +371,20 @@ struct AddTorrentSheet: View {
     }
 
     Section(L10n.string("Target Server & Safety")) {
+      if availableServers.count > 1, makeCoordinator != nil {
+        Picker(
+          L10n.string("Destination"),
+          selection: Binding(
+            get: { selectedServer.id },
+            set: { switchDestinationServer(to: $0) }
+          )
+        ) {
+          ForEach(availableServers) { server in
+            Text("\(displayText(server.profile.name)) (\(server.profile.engine.shortBadge))")
+              .tag(server.id)
+          }
+        }
+      }
       LabeledContent(L10n.string("Server"), value: preview.safetyReport.serverName)
       LabeledContent(L10n.string("Engine"), value: preview.safetyReport.engine.displayName)
       LabeledContent(L10n.string("Endpoint")) {
@@ -707,9 +767,27 @@ struct AddTorrentSheet: View {
     }
   }
 
+  private func switchDestinationServer(to serverID: UUID) {
+    guard serverID != selectedServer.id,
+      let next = availableServers.first(where: { $0.id == serverID }),
+      let makeCoordinator
+    else {
+      return
+    }
+    pendingImportTask?.cancel()
+    pendingImportTask = nil
+    coordinator.cancel()
+    selectedServer = next
+    destinationText = ""
+    maskedDestination = nil
+    localValidationError = nil
+    coordinator = makeCoordinator(next.profile)
+  }
+
   private func submitPreview() async {
-    guard let outcome = await coordinator.submit(profile: profile) else { return }
+    let targetProfile = profile
+    guard let outcome = await coordinator.submit(profile: targetProfile) else { return }
     didCompleteAdd = true
-    onCompleted?(outcome)
+    onCompleted?(targetProfile, outcome)
   }
 }

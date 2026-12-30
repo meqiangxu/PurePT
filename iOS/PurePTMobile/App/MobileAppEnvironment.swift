@@ -28,6 +28,8 @@ struct MobileCoreResourceStatus: Equatable, Sendable {
 struct MobileAppEnvironment: Sendable {
   static let stubBackendLaunchArgument = "--use-stub-backend"
   static let stubBackendEnvKey = "PUREPT_MOBILE_STUB_BACKEND"
+  static let proEntitlementLaunchArgument = "--mobile-pro"
+  static let proEntitlementEnvKey = "PUREPT_MOBILE_PRO"
 
   let store: PurePTStore
   let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
@@ -36,6 +38,7 @@ struct MobileAppEnvironment: Sendable {
   let resourceChecker: @Sendable () -> MobileCoreResourceStatus
   let usesStubBackendByDefault: Bool
   let syncGlobalLanguageMode: Bool
+  let initialPurchaseState: MobilePurchaseState?
 
   init(
     store: PurePTStore,
@@ -45,7 +48,8 @@ struct MobileAppEnvironment: Sendable {
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus,
     usesStubBackendByDefault: Bool,
-    syncGlobalLanguageMode: Bool = false
+    syncGlobalLanguageMode: Bool = false,
+    initialPurchaseState: MobilePurchaseState? = nil
   ) {
     self.store = store
     self.backendFactory = backendFactory
@@ -54,6 +58,7 @@ struct MobileAppEnvironment: Sendable {
     self.resourceChecker = resourceChecker
     self.usesStubBackendByDefault = usesStubBackendByDefault
     self.syncGlobalLanguageMode = syncGlobalLanguageMode
+    self.initialPurchaseState = initialPurchaseState
   }
 
   /// Builds a `SingleServerProfileController` wired to this environment's store and transports.
@@ -74,15 +79,35 @@ struct MobileAppEnvironment: Sendable {
     )
   }
 
+  /// Builds a `FleetMonitor` wired to this environment's backend factory or live transport.
+  func makeFleetMonitor(
+    requestTimeout: TimeInterval = FleetMonitor.defaultRequestTimeout
+  ) -> FleetMonitor {
+    if usesStubBackendByDefault {
+      let customBackendFactory = backendFactory
+      return FleetMonitor(
+        requestTimeout: requestTimeout,
+        backendFactory: { profile, _ in customBackendFactory(profile) }
+      )
+    }
+    return FleetMonitor(
+      transport: FleetMonitor.defaultSession,
+      requestTimeout: requestTimeout
+    )
+  }
+
   /// Builds the live environment, or switches to stub mode when launch flags request it.
   static func live(
     processArguments: [String] = ProcessInfo.processInfo.arguments,
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> MobileAppEnvironment {
+    let proOverride: MobilePurchaseState? =
+      (processArguments.contains(proEntitlementLaunchArgument)
+        || environment[proEntitlementEnvKey] == "1") ? .pro : nil
     if processArguments.contains(stubBackendLaunchArgument)
       || environment[stubBackendEnvKey] == "1"
     {
-      return .stub()
+      return .stub(initialPurchaseState: proOverride)
     }
     return MobileAppEnvironment(
       store: PurePTStore(userDefaults: .standard, credentialStore: KeychainCredentialStore()),
@@ -91,7 +116,8 @@ struct MobileAppEnvironment: Sendable {
       localNetworkProber: SystemLocalNetworkPermissionProber(),
       resourceChecker: MobileCoreResourceStatus.checkLive,
       usesStubBackendByDefault: false,
-      syncGlobalLanguageMode: true
+      syncGlobalLanguageMode: true,
+      initialPurchaseState: proOverride
     )
   }
 
@@ -104,7 +130,8 @@ struct MobileAppEnvironment: Sendable {
     ),
     localNetworkProber: any LocalNetworkPermissionProbing = SystemLocalNetworkPermissionProber(),
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus =
-      MobileCoreResourceStatus.checkLive
+      MobileCoreResourceStatus.checkLive,
+    initialPurchaseState: MobilePurchaseState? = nil
   ) -> MobileAppEnvironment {
     MobileAppEnvironment(
       store: store,
@@ -113,7 +140,8 @@ struct MobileAppEnvironment: Sendable {
       localNetworkProber: localNetworkProber,
       resourceChecker: resourceChecker,
       usesStubBackendByDefault: true,
-      syncGlobalLanguageMode: false
+      syncGlobalLanguageMode: false,
+      initialPurchaseState: initialPurchaseState
     )
   }
 }

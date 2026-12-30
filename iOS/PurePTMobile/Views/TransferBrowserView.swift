@@ -7,6 +7,8 @@ private struct TransferStatusBar: View {
 
   let browser: RemoteTransferBrowser
   let ptSafeAssessment: PTSafeModeAssessment
+  let activeServerName: String?
+  let activeServerBadge: String?
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 5)) { context in
@@ -18,6 +20,20 @@ private struct TransferStatusBar: View {
         }
         freshnessBadge(now: context.date)
           .layoutPriority(1)
+        if let activeServerName, !activeServerName.isEmpty {
+          HStack(spacing: 4) {
+            Text(activeServerName)
+              .lineLimit(1)
+            if let activeServerBadge {
+              Text(activeServerBadge)
+                .font(.caption2.weight(.bold))
+            }
+          }
+          .font(.caption2.weight(.medium))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Color.secondary.opacity(0.14), in: Capsule())
+        }
         Spacer(minLength: 0)
         if !ptSafeAssessment.isVerified {
           ViewThatFits(in: .horizontal) {
@@ -176,7 +192,7 @@ private struct TransferFreshnessHeaderView: View {
 }
 
 /// Searchable, filterable remote transfer browser for iPhone and iPad.
-struct TransferBrowserView: View {
+struct TransferBrowserView<ScopeMenu: View>: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -189,6 +205,34 @@ struct TransferBrowserView: View {
   let onEnforcePTSafeMode: () -> Void
   let canInspectTask: Bool
   let onInspectTask: (TorrentID) -> Void
+  let showsScopeMenu: Bool
+  @ViewBuilder let scopeMenu: () -> ScopeMenu
+
+  init(
+    browser: RemoteTransferBrowser,
+    ptSafeAssessment: PTSafeModeAssessment,
+    onAddServer: @escaping () -> Void,
+    onAddTransfer: @escaping () -> Void,
+    onOpenServerSettings: @escaping () -> Void,
+    onOpenSafety: @escaping () -> Void,
+    onEnforcePTSafeMode: @escaping () -> Void,
+    canInspectTask: Bool,
+    onInspectTask: @escaping (TorrentID) -> Void,
+    showsScopeMenu: Bool = false,
+    @ViewBuilder scopeMenu: @escaping () -> ScopeMenu = { EmptyView() }
+  ) {
+    self.browser = browser
+    self.ptSafeAssessment = ptSafeAssessment
+    self.onAddServer = onAddServer
+    self.onAddTransfer = onAddTransfer
+    self.onOpenServerSettings = onOpenServerSettings
+    self.onOpenSafety = onOpenSafety
+    self.onEnforcePTSafeMode = onEnforcePTSafeMode
+    self.canInspectTask = canInspectTask
+    self.onInspectTask = onInspectTask
+    self.showsScopeMenu = showsScopeMenu
+    self.scopeMenu = scopeMenu
+  }
 
   private var searchBinding: Binding<String> {
     Binding(
@@ -201,7 +245,12 @@ struct TransferBrowserView: View {
     Group {
       if browser.serverProfile != nil {
         VStack(spacing: 0) {
-          TransferStatusBar(browser: browser, ptSafeAssessment: ptSafeAssessment)
+          TransferStatusBar(
+            browser: browser,
+            ptSafeAssessment: ptSafeAssessment,
+            activeServerName: browser.serverProfile?.name,
+            activeServerBadge: browser.serverProfile?.engine.shortBadge
+          )
           List {
             VStack(spacing: 0) {
               TransferFreshnessHeaderView(browser: browser)
@@ -237,14 +286,19 @@ struct TransferBrowserView: View {
           }
         }
         ToolbarItem(placement: .topBarLeading) {
-          Button {
-            Task {
-              await browser.refreshNow(forceFullSync: true)
+          HStack(spacing: 12) {
+            if showsScopeMenu {
+              scopeMenu()
             }
-          } label: {
-            Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
+            Button {
+              Task {
+                await browser.refreshNow(forceFullSync: true)
+              }
+            } label: {
+              Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
+            }
+            .disabled(browser.isRefreshing)
           }
-          .disabled(browser.isRefreshing)
         }
       }
     }
