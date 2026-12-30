@@ -331,10 +331,12 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     if let queryIndex = trimmed.firstIndex(of: "?") {
       pathPart = String(trimmed[..<queryIndex])
       let rawQuery = String(trimmed[trimmed.index(after: queryIndex)...])
-      let query = URLComponents(string: "https://example.invalid/?" + rawQuery)
-      if query?.queryItems?.contains(where: { SensitiveTextRedactor.isSensitiveParamName($0.name) })
-        == true
-      {
+      guard let query = URLComponents(string: "https://example.invalid/?" + rawQuery),
+        let queryItems = query.queryItems
+      else {
+        throw ServerEndpointValidationError.invalidBasePath
+      }
+      if queryItems.contains(where: { SensitiveTextRedactor.isSensitiveParamName($0.name) }) {
         throw ServerEndpointValidationError.embeddedCredentialsNotAllowed
       }
       queryPart = rawQuery.isEmpty ? nil : rawQuery

@@ -305,6 +305,7 @@ struct ServersSettingsTab: View {
   @State private var testSucceeded: Bool?
   @State private var pendingSwitchAction: PendingServerSwitchAction?
   @State private var pendingCredentialConfirmation: PendingCredentialSaveConfirmation?
+  @State private var isConnectExistingSheetPresented = false
 
   private var passwordEditedInDraft: Bool {
     draftProfile.password != passwordAtDraftLoad
@@ -413,6 +414,15 @@ struct ServersSettingsTab: View {
           .accessibilityLabel(L10n.string("Delete Selected Server Profile"))
 
           Spacer()
+
+          Button {
+            isConnectExistingSheetPresented = true
+          } label: {
+            Image(systemName: "square.and.arrow.down")
+          }
+          .buttonStyle(.borderless)
+          .help(L10n.string("Connect to an Existing Server…"))
+          .accessibilityLabel(L10n.string("Connect to an Existing Server…"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -782,6 +792,9 @@ struct ServersSettingsTab: View {
     }
     .onChange(of: hasUnsavedChanges) { _, _ in
       notifyDirtyState()
+    }
+    .sheet(isPresented: $isConnectExistingSheetPresented) {
+      ConnectExistingServerSheet()
     }
     .alert(
       L10n.string("Unsaved Server Changes"),

@@ -715,7 +715,7 @@ public struct MultiServerImportServerProbe: Sendable {
   public let supportedCategories: [TorrentCategory]
   /// Whether `supportedCategories` reflects a live/authoritative fetch.
   public let categoriesLoaded: Bool
-  /// Whether the daemon supports labels/tags (e.g., Transmission v16+ or qBittorrent).
+  /// Whether the daemon supports labels or tags such as Transmission v16+ or qBittorrent.
   public let supportsLabels: Bool
 
   /// Creates a preflight snapshot for one server profile.
