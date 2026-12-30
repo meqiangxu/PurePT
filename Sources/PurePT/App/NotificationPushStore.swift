@@ -33,6 +33,22 @@ final class NotificationPushStore {
     }
   }
 
+  /// Removes per-channel failure, test-result, testing, and revision state for removed channels.
+  func reconcileChannels(keeping validIDs: Set<UUID>) {
+    if pushCredentialFailures.keys.contains(where: { !validIDs.contains($0) }) {
+      pushCredentialFailures = pushCredentialFailures.filter { validIDs.contains($0.key) }
+    }
+    if pushTestResultsByChannelID.keys.contains(where: { !validIDs.contains($0) }) {
+      pushTestResultsByChannelID = pushTestResultsByChannelID.filter { validIDs.contains($0.key) }
+    }
+    if credentialRevisions.keys.contains(where: { !validIDs.contains($0) }) {
+      credentialRevisions = credentialRevisions.filter { validIDs.contains($0.key) }
+    }
+    if pushTestingChannelIDs.contains(where: { !validIDs.contains($0) }) {
+      pushTestingChannelIDs.formIntersection(validIDs)
+    }
+  }
+
   /// Resets server-scoped notification, push, disk-space, and quota-alert state on switch.
   func resetForServerSwitch() {
     notificationTracker.reset()

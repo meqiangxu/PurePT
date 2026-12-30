@@ -2492,4 +2492,212 @@ struct SettingsBackupAppStateTests {
     #expect(!relaunched.restoreSafetyHold.isPushChannelHeld(absentChannel.id))
     #expect(relaunched.restoreSafetyHold.isProfileHeld(remappedDeniedID))
   }
+
+  private func writePushChannelsBackup(
+    _ channels: [PushChannelConfig],
+    to directoryURL: URL,
+    password: String
+  ) throws -> URL {
+    let payload = SettingsBackupPayload(
+      capturedAt: Date(),
+      appVersion: "2.5.0",
+      serverProfiles: [],
+      selectedProfileID: nil,
+      ptSafeModeEnabled: true,
+      hitAndRunPolicy: HitAndRunPolicy(),
+      trackerQuotaAlertPolicy: TrackerQuotaAlertPolicy(),
+      reclaimCriteria: ReclaimCriteria(),
+      confirmBeforeDelete: true,
+      rssFeeds: [],
+      watchFolder: BackupWatchFolderSettings(),
+      notifications: NotificationSettings(),
+      pushNotifications: BackupPushNotificationSettings(isEnabled: true, channels: channels),
+      generalPreferences: BackupGeneralPreferences(),
+      credentialsRequiringReentry: []
+    )
+    let storage = SettingsBackupStorage(directoryURL: directoryURL)
+    _ = try storage.writeAndVerifyGeneration(
+      payload: payload,
+      password: password,
+      iterations: Self.testIterations,
+      verifyRehearsal: true
+    )
+    return try #require(storage.activeArchiveURL())
+  }
+
+  @Test("Restoring a different push channel list clears obsolete recovery state")
+  func restoreRemovingOnlyFailedPushChannelClearsRecoveryState() async throws {
+    let tempDir = try makeTempDir("push-recovery-remove")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "push-recovery-remove")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let channelA = PushChannelConfig(
+      id: UUID(), name: "Channel A", kind: .bark, isEnabled: true
+    )
+    let channelB = PushChannelConfig(
+      id: UUID(), name: "Channel B", kind: .bark, isEnabled: true
+    )
+    let pushSecrets = InMemoryCredentialStore()
+    let expectedSecretsA = PushChannelSecrets(barkDeviceKey: "key-a")
+    func decodedSecrets(for id: UUID) throws -> PushChannelSecrets? {
+      guard let raw = pushSecrets.secretSnapshot()[id.uuidString] else { return nil }
+      return try JSONDecoder().decode(PushChannelSecrets.self, from: Data(raw.utf8))
+    }
+    let state = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: pushSecrets,
+      backupStorage: SettingsBackupStorage(
+        directoryURL: tempDir.appendingPathComponent("live-backups", isDirectory: true)
+      )
+    )
+    defer { state.stopPolling() }
+    await state.waitForInitialRSSLoad()
+
+    try state.savePushChannel(channelA, secrets: PushChannelSecrets(barkDeviceKey: "key-a"))
+    #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
+    let revisionA = UUID()
+    state.notificationsPush.credentialRevisions[channelA.id] = revisionA
+    state.pushTestingChannelIDs.insert(channelA.id)
+
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    pushSecrets.setForcedLoadError(denied, forKey: channelA.id.uuidString)
+    #expect(!state.retryPushChannelCredentialAccess(for: channelA.id))
+    // Restore revision after retryPushChannelCredentialAccess clears it on load error.
+    state.notificationsPush.credentialRevisions[channelA.id] = revisionA
+    #expect(state.pushCredentialFailures[channelA.id]?.kind == .denied)
+    #expect(state.pushTestResultsByChannelID[channelA.id]?.credentialFailure?.kind == .denied)
+    #expect(state.hasKeychainRecoveryIssues)
+    #expect(state.keychainRecoveryIssueCount == 1)
+
+    let archiveURL = try writePushChannelsBackup(
+      [channelB],
+      to: tempDir.appendingPathComponent("backup-b", isDirectory: true),
+      password: "PushPassword#1"
+    )
+    let preview = try await state.previewSettingsRestore(
+      at: archiveURL, password: "PushPassword#1"
+    ).get()
+
+    // Failed restore must leave channel A's recovery state untouched.
+    let failedCommit = await state.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: [],
+      beforeUserDefaultsWriteHook: {
+        throw SettingsBackupError.storageFailed("injected failure")
+      }
+    )
+    if case .success = failedCommit {
+      Issue.record("Expected commitSettingsRestore to fail when write hook throws")
+    }
+    #expect(state.pushCredentialFailures[channelA.id]?.kind == .denied)
+    #expect(state.pushTestResultsByChannelID[channelA.id] != nil)
+    #expect(state.notificationsPush.credentialRevisions[channelA.id] == revisionA)
+    #expect(state.pushTestingChannelIDs.contains(channelA.id))
+
+    // Successful replacement removes channel A and clears its recovery, test, and revision state.
+    _ = try await state.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    #expect(state.pushNotificationSettings.channels.map(\.id) == [channelB.id])
+    #expect(state.pushCredentialFailures.isEmpty)
+    #expect(!state.hasKeychainRecoveryIssues)
+    #expect(state.keychainRecoveryIssueCount == 0)
+    #expect(state.pushTestResultsByChannelID[channelA.id] == nil)
+    #expect(state.notificationsPush.credentialRevisions[channelA.id] == nil)
+    #expect(!state.pushTestingChannelIDs.contains(channelA.id))
+    #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
+
+    state.retryAllKeychainCredentialAccess()
+    #expect(state.pushCredentialFailures.isEmpty)
+    #expect(!state.hasKeychainRecoveryIssues)
+  }
+
+  @Test("Restoring push channels preserves recovery state for surviving channels only")
+  func restoreRetainingFailedPushChannelPreservesItsRecoveryState() async throws {
+    let tempDir = try makeTempDir("push-recovery-retain")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "push-recovery-retain")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let channelA = PushChannelConfig(
+      id: UUID(), name: "Channel A", kind: .bark, isEnabled: true
+    )
+    let channelB = PushChannelConfig(
+      id: UUID(), name: "Channel B", kind: .bark, isEnabled: true
+    )
+    let channelC = PushChannelConfig(
+      id: UUID(), name: "Channel C", kind: .bark, isEnabled: true
+    )
+    let pushSecrets = InMemoryCredentialStore()
+    let expectedSecretsA = PushChannelSecrets(barkDeviceKey: "key-a")
+    let expectedSecretsC = PushChannelSecrets(barkDeviceKey: "key-c")
+    func decodedSecrets(for id: UUID) throws -> PushChannelSecrets? {
+      guard let raw = pushSecrets.secretSnapshot()[id.uuidString] else { return nil }
+      return try JSONDecoder().decode(PushChannelSecrets.self, from: Data(raw.utf8))
+    }
+    let state = AppState(
+      transport: CountingRPCTransport(),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: pushSecrets,
+      backupStorage: SettingsBackupStorage(
+        directoryURL: tempDir.appendingPathComponent("live-backups", isDirectory: true)
+      )
+    )
+    defer { state.stopPolling() }
+    await state.waitForInitialRSSLoad()
+
+    try state.savePushChannel(channelA, secrets: PushChannelSecrets(barkDeviceKey: "key-a"))
+    try state.savePushChannel(channelC, secrets: PushChannelSecrets(barkDeviceKey: "key-c"))
+    let revisionA = UUID()
+    let revisionC = UUID()
+
+    let locked = KeychainCredentialStoreError.unexpectedStatus(errSecInteractionNotAllowed)
+    pushSecrets.setForcedLoadError(locked, forKey: channelA.id.uuidString)
+    pushSecrets.setForcedLoadError(locked, forKey: channelC.id.uuidString)
+    #expect(!state.retryPushChannelCredentialAccess(for: channelA.id))
+    #expect(!state.retryPushChannelCredentialAccess(for: channelC.id))
+    state.notificationsPush.credentialRevisions[channelA.id] = revisionA
+    state.notificationsPush.credentialRevisions[channelC.id] = revisionC
+    #expect(state.keychainRecoveryIssueCount == 2)
+
+    let archiveURL = try writePushChannelsBackup(
+      [channelA, channelB],
+      to: tempDir.appendingPathComponent("backup-ab", isDirectory: true),
+      password: "PushPassword#2"
+    )
+    let preview = try await state.previewSettingsRestore(
+      at: archiveURL, password: "PushPassword#2"
+    ).get()
+    _ = try await state.commitSettingsRestore(
+      preview: preview,
+      conflictChoices: ["pushNotifications": .useBackup],
+      acknowledgedWeakeningIDs: []
+    ).get()
+
+    #expect(state.pushNotificationSettings.channels.map(\.id) == [channelA.id, channelB.id])
+    #expect(state.hasKeychainRecoveryIssues)
+    #expect(state.keychainRecoveryIssueCount == 1)
+    #expect(state.pushCredentialFailures[channelA.id]?.kind == .locked)
+    #expect(state.pushTestResultsByChannelID[channelA.id]?.credentialFailure?.kind == .locked)
+    #expect(state.notificationsPush.credentialRevisions[channelA.id] == revisionA)
+    #expect(state.pushCredentialFailures[channelC.id] == nil)
+    #expect(state.pushTestResultsByChannelID[channelC.id] == nil)
+    #expect(state.notificationsPush.credentialRevisions[channelC.id] == nil)
+    #expect(try decodedSecrets(for: channelA.id) == expectedSecretsA)
+    #expect(try decodedSecrets(for: channelC.id) == expectedSecretsC)
+  }
 }
