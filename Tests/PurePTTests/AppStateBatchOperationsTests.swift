@@ -10,9 +10,11 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
   private var torrentsArrayJSON: [[String: Any]]
   private var sessionRPCVersion: Int
   private var nextSetError: (any Error)?
+  private var nextGetError: (any Error)?
   private var nextRemoveError: (any Error)?
   private var nextAddError: (any Error)?
   private var failSetOnIDs: Set<Int> = []
+  private var onSetLabels: (@Sendable ([Int], [String]) -> Void)?
 
   init(torrentsJSON: String = "[]", rpcVersion: Int = 17) {
     let data = Data(torrentsJSON.utf8)
@@ -31,6 +33,14 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
 
   func setNextSetError(_ error: (any Error)?) {
     lock.withLock { nextSetError = error }
+  }
+
+  func setNextGetError(_ error: (any Error)?) {
+    lock.withLock { nextGetError = error }
+  }
+
+  func setOnSetLabels(_ hook: (@Sendable ([Int], [String]) -> Void)?) {
+    lock.withLock { onSetLabels = hook }
   }
 
   func setNextRemoveError(_ error: (any Error)?) {
@@ -61,6 +71,10 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
 
     let snapshot = lock.withLock {
       recordedCalls.append((method: method, arguments: arguments, host: host))
+      let getErr = nextGetError
+      if method == "torrent-get" {
+        nextGetError = nil
+      }
       let setErr = nextSetError
       if method == "torrent-set" || method == "torrent-set-location" {
         nextSetError = nil
@@ -73,7 +87,10 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
       if method == "torrent-add" {
         nextAddError = nil
       }
-      return (torrentsArrayJSON, sessionRPCVersion, setErr, removeErr, addErr, failSetOnIDs)
+      return (
+        torrentsArrayJSON, sessionRPCVersion, setErr, removeErr, addErr, failSetOnIDs, getErr,
+        onSetLabels
+      )
     }
 
     guard let url = request.url,
@@ -103,9 +120,33 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
       return (try JSONSerialization.data(withJSONObject: json), response)
 
     case "torrent-get":
+      if let err = snapshot.6 {
+        throw err
+      }
+      let filteredTorrents: [[String: Any]]
+      if let rawIDs = arguments["ids"] as? [Any] {
+        var requestedNumeric = Set<Int>()
+        var requestedHashes = Set<String>()
+        for entry in rawIDs {
+          if let num = entry as? Int {
+            requestedNumeric.insert(num)
+          } else if let str = entry as? String {
+            requestedHashes.insert(str.lowercased())
+          }
+        }
+        filteredTorrents = snapshot.0.filter { item in
+          let matchesID = (item["id"] as? Int).map { requestedNumeric.contains($0) } ?? false
+          let matchesHash =
+            (item["hashString"] as? String).map { requestedHashes.contains($0.lowercased()) }
+            ?? false
+          return matchesID || matchesHash
+        }
+      } else {
+        filteredTorrents = snapshot.0
+      }
       let json: [String: Any] = [
         "result": "success",
-        "arguments": ["torrents": snapshot.0],
+        "arguments": ["torrents": filteredTorrents],
       ]
       return (try JSONSerialization.data(withJSONObject: json), response)
 
@@ -118,6 +159,13 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
       {
         let json: [String: Any] = ["result": "simulated rpc error"]
         return (try JSONSerialization.data(withJSONObject: json), response)
+      }
+      if method == "torrent-set",
+        let hook = snapshot.7,
+        let ids = arguments["ids"] as? [Int],
+        let labels = arguments["labels"] as? [String]
+      {
+        hook(ids, labels)
       }
       return (Data(#"{"result":"success","arguments":{}}"#.utf8), response)
 
@@ -705,6 +753,675 @@ struct AppStateBatchOperationsTests {
     #expect(!rawJSON.contains(oldURL))
     #expect(!rawJSON.contains(newURL))
     #expect(!rawJSON.contains("Alpha.Secret"))
+  }
+
+  @Test("Label undo skips external daemon edit without intervening refresh")
+  func labelUndoReadsFreshDaemonLabelsWithoutRefresh() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-fresh-edit")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let initialA = Self.torrentJSON(
+      id: 1, hash: Self.hashA, name: "Alpha", labels: ["movies", "pt"])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(initialA)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: ["movies", "pt"])
+        )
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let preview = appState.prepareLabelUndoPreview(for: record.id) else {
+      Issue.record("Expected undo preview")
+      return
+    }
+    #expect(preview.eligibleItems.count == 1)
+
+    // External edit happens only on the daemon fixture; AppState.torrentsByID still has old B.
+    let externalA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["external"])
+    transport.setTorrentsJSON("[\(externalA)]")
+    transport.resetCalls()
+
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    #expect(!didUndo)
+    #expect(!transport.calls.filter { $0.method == "torrent-get" }.isEmpty)
+    #expect(transport.calls.filter { $0.method == "torrent-set" }.isEmpty)
+    #expect(appState.batchOperationRecords.filter { $0.isUndoRecord }.isEmpty)
+  }
+
+  @Test("Multi-group label undo re-fetches subsequent group changed while first group runs")
+  func multiGroupUndoRefetchesLaterGroupBeforeDispatch() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-multigroup")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let a = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["movies", "pt"])
+    let b = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["tv", "pt"])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(a),\(b)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: ["movies", "pt"])
+        ),
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashB),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["tv"], target: ["tv", "pt"])
+        ),
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let preview = appState.prepareLabelUndoPreview(for: record.id) else {
+      Issue.record("Expected undo preview")
+      return
+    }
+    #expect(preview.eligibleItems.count == 2)
+
+    // While group 1 (id 1) is dispatched, another client edits group 2 (id 2) externally.
+    let updatedA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["movies"])
+    let externalB = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["external"])
+    transport.setOnSetLabels { [weak transport] ids, _ in
+      if ids == [1] {
+        transport?.setTorrentsJSON("[\(updatedA),\(externalB)]")
+      }
+    }
+    transport.resetCalls()
+
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    #expect(!didUndo)
+
+    let setCalls = transport.calls.filter { $0.method == "torrent-set" }
+    #expect(setCalls.count == 1)
+    #expect(setCalls.first?.arguments["ids"] as? [Int] == [1])
+    #expect(setCalls.first?.arguments["labels"] as? [String] == ["movies"])
+
+    let updatedOriginal = appState.batchOperationRecords.first { $0.id == record.id }
+    #expect(updatedOriginal?.items[0].isUndone == true)
+    #expect(updatedOriginal?.items[1].isUndone == false)
+
+    let undoRecord = appState.batchOperationRecords.first { $0.isUndoRecord }
+    #expect(undoRecord?.items[0].status == .confirmed)
+    #expect(undoRecord?.items[1].status == .skipped)
+    #expect(undoRecord?.items[1].failureCategory == .staleTarget)
+  }
+
+  @Test("Label undo skips missing, duplicate, label-omitted, and unreadable daemon responses")
+  func labelUndoSkipsMissingDuplicateAndUnverifiableResponses() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-unverifiable")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let a = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let b = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["tv", "pt"])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(a),\(b)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+
+    let recordA = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: [])
+        )
+      ]
+    )
+    let recordB = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashB),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["tv"], target: ["tv", "pt"])
+        )
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(recordA, now: Date())
+    try appState.batchOperationLogStore.recordIntent(recordB, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let previewA = appState.prepareLabelUndoPreview(for: recordA.id),
+      let previewB = appState.prepareLabelUndoPreview(for: recordB.id)
+    else {
+      Issue.record("Expected previews")
+      return
+    }
+
+    // 1. Omitted `labels` field must NOT match target [] as empty labels.
+    let omittedLabelsA = """
+      {
+        "id": 1,
+        "hashString": "\(Self.hashA)",
+        "name": "Alpha",
+        "status": 6,
+        "totalSize": 2048,
+        "percentDone": 1.0,
+        "sizeWhenDone": 2048,
+        "leftUntilDone": 0,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "uploadRatio": 1.0,
+        "uploadedEver": 2048,
+        "downloadedEver": 2048,
+        "eta": -1,
+        "downloadDir": "/downloads",
+        "error": 0,
+        "errorString": "",
+        "addedDate": 1700000000,
+        "activityDate": 1700000100,
+        "queuePosition": 0,
+        "trackerStats": []
+      }
+      """
+    transport.setTorrentsJSON("[\(omittedLabelsA),\(b)]")
+    transport.resetCalls()
+    #expect(await appState.applyLabelUndo(preview: previewA) == false)
+    #expect(transport.calls.filter { $0.method == "torrent-set" }.isEmpty)
+
+    // 2. Missing hash on daemon must skip without writing.
+    transport.setTorrentsJSON("[\(b)]")
+    transport.resetCalls()
+    #expect(await appState.applyLabelUndo(preview: previewA) == false)
+    #expect(transport.calls.filter { $0.method == "torrent-set" }.isEmpty)
+
+    // 3. Duplicate hash response on daemon must skip without writing.
+    transport.setTorrentsJSON("[\(b),\(b)]")
+    transport.resetCalls()
+    #expect(await appState.applyLabelUndo(preview: previewB) == false)
+    #expect(transport.calls.filter { $0.method == "torrent-set" }.isEmpty)
+
+    // 4. Transport read failure must skip without falling back to torrentsByID.
+    transport.setTorrentsJSON("[\(b)]")
+    transport.setNextGetError(URLError(.timedOut))
+    transport.resetCalls()
+    #expect(await appState.applyLabelUndo(preview: previewB) == false)
+    #expect(transport.calls.filter { $0.method == "torrent-set" }.isEmpty)
+  }
+
+  @Test("Multi-group undo skips group 2 when group 2 read fails or goes missing in flight")
+  func multiGroupUndoSkipsUnverifiableSecondGroup() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-mg-read-fail")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let a = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["movies", "pt"])
+    let b = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["tv", "pt"])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(a),\(b)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: ["movies", "pt"])
+        ),
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashB),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["tv"], target: ["tv", "pt"])
+        ),
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let preview = appState.prepareLabelUndoPreview(for: record.id) else {
+      Issue.record("Expected undo preview")
+      return
+    }
+
+    transport.setOnSetLabels { [weak transport] ids, _ in
+      if ids == [1] {
+        transport?.setNextGetError(URLError(.timedOut))
+      }
+    }
+    transport.resetCalls()
+
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    #expect(!didUndo)
+
+    let setCalls = transport.calls.filter { $0.method == "torrent-set" }
+    #expect(setCalls.count == 1)
+    #expect(setCalls.first?.arguments["ids"] as? [Int] == [1])
+
+    let undoRecord = appState.batchOperationRecords.first { $0.isUndoRecord }
+    #expect(undoRecord?.items[0].status == .confirmed)
+    #expect(undoRecord?.items[1].status == .skipped)
+    #expect(undoRecord?.items[1].failureCategory == .unverifiedTarget)
+  }
+
+  @Test("Partial initialFetch skip records skipped items and returns false")
+  func partialInitialFetchSkipRecordsSkippedAndReturnsFalse() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-partial-init")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let a = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["movies", "pt"])
+    let b = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["tv", "pt"])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(a),\(b)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: ["movies", "pt"])
+        ),
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashB),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["tv"], target: ["tv", "pt"])
+        ),
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let preview = appState.prepareLabelUndoPreview(for: record.id) else {
+      Issue.record("Expected undo preview")
+      return
+    }
+    #expect(preview.eligibleItems.count == 2)
+
+    // External edit changes only hashB in daemon fixture with no intervening refresh.
+    let externalB = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["external"])
+    transport.setTorrentsJSON("[\(a),\(externalB)]")
+    transport.resetCalls()
+
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    #expect(!didUndo)
+
+    let setCalls = transport.calls.filter { $0.method == "torrent-set" }
+    #expect(setCalls.count == 1)
+    #expect(setCalls.first?.arguments["ids"] as? [Int] == [1])
+    #expect(setCalls.first?.arguments["labels"] as? [String] == ["movies"])
+
+    let updatedOriginal = appState.batchOperationRecords.first { $0.id == record.id }
+    #expect(updatedOriginal?.items[0].isUndone == true)
+    #expect(updatedOriginal?.items[1].isUndone == false)
+
+    let undoRecord = appState.batchOperationRecords.first { $0.isUndoRecord }
+    #expect(undoRecord?.items.count == 2)
+    let confirmedItem = undoRecord?.items.first { $0.torrentID == TorrentID(Self.hashA) }
+    let skippedItem = undoRecord?.items.first { $0.torrentID == TorrentID(Self.hashB) }
+    #expect(confirmedItem?.status == .confirmed)
+    #expect(skippedItem?.status == .skipped)
+    #expect(skippedItem?.failureCategory == .staleTarget)
+  }
+
+  @Test("qBittorrent undo removes exact fresh tag even with stale cache and syncGeneration bump")
+  func qBittorrentUndoIgnoresStaleCacheAndHandlesSyncGenerationBump() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-qbit-stale")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/",
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = QBitUndoMockTransport(
+      hash: Self.hashA,
+      mainDataTags: "movies, PT",
+      infoTagsSequence: ["movies, PT", "movies, PT"]
+    )
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+    #expect(appState.connectionState.isConnected)
+    #expect(appState.hasCompletedFullTorrentSync)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: ["movies", "PT"])
+        )
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let preview = appState.prepareLabelUndoPreview(for: record.id) else {
+      Issue.record("Expected undo preview")
+      return
+    }
+    #expect(preview.eligibleItems.count == 1)
+
+    // Make backend cache stale (missing "pt") without updating AppState preview,
+    // and trigger a concurrent sync/maindata tick during the first torrents/info fetch.
+    transport.setMainDataTags("movies")
+    await appState.refresh(forceSessionFetch: false)
+    transport.resetRecordedRequests()
+    transport.setOnInfoRequest { [weak appState] callIndex in
+      guard callIndex == 1, let appState else { return }
+      await appState.refresh(forceSessionFetch: false)
+    }
+
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    #expect(didUndo)
+
+    let syncCalls = transport.recordedRequests.filter { $0.path.hasSuffix("/sync/maindata") }
+    #expect(!syncCalls.isEmpty)
+    let removeCalls = transport.recordedRequests.filter {
+      $0.path.hasSuffix("/torrents/removeTags")
+    }
+    #expect(removeCalls.count == 1)
+    #expect(removeCalls.first?.body.contains("tags=PT") == true)
+
+    let undoRecord = appState.batchOperationRecords.first { $0.isUndoRecord }
+    #expect(undoRecord?.items.first?.status == .confirmed)
+    let updatedOriginal = appState.batchOperationRecords.first { $0.id == record.id }
+    #expect(updatedOriginal?.items.first?.isUndone == true)
+  }
+
+  @Test("qBittorrent undo fails closed if tags diverge between preflight read and write read")
+  func qBittorrentUndoFailsClosedOnMidWriteDivergence() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-qbit-diverge")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/",
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = QBitUndoMockTransport(
+      hash: Self.hashA,
+      mainDataTags: "movies, pt",
+      infoTagsSequence: ["movies, pt", "external"]
+    )
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .confirmed,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: ["movies", "pt"])
+        )
+      ]
+    )
+    try appState.batchOperationLogStore.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    guard let preview = appState.prepareLabelUndoPreview(for: record.id) else {
+      Issue.record("Expected undo preview")
+      return
+    }
+    transport.resetRecordedRequests()
+
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    #expect(!didUndo)
+    #expect(transport.recordedRequests.filter { $0.path.hasSuffix("/torrents/removeTags") }.isEmpty)
+    #expect(transport.recordedRequests.filter { $0.path.hasSuffix("/torrents/addTags") }.isEmpty)
+
+    let undoRecord = appState.batchOperationRecords.first { $0.isUndoRecord }
+    #expect(undoRecord?.items.first?.status == .skipped)
+    #expect(undoRecord?.items.first?.failureCategory == .staleTarget)
+    let updatedOriginal = appState.batchOperationRecords.first { $0.id == record.id }
+    #expect(updatedOriginal?.items.first?.isUndone == false)
+  }
+}
+
+private final class QBitUndoMockTransport: RPCTransport, @unchecked Sendable {
+  struct RecordedRequest: Sendable {
+    let path: String
+    let body: String
+  }
+
+  private let lock = NSLock()
+  private let hash: String
+  private var mainDataTags: String
+  private var infoTagsSequence: [String]
+  private var infoCallCount = 0
+  private var rid = 1
+  private var requests: [RecordedRequest] = []
+  private var onInfoRequest: (@Sendable (Int) async -> Void)?
+
+  init(hash: String, mainDataTags: String, infoTagsSequence: [String]) {
+    self.hash = hash
+    self.mainDataTags = mainDataTags
+    self.infoTagsSequence = infoTagsSequence
+  }
+
+  var recordedRequests: [RecordedRequest] {
+    lock.withLock { requests }
+  }
+
+  func resetRecordedRequests() {
+    lock.withLock {
+      requests.removeAll()
+      infoCallCount = 0
+    }
+  }
+
+  func setMainDataTags(_ tags: String) {
+    lock.withLock { mainDataTags = tags }
+  }
+
+  func setOnInfoRequest(_ hook: (@Sendable (Int) async -> Void)?) {
+    lock.withLock { onInfoRequest = hook }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let path = request.url?.path ?? ""
+    let bodyString = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+
+    let snapshot = lock.withLock {
+      () -> (String, String, Int, Int, (@Sendable (Int) async -> Void)?) in
+      requests.append(RecordedRequest(path: path, body: bodyString))
+      var currentInfoTags = infoTagsSequence.last ?? mainDataTags
+      var callIdx = 0
+      var hook: (@Sendable (Int) async -> Void)?
+      if path.hasSuffix("/torrents/info") {
+        callIdx = infoCallCount + 1
+        infoCallCount = callIdx
+        if callIdx - 1 < infoTagsSequence.count {
+          currentInfoTags = infoTagsSequence[callIdx - 1]
+        }
+        hook = onInfoRequest
+      }
+      var currentRid = rid
+      if path.hasSuffix("/sync/maindata") {
+        rid += 1
+        currentRid = rid
+      }
+      return (mainDataTags, currentInfoTags, callIdx, currentRid, hook)
+    }
+
+    if let hook = snapshot.4 {
+      await hook(snapshot.2)
+    }
+
+    let headers: [String: String]?
+    let payload: String
+    if path.hasSuffix("/auth/login") {
+      headers = ["Set-Cookie": "SID=test-sid; Path=/; HttpOnly"]
+      payload = "Ok."
+    } else if path.hasSuffix("/app/webapiVersion") {
+      headers = nil
+      payload = "2.9.3"
+    } else if path.hasSuffix("/app/version") {
+      headers = nil
+      payload = "v4.6.7"
+    } else if path.hasSuffix("/transfer/speedLimitsMode") {
+      headers = nil
+      payload = "0"
+    } else if path.hasSuffix("/transfer/info") {
+      headers = nil
+      payload = #"{"dl_info_speed":0,"up_info_speed":0,"dl_info_data":0,"up_info_data":0}"#
+    } else if path.hasSuffix("/app/preferences") {
+      headers = nil
+      payload = #"{"dht":false,"pex":false,"lsd":false,"save_path":"/downloads"}"#
+    } else if path.hasSuffix("/sync/maindata") {
+      headers = nil
+      let isFullUpdate = (snapshot.3 <= 2)
+      let torrentsSection =
+        isFullUpdate
+        ? """
+        "torrents": {
+          "\(hash)": {
+            "name": "Alpha",
+            "tags": "\(snapshot.0)",
+            "state": "stalledUP",
+            "progress": 1
+          }
+        }
+        """
+        : """
+        "torrents": {
+          "\(hash)": {
+            "tags": "\(snapshot.0)"
+          }
+        }
+        """
+      payload = """
+        {
+          "rid": \(snapshot.3),
+          "full_update": \(isFullUpdate ? "true" : "false"),
+          \(torrentsSection)
+        }
+        """
+    } else if path.hasSuffix("/torrents/info") {
+      headers = nil
+      payload = """
+        [
+          {
+            "hash": "\(hash)",
+            "name": "Alpha",
+            "tags": "\(snapshot.1)",
+            "state": "stalledUP",
+            "progress": 1
+          }
+        ]
+        """
+    } else {
+      headers = nil
+      payload = ""
+    }
+
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (Data(payload.utf8), response)
   }
 }
 

@@ -152,4 +152,49 @@ extension QBittorrentBackend {
     }
     return allPatches
   }
+
+  /// Fetches fresh `torrents/info` label snapshots for `ids` without extra tracker requests.
+  func fetchFreshTorrentsForLabels(ids: [TorrentID]) async throws -> [Torrent] {
+    guard !ids.isEmpty else { return [] }
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let expectedSyncGen = cache.syncGeneration
+    let patches = try await fetchTorrentInfoPatches(
+      hashes: ids.map(\.rawValue),
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen,
+      observeShareLimits: false
+    )
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    var patchCountsByHash: [String: Int] = [:]
+    var results: [Torrent] = []
+    results.reserveCapacity(patches.count)
+    var entries: [(hash: String, rawTags: String?)] = []
+    entries.reserveCapacity(patches.count)
+
+    for patch in patches {
+      let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      guard !hash.isEmpty else { continue }
+      patchCountsByHash[hash, default: 0] += 1
+      let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+      var torrent = snapshot.toTorrent()
+      torrent.telemetry.labels = (patch.tags != nil)
+      results.append(torrent)
+      entries.append((hash: hash, rawTags: patch.tags))
+    }
+
+    if cache.syncGeneration == expectedSyncGen {
+      for entry in entries where patchCountsByHash[entry.hash] == 1 {
+        if let rawTags = entry.rawTags {
+          cache.torrentsByHash[entry.hash]?.tags = rawTags
+        }
+      }
+    }
+    return results
+  }
 }

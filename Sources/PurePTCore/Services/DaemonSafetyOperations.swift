@@ -341,6 +341,55 @@ public enum DaemonSafetyOperations: Sendable {
     }
   }
 
+  /// Fetches fresh daemon torrents for label verification without using cached qBittorrent tags.
+  public static func fetchFreshTorrentsForLabels(
+    ids: [TorrentID],
+    using backend: any TorrentBackend
+  ) async throws -> [Torrent] {
+    guard !ids.isEmpty else { return [] }
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.fetchFreshTorrentsForLabels(ids: ids)
+    }
+    return try await backend.getTorrents(ids: ids)
+  }
+
+  /// Replaces labels using fresh daemon tag state for qBittorrent undo writes.
+  public static func replaceVerifiedLabels(
+    expectedLabelsByID: [TorrentID: [String]],
+    newLabels: [String],
+    using backend: any TorrentBackend
+  ) async throws -> VerifiedLabelReplacementResult {
+    let ids = expectedLabelsByID.keys.sorted()
+    guard !ids.isEmpty else {
+      return VerifiedLabelReplacementResult(appliedIDs: [], skippedByID: [:])
+    }
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.replaceVerifiedLabels(
+        expectedLabelsByID: expectedLabelsByID,
+        newLabels: newLabels
+      )
+    }
+    try await backend.setTorrentLabels(ids: ids, labels: newLabels)
+    return VerifiedLabelReplacementResult(appliedIDs: ids, skippedByID: [:])
+  }
+
+  /// Result of a verified label replacement write against fresh daemon tags.
+  public struct VerifiedLabelReplacementResult: Sendable {
+    /// Torrent identifiers that were verified and updated.
+    public let appliedIDs: [TorrentID]
+    /// Torrent identifiers skipped before writing with failure categories.
+    public let skippedByID: [TorrentID: BatchFailureCategory]
+
+    /// Creates a verified label replacement result.
+    public init(
+      appliedIDs: [TorrentID],
+      skippedByID: [TorrentID: BatchFailureCategory]
+    ) {
+      self.appliedIDs = appliedIDs
+      self.skippedByID = skippedByID
+    }
+  }
+
   /// Partitions `targets` into pausable, already-paused, and H&R-blocked torrents.
   public static func partitionForPause(
     targets: [Torrent],

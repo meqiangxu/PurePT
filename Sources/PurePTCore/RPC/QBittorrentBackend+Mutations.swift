@@ -868,6 +868,115 @@ extension QBittorrentBackend {
     }
   }
 
+  /// Replaces labels using fresh `torrents/info` tags instead of cached state.
+  func replaceVerifiedLabels(
+    expectedLabelsByID: [TorrentID: [String]],
+    newLabels: [String]
+  ) async throws -> DaemonSafetyOperations.VerifiedLabelReplacementResult {
+    let ids = expectedLabelsByID.keys.sorted()
+    guard !ids.isEmpty else {
+      return DaemonSafetyOperations.VerifiedLabelReplacementResult(appliedIDs: [], skippedByID: [:])
+    }
+    let targetLabels = Set(try Self.validateOutgoingLabels(newLabels))
+
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let expectedSyncGen = cache.syncGeneration
+
+    let patches = try await fetchTorrentInfoPatches(
+      hashes: ids.map(\.rawValue),
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen,
+      observeShareLimits: false
+    )
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+
+    var countsByHash: [String: Int] = [:]
+    var rawTagsByHash: [String: String?] = [:]
+    for patch in patches {
+      let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      guard !hash.isEmpty else { continue }
+      countsByHash[hash, default: 0] += 1
+      rawTagsByHash[hash] = patch.tags
+    }
+
+    var appliedIDs: [TorrentID] = []
+    var skippedByID: [TorrentID: BatchFailureCategory] = [:]
+    var allExisting = Set<String>()
+
+    for id in ids {
+      guard let count = countsByHash[id.rawValue], count > 0 else {
+        skippedByID[id] = .missingItem
+        continue
+      }
+      guard count == 1, let rawTagsEntry = rawTagsByHash[id.rawValue], let rawTags = rawTagsEntry
+      else {
+        skippedByID[id] = .unverifiedTarget
+        continue
+      }
+      let rawTagList =
+        rawTags
+        .split(separator: ",")
+        .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+      let normalizedCurrent = TorrentLabelUtility.normalizeList(rawTagList)
+      let normalizedExpected = TorrentLabelUtility.normalizeList(expectedLabelsByID[id] ?? [])
+      guard normalizedCurrent == normalizedExpected else {
+        skippedByID[id] = .staleTarget
+        continue
+      }
+      appliedIDs.append(id)
+      allExisting.formUnion(rawTagList)
+    }
+
+    guard !appliedIDs.isEmpty else {
+      return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+        appliedIDs: [],
+        skippedByID: skippedByID
+      )
+    }
+
+    let toRemove = allExisting.subtracting(targetLabels).sorted()
+    let toAdd = targetLabels.sorted()
+    let hashes = joinHashes(appliedIDs)
+
+    if !toRemove.isEmpty {
+      _ = try await postForm(
+        endpoint: "torrents/removeTags",
+        fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+    }
+    if !toAdd.isEmpty {
+      _ = try await postForm(
+        endpoint: "torrents/addTags",
+        fields: [("hashes", hashes), ("tags", toAdd.joined(separator: ","))],
+        expectedEpoch: expectedEpoch,
+        expectedCacheResetGeneration: expectedResetGen
+      )
+    }
+
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    if cache.syncGeneration == expectedSyncGen {
+      let joinedTags = toAdd.joined(separator: ", ")
+      for id in appliedIDs {
+        cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+      }
+    }
+    return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+      appliedIDs: appliedIDs,
+      skippedByID: skippedByID
+    )
+  }
+
   private static func validateOutgoingLabels(_ labels: [String]) throws -> [String] {
     var seenKeys = Set<String>()
     var normalized: [String] = []
