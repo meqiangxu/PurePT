@@ -103,18 +103,22 @@ public struct MultiServerImportDependencies: Sendable {
   public let nowProvider: @Sendable () -> Date
   /// Optional hook invoked immediately before each server's `addTorrent` RPC dispatch.
   public let beforeAddDispatch: (@Sendable (UUID) async -> Void)?
+  /// Optional live reader returning the current PT Safe Mode policy setting.
+  public let isPTSafeModeEnabled: (@Sendable () async -> Bool)?
 
   /// Creates execution dependencies.
   public init(
     resolveServer: @escaping @Sendable (UUID) async -> MultiServerImportResolvedServer?,
     logStore: any BatchOperationLogStoring,
     nowProvider: @escaping @Sendable () -> Date = { Date() },
-    beforeAddDispatch: (@Sendable (UUID) async -> Void)? = nil
+    beforeAddDispatch: (@Sendable (UUID) async -> Void)? = nil,
+    isPTSafeModeEnabled: (@Sendable () async -> Bool)? = nil
   ) {
     self.resolveServer = resolveServer
     self.logStore = logStore
     self.nowProvider = nowProvider
     self.beforeAddDispatch = beforeAddDispatch
+    self.isPTSafeModeEnabled = isPTSafeModeEnabled
   }
 }
 
@@ -951,7 +955,14 @@ public enum MultiServerImportCoordinator: Sendable {
     }
 
     // Independent PT Safe Mode verification before dispatching any unpaused add.
-    let ptSafeRequired = config.ptSafeModeEnabled && !target.proposedPaused
+    let isPTSafeModeRequired: @Sendable () async -> Bool = {
+      guard !target.proposedPaused else { return false }
+      if let provider = dependencies.isPTSafeModeEnabled {
+        return await provider()
+      }
+      return config.ptSafeModeEnabled
+    }
+    let ptSafeRequired = await isPTSafeModeRequired()
     if ptSafeRequired {
       do {
         let session = try await BackendProfileBinding.withBinding(binding) {
@@ -961,13 +972,6 @@ public enum MultiServerImportCoordinator: Sendable {
           return try await backend.getSession()
         }
         guard session.isPTSafe else {
-          let detail =
-            session.unsafeProtocols.isEmpty
-            ? L10n.string("PT Safe Mode could not be verified.")
-            : L10n.format(
-              "PT Safe Mode could not disable %@",
-              session.unsafeProtocols.joined(separator: ", ")
-            )
           return MultiServerImportTargetOutcome(
             serverID: target.serverID,
             serverName: live.profile.name,
@@ -975,7 +979,7 @@ public enum MultiServerImportCoordinator: Sendable {
             recordID: nil,
             status: .failed,
             failureCategory: .ptSafeBlocked,
-            redactedMessage: detail,
+            redactedMessage: ptSafeBlockedMessage(unsafeProtocols: session.unsafeProtocols),
             submissionAttemptCount: 0
           )
         }
@@ -1067,7 +1071,11 @@ public enum MultiServerImportCoordinator: Sendable {
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
     let pendingLabels = supportsLabelsOnAdd ? [] : normalizedLabels
     let addCategory = target.supportsCategories ? target.effectiveCategory : nil
+    let verifiedPTSafe = verifiedSession?.isPTSafe == true
+    let unsafeProtocols = verifiedSession?.unsafeProtocols ?? []
+    let ptSafeLatch = PTSafeCheckLatch()
     let submissionGuard: TorrentAddCheck = {
+      if ptSafeLatch.isRejected { return false }
       guard !Task.isCancelled else { return false }
       guard let currentLive = await dependencies.resolveServer(target.serverID),
         !currentLive.isHeld,
@@ -1086,6 +1094,10 @@ public enum MultiServerImportCoordinator: Sendable {
       else {
         return false
       }
+      if !verifiedPTSafe, await isPTSafeModeRequired() {
+        ptSafeLatch.markRejected()
+        return false
+      }
       return true
     }
 
@@ -1094,16 +1106,23 @@ public enum MultiServerImportCoordinator: Sendable {
     }
 
     guard await submissionGuard() else {
-      let category: BatchFailureCategory = Task.isCancelled ? .cancelled : .staleTarget
+      let blockedByPTSafe = ptSafeLatch.isRejected
+      let status: BatchOutcomeStatus = blockedByPTSafe ? .failed : .skipped
+      let category: BatchFailureCategory =
+        blockedByPTSafe
+        ? .ptSafeBlocked
+        : (Task.isCancelled ? .cancelled : .staleTarget)
       let detail =
-        Task.isCancelled
-        ? L10n.string("Cancelled before submitting.")
-        : L10n.string("Server configuration changed during review. Re-run checks.")
-      updateLogItem(
+        blockedByPTSafe
+        ? ptSafeBlockedMessage(unsafeProtocols: unsafeProtocols)
+        : (Task.isCancelled
+          ? L10n.string("Cancelled before submitting.")
+          : L10n.string("Server configuration changed during review. Re-run checks."))
+      let logged = updateLogItem(
         store: dependencies.logStore,
         recordID: record.id,
         itemID: intentItem.id,
-        status: .skipped,
+        status: status,
         failureCategory: category,
         resolvedTorrentID: nil,
         now: dependencies.nowProvider()
@@ -1113,8 +1132,8 @@ public enum MultiServerImportCoordinator: Sendable {
         serverName: live.profile.name,
         displayAddress: live.profile.activeDisplayAddress,
         recordID: record.id,
-        status: .skipped,
-        failureCategory: category,
+        status: logged ? status : .unknown,
+        failureCategory: logged ? category : .loggingFailed,
         redactedMessage: detail,
         submissionAttemptCount: 0
       )
@@ -1149,7 +1168,70 @@ public enum MultiServerImportCoordinator: Sendable {
           }
         }
       }
+    } catch let postAddError as PostAddOperationBlockedError {
+      let category: BatchFailureCategory =
+        ptSafeLatch.isRejected ? .ptSafeBlocked : .profileChanged
+      let detail: String
+      if postAddError.fileSelectionApplied {
+        detail =
+          ptSafeLatch.isRejected
+          ? L10n.string("Transfer added paused. Verify PT Safe Mode before starting it.")
+          : (postAddError.errorDescription ?? postAddError.localizedDescription)
+      } else {
+        detail =
+          ptSafeLatch.isRejected
+          ? L10n.format(
+            "Added \"%@\" stopped, but could not apply file selection: %@. "
+              + "Review the torrent's files before starting it.",
+            postAddError.name,
+            ptSafeBlockedMessage(unsafeProtocols: unsafeProtocols)
+          )
+          : (postAddError.errorDescription ?? postAddError.localizedDescription)
+      }
+      let logged = updateLogItem(
+        store: dependencies.logStore,
+        recordID: record.id,
+        itemID: intentItem.id,
+        status: .unknown,
+        failureCategory: category,
+        resolvedTorrentID: postAddError.torrentID,
+        now: dependencies.nowProvider()
+      )
+      return MultiServerImportTargetOutcome(
+        serverID: target.serverID,
+        serverName: live.profile.name,
+        displayAddress: live.profile.activeDisplayAddress,
+        recordID: record.id,
+        status: .unknown,
+        failureCategory: logged ? category : .loggingFailed,
+        redactedMessage: detail,
+        resolvedTorrentID: postAddError.torrentID,
+        submissionAttemptCount: 1
+      )
     } catch {
+      if ptSafeLatch.isRejected,
+        error is CancellationError || (error as? TransmissionRPCError) == .profileChanged
+      {
+        let logged = updateLogItem(
+          store: dependencies.logStore,
+          recordID: record.id,
+          itemID: intentItem.id,
+          status: .failed,
+          failureCategory: .ptSafeBlocked,
+          resolvedTorrentID: nil,
+          now: dependencies.nowProvider()
+        )
+        return MultiServerImportTargetOutcome(
+          serverID: target.serverID,
+          serverName: live.profile.name,
+          displayAddress: live.profile.activeDisplayAddress,
+          recordID: record.id,
+          status: logged ? .failed : .unknown,
+          failureCategory: logged ? .ptSafeBlocked : .loggingFailed,
+          redactedMessage: ptSafeBlockedMessage(unsafeProtocols: unsafeProtocols),
+          submissionAttemptCount: 0
+        )
+      }
       let category = BatchFailureCategory.classify(error: error)
       let status: BatchOutcomeStatus = category.isUncertainAfterDispatch ? .unknown : .failed
       let logged = updateLogItem(
@@ -1256,6 +1338,32 @@ public enum MultiServerImportCoordinator: Sendable {
       wasDuplicate: false,
       submissionAttemptCount: 1
     )
+  }
+
+  private static func ptSafeBlockedMessage(unsafeProtocols: [String]) -> String {
+    unsafeProtocols.isEmpty
+      ? L10n.string("PT Safe Mode could not be verified.")
+      : L10n.format(
+        "PT Safe Mode could not disable %@",
+        unsafeProtocols.joined(separator: ", ")
+      )
+  }
+
+  private final class PTSafeCheckLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didReject = false
+
+    func markRejected() {
+      lock.lock()
+      didReject = true
+      lock.unlock()
+    }
+
+    var isRejected: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return didReject
+    }
   }
 
   @discardableResult
