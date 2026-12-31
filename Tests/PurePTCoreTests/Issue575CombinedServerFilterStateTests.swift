@@ -590,23 +590,16 @@ struct Issue575CombinedServerFilterStateTests {
       "No transfers were reported by %@.",
     ]
     let url = try #require(L10n.catalogURL())
-    let data = try Data(contentsOf: url)
-    let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    let strings = try #require(root["strings"] as? [String: Any])
+    let catalog = try StringCatalog.load(from: url)
 
     for key in keys {
-      let entry = try #require(strings[key] as? [String: Any], "Missing key \(key)")
-      #expect(entry["extractionState"] == nil)
-      let localizations = try #require(entry["localizations"] as? [String: Any])
-      let enEntry = try #require(localizations["en"] as? [String: Any])
-      let enUnit = try #require(enEntry["stringUnit"] as? [String: Any])
-      let enValue = try #require(enUnit["value"] as? String)
+      let entry = try #require(catalog.strings[key], "Missing key \(key)")
+      #expect(entry.extractionState == nil)
+      let enValue = try #require(entry.localizations?["en"]?.stringUnit?.value)
       let enSpecs = StringCatalog.formatSpecifiers(in: enValue)
 
       for locale in ["es", "zh-Hans"] {
-        let locEntry = try #require(localizations[locale] as? [String: Any])
-        let locUnit = try #require(locEntry["stringUnit"] as? [String: Any])
-        let locValue = try #require(locUnit["value"] as? String)
+        let locValue = try #require(entry.localizations?[locale]?.stringUnit?.value)
         #expect(!locValue.isEmpty)
         #expect(StringCatalog.formatSpecifiers(in: locValue) == enSpecs)
       }
