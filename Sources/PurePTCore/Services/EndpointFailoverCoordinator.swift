@@ -499,6 +499,8 @@ public enum EndpointFailoverCoordinator: Sendable {
           )
 
         case .uncertain(let reason):
+          let overlapCount =
+            baselineIdentity?.sampleInfoHashes.intersection(identity.sampleInfoHashes).count ?? 0
           records.append(
             ServerEndpointConnectionRecord(
               endpointID: candidate.endpoint.id,
@@ -518,7 +520,7 @@ public enum EndpointFailoverCoordinator: Sendable {
             candidateVersion: session.version,
             candidateTorrentCount: identity.torrentCount,
             baselineTorrentCount: baselineIdentity?.torrentCount ?? 0,
-            overlappingTorrentCount: 0,
+            overlappingTorrentCount: overlapCount,
             isPTSafe: session.isPTSafe,
             candidateIdentity: identity
           )
