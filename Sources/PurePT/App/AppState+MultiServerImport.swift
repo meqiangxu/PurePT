@@ -706,7 +706,7 @@ extension AppState {
       baselineIdentity: baselineIdentity,
       supportedCategories: categories,
       categoriesLoaded: categoriesLoaded,
-      supportsLabels: session.supportsLabels
+      supportsLabels: profile.engine != .transmission || session.supportsLabels
     )
   }
 }
