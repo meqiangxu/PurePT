@@ -71,6 +71,37 @@ enum ServerEditorPresentation: Identifiable, Equatable {
   }
 }
 
+/// Visual tone for the PT Safe Mode assessment shown in `ServerEditorSheet`.
+enum ServerEditorPTSafeTone: Equatable, Sendable {
+  case verified
+  case warning
+  case unavailable
+}
+
+/// Presentation data mapping a `PTSafeModeAssessment` to the server editor test summary.
+struct ServerEditorPTSafePresentation: Equatable, Sendable {
+  let badgeTitle: String
+  let symbolName: String
+  let tone: ServerEditorPTSafeTone
+  let detailText: String?
+
+  init(assessment: PTSafeModeAssessment) {
+    badgeTitle = assessment.badgeTitle
+    symbolName = assessment.symbolName
+    switch assessment.state {
+    case .verified:
+      tone = .verified
+      detailText = nil
+    case .unsafe:
+      tone = .warning
+      detailText = assessment.explanation
+    case .unavailable:
+      tone = .unavailable
+      detailText = assessment.explanation
+    }
+  }
+}
+
 /// Modal form for adding, testing, editing, or replacing the single configured server.
 struct ServerEditorSheet: View {
   enum Field: Hashable {
@@ -344,6 +375,7 @@ struct ServerEditorSheet: View {
       }
 
       if let testSummary {
+        let ptSafe = ServerEditorPTSafePresentation(assessment: testSummary.ptSafeAssessment)
         VStack(alignment: .leading, spacing: 6) {
           Label(L10n.string("Connection Verified"), systemImage: "checkmark.circle.fill")
             .font(.subheadline.weight(.semibold))
@@ -351,18 +383,17 @@ struct ServerEditorSheet: View {
           LabeledContent(L10n.string("Version"), value: testSummary.daemonVersion)
             .font(.footnote)
           LabeledContent(L10n.string("PT Safe")) {
-            Label(
-              testSummary.isPTSafe ? L10n.string("Yes") : L10n.string("No"),
-              systemImage: testSummary.isPTSafe
-                ? "lock.shield.fill" : "exclamationmark.shield.fill"
-            )
-            .foregroundStyle(
-              testSummary.isPTSafe
-                ? MobileTheme.successForeground.color(for: colorScheme)
-                : MobileTheme.warningForeground.color(for: colorScheme)
-            )
+            Label(ptSafe.badgeTitle, systemImage: ptSafe.symbolName)
+              .foregroundStyle(ptSafeForegroundColor(for: ptSafe.tone))
+              .fixedSize(horizontal: false, vertical: true)
           }
           .font(.footnote)
+          if let detailText = ptSafe.detailText {
+            Text(detailText)
+              .font(.caption)
+              .foregroundStyle(.primary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
           LabeledContent(
             L10n.string("Active Torrents"),
             value: Formatters.count(testSummary.activeTorrentCount)
@@ -390,6 +421,17 @@ struct ServerEditorSheet: View {
           }
         )
       }
+    }
+  }
+
+  private func ptSafeForegroundColor(for tone: ServerEditorPTSafeTone) -> Color {
+    switch tone {
+    case .verified:
+      return MobileTheme.successForeground.color(for: colorScheme)
+    case .warning:
+      return MobileTheme.warningForeground.color(for: colorScheme)
+    case .unavailable:
+      return .secondary
     }
   }
 
