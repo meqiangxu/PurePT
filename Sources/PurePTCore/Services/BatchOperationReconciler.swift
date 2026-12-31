@@ -238,10 +238,15 @@ public struct BatchLabelUndoPreview: Equatable, Identifiable, Sendable {
 /// Pure reconciliation, retry-gating, and P1 label-undo eligibility engine.
 public enum BatchOperationReconciler: Sendable {
   /// Reconciles uncertain items in `record` against live server profile and inventory state.
+  ///
+  /// When `inventoryCapturedAt` is non-nil, cached snapshots not strictly newer than an uncertain
+  /// item's operation timestamp are treated as unavailable so stale caches cannot persist terminal
+  /// outcomes. Pass `nil` only for snapshots fetched directly from the daemon after the operation.
   public static func reconcile(
     record: BatchOperationRecord,
     liveProfile: ServerProfile?,
     liveTorrentsByID: [TorrentID: Torrent]?,
+    inventoryCapturedAt: Date? = nil,
     now: Date = Date()
   ) -> BatchReconciliationReport {
     var updated = record
@@ -264,7 +269,13 @@ public enum BatchOperationReconciler: Sendable {
         outcome = .serverChanged
         proposedStatus = .unknown
         proposedFailure = .profileChanged
-      } else if let liveTorrentsByID {
+      } else if let liveTorrentsByID,
+        Self.inventoryCoversItem(
+          item: item,
+          record: record,
+          inventoryCapturedAt: inventoryCapturedAt
+        )
+      {
         let evaluated = evaluateLiveItem(
           item: item,
           kind: record.kind,
@@ -274,9 +285,19 @@ public enum BatchOperationReconciler: Sendable {
         proposedStatus = evaluated.status
         proposedFailure = evaluated.failure
       } else {
-        outcome = .unavailable
-        proposedStatus = .unknown
-        proposedFailure = item.failureCategory ?? .network
+        // Leave item metadata untouched when no post-operation inventory snapshot is available so
+        // later syncs captured after the operation are not masked by a premature reconcile click.
+        results.append(
+          BatchReconciliationItemResult(
+            id: item.id,
+            torrentID: item.torrentID,
+            previousStatus: item.status,
+            proposedStatus: item.status,
+            proposedFailureCategory: item.failureCategory,
+            outcome: .unavailable
+          )
+        )
+        continue
       }
 
       if item.status != proposedStatus || item.failureCategory != proposedFailure
@@ -388,6 +409,18 @@ public enum BatchOperationReconciler: Sendable {
       createdAt: record.createdAt,
       items: itemPreviews
     )
+  }
+
+  private static func inventoryCoversItem(
+    item: BatchOperationItem,
+    record: BatchOperationRecord,
+    inventoryCapturedAt: Date?
+  ) -> Bool {
+    guard let inventoryCapturedAt else {
+      return true
+    }
+    let requiredTimestamp = max(record.createdAt, item.updatedAt)
+    return inventoryCapturedAt > requiredTimestamp
   }
 
   private static func labelUndoBlockReason(
