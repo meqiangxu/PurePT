@@ -287,11 +287,23 @@ private actor ImportMockBackend: TorrentBackend {
 private final class FailingBatchLogStore: BatchOperationLogStoring, @unchecked Sendable {
   let failOnIntent: Bool
   let failOnUpdate: Bool
+  let failOnIntentAttempt: Int?
+  let failOnUpdateAttempt: Int?
+  private let lock = NSLock()
+  private var intentAttempts = 0
+  private var updateAttempts = 0
   private let inner = InMemoryBatchOperationLogStore()
 
-  init(failOnIntent: Bool = false, failOnUpdate: Bool = false) {
+  init(
+    failOnIntent: Bool = false,
+    failOnUpdate: Bool = false,
+    failOnIntentAttempt: Int? = nil,
+    failOnUpdateAttempt: Int? = nil
+  ) {
     self.failOnIntent = failOnIntent
     self.failOnUpdate = failOnUpdate
+    self.failOnIntentAttempt = failOnIntentAttempt
+    self.failOnUpdateAttempt = failOnUpdateAttempt
   }
 
   func loadAll() -> [BatchOperationRecord] { inner.loadAll() }
@@ -300,7 +312,13 @@ private final class FailingBatchLogStore: BatchOperationLogStoring, @unchecked S
     try inner.updateRetentionPolicy(policy, now: now)
   }
   func recordIntent(_ record: BatchOperationRecord, now: Date) throws {
-    if failOnIntent { throw BatchOperationLogError.writeFailed("disk full") }
+    let attempt = lock.withLock {
+      intentAttempts += 1
+      return intentAttempts
+    }
+    if failOnIntent || failOnIntentAttempt == attempt {
+      throw BatchOperationLogError.writeFailed("disk full")
+    }
     try inner.recordIntent(record, now: now)
   }
   func updateItemStatuses(
@@ -308,7 +326,13 @@ private final class FailingBatchLogStore: BatchOperationLogStoring, @unchecked S
     updates: [UUID: BatchOperationItemUpdate],
     now: Date
   ) throws {
-    if failOnUpdate { throw BatchOperationLogError.writeFailed("disk full") }
+    let attempt = lock.withLock {
+      updateAttempts += 1
+      return updateAttempts
+    }
+    if failOnUpdate || failOnUpdateAttempt == attempt {
+      throw BatchOperationLogError.writeFailed("disk full")
+    }
     try inner.updateItemStatuses(recordID: recordID, updates: updates, now: now)
   }
   func replaceRecord(_ record: BatchOperationRecord, now: Date) throws {
@@ -1230,6 +1254,152 @@ struct Issue340MultiServerImportTests {
     #expect(result2.targetOutcomes[0].status == .unknown)
     #expect(result2.targetOutcomes[0].failureCategory == .loggingFailed)
     #expect(await backend2.addCalls.count == 1)
+  }
+
+  @Test("One-shot logging failure on first import target stops second target (#517)")
+  func oneShotLogFailureStopsRemainingImportTargets() async {
+    let first = Self.makeServer(name: "NAS-1", host: "nas1.lan")
+    let second = Self.makeServer(name: "NAS-2", host: "nas2.lan")
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: .torrentFile(metadata: Self.makeMetadata(), selectedFileIndices: [0, 1]),
+      drafts: [
+        MultiServerImportTargetDraft(serverID: first.id),
+        MultiServerImportTargetDraft(serverID: second.id),
+      ],
+      probesByServerID: [
+        first.id: MultiServerImportServerProbe(
+          profile: first, isAvailable: true, sessionDownloadDir: "/nas1", isPTSafe: true
+        ),
+        second.id: MultiServerImportServerProbe(
+          profile: second, isAvailable: true, sessionDownloadDir: "/nas2", isPTSafe: true
+        ),
+      ],
+      allServers: [first, second],
+      config: MultiServerImportConfig(defaultPaused: true)
+    )
+
+    // Case 1: One-shot post-submit update failure on target 1.
+    let backend1A = ImportMockBackend(profile: first)
+    let backend1B = ImportMockBackend(profile: second)
+    let resolved1 = LockedServerIDList()
+    let failUpdateOnce = FailingBatchLogStore(failOnUpdateAttempt: 1)
+    let result1 = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { serverID in
+          resolved1.append(serverID)
+          if serverID == first.id {
+            return MultiServerImportResolvedServer(
+              profile: first, connectionGeneration: 0, isAvailable: true, backend: backend1A
+            )
+          }
+          return MultiServerImportResolvedServer(
+            profile: second, connectionGeneration: 0, isAvailable: true, backend: backend1B
+          )
+        },
+        logStore: failUpdateOnce
+      )
+    )
+
+    #expect(result1.targetOutcomes.count == 2)
+    #expect(result1.targetOutcomes[0].status == .unknown)
+    #expect(result1.targetOutcomes[0].failureCategory == .loggingFailed)
+    #expect(result1.targetOutcomes[0].submissionAttemptCount == 1)
+    #expect(result1.targetOutcomes[0].recordID != nil)
+    #expect(result1.targetOutcomes[1].status == .failed)
+    #expect(result1.targetOutcomes[1].failureCategory == .loggingFailed)
+    #expect(result1.targetOutcomes[1].submissionAttemptCount == 0)
+    #expect(result1.targetOutcomes[1].recordID == nil)
+    #expect(await backend1A.addCalls.count == 1)
+    #expect(await backend1B.addCalls.isEmpty)
+    #expect(!resolved1.values.contains(second.id))
+
+    // Case 2: One-shot intent failure on target 1.
+    let backend2A = ImportMockBackend(profile: first)
+    let backend2B = ImportMockBackend(profile: second)
+    let resolved2 = LockedServerIDList()
+    let failIntentOnce = FailingBatchLogStore(failOnIntentAttempt: 1)
+    let result2 = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { serverID in
+          resolved2.append(serverID)
+          if serverID == first.id {
+            return MultiServerImportResolvedServer(
+              profile: first, connectionGeneration: 0, isAvailable: true, backend: backend2A
+            )
+          }
+          return MultiServerImportResolvedServer(
+            profile: second, connectionGeneration: 0, isAvailable: true, backend: backend2B
+          )
+        },
+        logStore: failIntentOnce
+      )
+    )
+
+    #expect(result2.targetOutcomes.count == 2)
+    #expect(result2.targetOutcomes[0].status == .failed)
+    #expect(result2.targetOutcomes[0].failureCategory == .loggingFailed)
+    #expect(result2.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(result2.targetOutcomes[0].recordID == nil)
+    #expect(result2.targetOutcomes[1].status == .failed)
+    #expect(result2.targetOutcomes[1].failureCategory == .loggingFailed)
+    #expect(result2.targetOutcomes[1].submissionAttemptCount == 0)
+    #expect(result2.targetOutcomes[1].recordID == nil)
+    #expect(await backend2A.addCalls.isEmpty)
+    #expect(await backend2B.addCalls.isEmpty)
+    #expect(!resolved2.values.contains(second.id))
+
+    // Case 3: Pre-send submissionGuard block with update failure stays `.failed` & stops target 2.
+    let backend3A = ImportMockBackend(profile: first)
+    let backend3B = ImportMockBackend(profile: second)
+    let generationFlipped = LockedFlag()
+    let resolved3 = LockedServerIDList()
+    let failGuardUpdate = FailingBatchLogStore(failOnUpdateAttempt: 1)
+    let result3 = await MultiServerImportCoordinator.execute(
+      plan: plan,
+      config: MultiServerImportConfig(defaultPaused: true),
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { serverID in
+          resolved3.append(serverID)
+          if serverID == first.id {
+            return MultiServerImportResolvedServer(
+              profile: first,
+              connectionGeneration: generationFlipped.value ? 1 : 0,
+              isAvailable: true,
+              backend: backend3A
+            )
+          }
+          return MultiServerImportResolvedServer(
+            profile: second, connectionGeneration: 0, isAvailable: true, backend: backend3B
+          )
+        },
+        logStore: failGuardUpdate,
+        beforeAddDispatch: { serverID in
+          if serverID == first.id {
+            generationFlipped.set(true)
+          }
+        }
+      )
+    )
+
+    #expect(result3.targetOutcomes.count == 2)
+    #expect(result3.targetOutcomes[0].status == .failed)
+    #expect(result3.targetOutcomes[0].failureCategory == .loggingFailed)
+    #expect(result3.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(result3.targetOutcomes[1].status == .failed)
+    #expect(result3.targetOutcomes[1].failureCategory == .loggingFailed)
+    #expect(result3.targetOutcomes[1].submissionAttemptCount == 0)
+    #expect(await backend3A.addCalls.isEmpty)
+    #expect(await backend3B.addCalls.isEmpty)
+    #expect(!resolved3.values.contains(second.id))
+    let records3 = failGuardUpdate.loadAll()
+    #expect(records3.count == 1)
+    #expect(records3[0].needsReconciliation == false)
+    #expect(records3[0].items.first?.status == .failed)
+    #expect(records3[0].items.first?.failureCategory == .loggingFailed)
   }
 
   @Test("Inventory error requires review; mismatched free-space path downgrades to unknown")
@@ -2519,4 +2689,11 @@ private final class LockedFlag: @unchecked Sendable {
   private var state = false
   var value: Bool { lock.withLock { state } }
   func set(_ next: Bool) { lock.withLock { state = next } }
+}
+
+private final class LockedServerIDList: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [UUID] = []
+  var values: [UUID] { lock.withLock { items } }
+  func append(_ id: UUID) { lock.withLock { items.append(id) } }
 }
