@@ -333,6 +333,12 @@ extension AppState {
       || endpointOrCredentialsChanged
     {
       backgroundFleetSnapshots.removeValue(forKey: profileToPersist.id)
+      if profileToPersist.id != selectedProfileID && !profileToPersist.fleetMonitoringEnabled {
+        pendingEndpointConfirmations.removeValue(forKey: profileToPersist.id)
+        fleetBridge.dismissedEndpointConfirmationIDsByProfileID.removeValue(
+          forKey: profileToPersist.id
+        )
+      }
     }
     reconcileFleetMonitor()
     return status

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @testable import PurePT
@@ -3330,6 +3331,624 @@ struct AppStateEndpointFailoverTests {
     #expect(appState.currentBackoffDelay == nil)
     #expect(appState.pollingTask == nil)
     #expect(await vpnSessionGetCount.get() == 2)
+  }
+
+  @Test("Background server switch, confirmation, and dismissal update live Settings state")
+  func backgroundServerSettingsTrackLiveFailoverAndConfirmation() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue532-live-bg-settings"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let lanHost = "lan-532.example.local"
+    let vpnHost = "100.64.0.53"
+    let primaryHash = String(repeating: "1", count: 40)
+    let mismatchHash = String(repeating: "2", count: 40)
+    let lanUp = AppBoolState(true)
+    let vpnMatches = AppBoolState(true)
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "bg-lan", hashes: [primaryHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        let hashes = await vpnMatches.get() ? [primaryHash] : [mismatchHash]
+        return appTransmissionStep(for: request, sessionID: "bg-vpn", hashes: hashes)
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selectedProfile = ServerProfile(
+      id: UUID(uuidString: "53200000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "Selected",
+      host: "selected-532.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let vpnAlt = ServerEndpoint(
+      id: UUID(uuidString: "53200000-0000-0000-0000-000000000012") ?? UUID(),
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let bgProfile = ServerProfile(
+      id: UUID(uuidString: "53200000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "Background",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [selectedProfile, bgProfile]
+    appState.selectedProfileID = selectedProfile.id
+    await appState.fleetMonitor.reconcile(
+      profiles: [bgProfile],
+      selectedProfileID: selectedProfile.id,
+      isRunning: false
+    )
+    defer {
+      Task { await appState.fleetMonitor.stopAll() }
+    }
+
+    // Establish baseline before tracking primary -> VPN switch notifications.
+    let baseline = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(baseline)
+    #expect(appState.activeEndpoint(for: bgProfile).id == bgProfile.primaryEndpoint.id)
+
+    // Track @Observable change notifications for activeEndpoint(for: bgProfile).
+    let activeChanged = AppBoolState(false)
+    let initialActiveID = withObservationTracking {
+      appState.activeEndpoint(for: bgProfile).id
+    } onChange: {
+      Task { await activeChanged.set(true) }
+    }
+    #expect(initialActiveID == bgProfile.primaryEndpoint.id)
+
+    await lanUp.set(false)
+    let switched = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(switched)
+
+    try await waitForCondition(description: "Observation fired on endpoint switch") {
+      await activeChanged.get()
+    }
+    #expect(appState.activeEndpoint(for: bgProfile).id == vpnAlt.id)
+    #expect(appState.activeDisplayAddress(for: bgProfile.id) == vpnAlt.displayAddress)
+    #expect(appState.endpointRecords(for: bgProfile.id)[vpnAlt.id]?.succeeded == true)
+    #expect(bgProfile.activeEndpointID == nil)
+
+    // Subsequent poll on the same VPN endpoint must not re-fire activeEndpoint observation.
+    let redundantChanged = AppBoolState(false)
+    _ = withObservationTracking {
+      appState.activeEndpoint(for: bgProfile).id
+    } onChange: {
+      Task { await redundantChanged.set(true) }
+    }
+    let steady = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(steady)
+    await Task.yield()
+    #expect(await redundantChanged.get() == false)
+
+    // Reset monitor to primary, then deliver a mismatch confirmation while Settings stays open.
+    await lanUp.set(true)
+    await vpnMatches.set(false)
+    await appState.fleetMonitor.reconcile(
+      profiles: [bgProfile],
+      selectedProfileID: selectedProfile.id,
+      isRunning: false,
+      resetProfileIDs: [bgProfile.id]
+    )
+    let resetBaseline = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(resetBaseline)
+    #expect(appState.activeEndpoint(for: bgProfile).id == bgProfile.primaryEndpoint.id)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+
+    await lanUp.set(false)
+    let confirmUpdate = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(confirmUpdate)
+    let pending = try #require(appState.pendingEndpointConfirmation(for: bgProfile.id))
+    #expect(pending.candidateEndpoint.id == vpnAlt.id)
+    #expect(appState.endpointRecords(for: bgProfile.id)[vpnAlt.id] != nil)
+
+    // Dismissing blocks stale in-flight updates carrying the dismissed request ID.
+    appState.dismissPendingEndpointSwitch(for: bgProfile.id)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+    let staleReplay = FleetSnapshotUpdate(
+      sequence: confirmUpdate.sequence + 1,
+      connectionToken: confirmUpdate.connectionToken,
+      connectionGeneration: confirmUpdate.connectionGeneration,
+      snapshot: confirmUpdate.snapshot,
+      activeEndpoint: confirmUpdate.activeEndpoint,
+      safetyUpdatedAt: confirmUpdate.safetyUpdatedAt,
+      endpointState: confirmUpdate.endpointState
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(staleReplay)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+
+    await appState.fleetControlTask?.value
+    #expect(await appState.fleetMonitor.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+
+    // Clearing dismissal via monitor allows a subsequent new confirmation ID to appear.
+    let cleared = try #require(await appState.fleetMonitor.cachedSnapshotUpdates()[bgProfile.id])
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(cleared)
+    let newConfirmation = ServerEndpointSwitchConfirmationRequest(
+      profileID: bgProfile.id,
+      fromEndpoint: bgProfile.primaryEndpoint,
+      candidateEndpoint: vpnAlt,
+      reason: "Identity mismatch",
+      candidateVersion: "4.0.6",
+      candidateTorrentCount: 1,
+      baselineTorrentCount: 1,
+      overlappingTorrentCount: 0,
+      isPTSafe: true,
+      candidateIdentity: ServerIdentitySnapshot(
+        engine: .transmission,
+        daemonVersion: "4.0.6",
+        downloadDir: "/downloads",
+        torrentCount: 1,
+        sampleInfoHashes: [mismatchHash]
+      )
+    )
+    let nextUpdate = FleetSnapshotUpdate(
+      sequence: cleared.sequence + 1,
+      connectionToken: cleared.connectionToken,
+      connectionGeneration: cleared.connectionGeneration,
+      snapshot: cleared.snapshot,
+      activeEndpoint: bgProfile.primaryEndpoint,
+      endpointState: FleetEndpointStateUpdate(pendingConfirmation: newConfirmation)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(nextUpdate)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id)?.id == newConfirmation.id)
+  }
+
+  @Test("Same-host endpoints with different RPC paths track active ID, path label, and sync")
+  func sameHostDifferentPathsTrackMonitoredEndpointID() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue532-same-host-paths"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHost = "nas-532.example.local"
+    let pathA = "/instance-a/rpc"
+    let pathB = "/instance-b/rpc"
+    let hashA = String(repeating: "a", count: 40)
+    let pathAUp = AppBoolState(true)
+
+    let transport = MockAppEndpointTransport { request in
+      guard request.url?.host == sharedHost else {
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if request.url?.path == pathA {
+        if await pathAUp.get() {
+          return appTransmissionStep(for: request, sessionID: "sess-a", hashes: [hashA])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if request.url?.path == pathB {
+        return appTransmissionStep(for: request, sessionID: "sess-b", hashes: [hashA])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selectedProfile = ServerProfile(
+      id: UUID(uuidString: "53210000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "Selected",
+      host: "selected-path.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let pathBAlt = ServerEndpoint(
+      id: UUID(uuidString: "53210000-0000-0000-0000-000000000012") ?? UUID(),
+      label: "Instance B",
+      host: sharedHost,
+      port: 9091,
+      rpcPath: pathB,
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let bgProfile = ServerProfile(
+      id: UUID(uuidString: "53210000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "Dual Path NAS",
+      host: sharedHost,
+      port: 9091,
+      rpcPath: pathA,
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [pathBAlt]
+    )
+    appState.profiles = [selectedProfile, bgProfile]
+    appState.selectedProfileID = selectedProfile.id
+    defer {
+      Task { await appState.fleetMonitor.stopAll() }
+    }
+
+    // Reconcile directly on fleetMonitor (no callback) to verify one-shot syncFleetEndpointState.
+    await appState.fleetMonitor.reconcile(
+      profiles: [bgProfile],
+      selectedProfileID: selectedProfile.id,
+      isRunning: false
+    )
+    _ = await appState.fleetMonitor.pollProfileOnce(bgProfile, forceSessionFetch: true)
+    await pathAUp.set(false)
+    _ = await appState.fleetMonitor.pollProfileOnce(bgProfile, forceSessionFetch: true)
+
+    await appState.syncFleetEndpointState(for: bgProfile.id)
+    let active = appState.activeEndpoint(for: bgProfile)
+    #expect(active.id == pathBAlt.id)
+    #expect(active.rpcPath == pathB)
+    #expect(appState.endpointRecords(for: bgProfile.id)[pathBAlt.id]?.succeeded == true)
+
+    let colliding = ServerEndpointsSection.collidingDisplayAddresses(for: bgProfile)
+    #expect(colliding == ["\(sharedHost):9091"])
+    #expect(
+      ServerEndpointsSection.formattedAddress(
+        for: bgProfile.primaryEndpoint,
+        collidingAddresses: colliding
+      ) == "\(sharedHost):9091\(pathA)"
+    )
+    #expect(
+      ServerEndpointsSection.formattedAddress(for: active, collidingAddresses: colliding)
+        == "\(sharedHost):9091\(pathB)"
+    )
+
+    // Unapproving the active alternative falls back immediately to primary /instance-a/rpc.
+    appState.setAlternativeEndpointApproval(false, endpointID: pathBAlt.id, for: bgProfile.id)
+    guard let updatedBG = appState.profiles.first(where: { $0.id == bgProfile.id }) else {
+      Issue.record("Expected updated background profile")
+      return
+    }
+    #expect(appState.activeEndpoint(for: updatedBG).id == updatedBG.primaryEndpoint.id)
+    #expect(appState.fleetBridge.backgroundFleetActiveEndpoints[bgProfile.id] == nil)
+  }
+
+  @Test("FleetSnapshotUpdate rejects revoked confirmation candidates fail-closed")
+  func fleetUpdateRejectsRevokedConfirmationCandidate() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue532-reject-revoked-confirm"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let appState = AppState(
+      transport: MockAppEndpointTransport { _ in .failure(URLError(.cannotConnectToHost)) },
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selected = ServerProfile(
+      id: UUID(uuidString: "53220000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "Selected",
+      host: "selected-revoked.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let unapprovedAlt = ServerEndpoint(
+      id: UUID(uuidString: "53220000-0000-0000-0000-000000000012") ?? UUID(),
+      label: "VPN",
+      host: "100.64.0.99",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: false,
+      isEnabled: true
+    )
+    let bgProfile = ServerProfile(
+      id: UUID(uuidString: "53220000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "Background",
+      host: "bg-revoked.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [unapprovedAlt]
+    )
+    appState.profiles = [selected, bgProfile]
+    appState.selectedProfileID = selected.id
+
+    let confirmation = ServerEndpointSwitchConfirmationRequest(
+      profileID: bgProfile.id,
+      fromEndpoint: bgProfile.primaryEndpoint,
+      candidateEndpoint: unapprovedAlt,
+      reason: "Identity mismatch",
+      candidateVersion: "4.0.6",
+      candidateTorrentCount: 1,
+      baselineTorrentCount: 1,
+      overlappingTorrentCount: 0,
+      isPTSafe: true,
+      candidateIdentity: ServerIdentitySnapshot(
+        engine: .transmission,
+        daemonVersion: "4.0.6",
+        downloadDir: "/downloads",
+        torrentCount: 1,
+        sampleInfoHashes: [String(repeating: "c", count: 40)]
+      )
+    )
+    let update = FleetSnapshotUpdate(
+      sequence: 1,
+      connectionToken: bgProfile.fleetConnectionToken,
+      connectionGeneration: 1,
+      snapshot: FleetServerSnapshot.connecting(for: bgProfile, isSelected: false),
+      activeEndpoint: bgProfile.primaryEndpoint,
+      endpointState: FleetEndpointStateUpdate(pendingConfirmation: confirmation)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(update)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+  }
+
+  @Test("Selecting profile or disabling fleet monitoring clears pending confirmation")
+  func selectProfileAndDisableMonitoringClearPendingConfirmation() throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue532-clear-stale-confirm"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let appState = AppState(
+      transport: MockAppEndpointTransport { _ in .failure(URLError(.cannotConnectToHost)) },
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selected = ServerProfile(
+      id: UUID(uuidString: "53230000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "Selected",
+      host: "selected-clear.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let vpnAlt = ServerEndpoint(
+      id: UUID(uuidString: "53230000-0000-0000-0000-000000000012") ?? UUID(),
+      label: "VPN",
+      host: "100.64.0.88",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let bgProfile = ServerProfile(
+      id: UUID(uuidString: "53230000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "Background",
+      host: "bg-clear.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [selected, bgProfile]
+    appState.selectedProfileID = selected.id
+
+    func makeUpdate(
+      sequence: UInt64,
+      generation: UInt64,
+      confirmationID: UUID
+    ) -> FleetSnapshotUpdate {
+      let confirmation = ServerEndpointSwitchConfirmationRequest(
+        id: confirmationID,
+        profileID: bgProfile.id,
+        fromEndpoint: bgProfile.primaryEndpoint,
+        candidateEndpoint: vpnAlt,
+        reason: "Identity mismatch",
+        candidateVersion: "4.0.6",
+        candidateTorrentCount: 1,
+        baselineTorrentCount: 1,
+        overlappingTorrentCount: 0,
+        isPTSafe: true,
+        candidateIdentity: ServerIdentitySnapshot(
+          engine: .transmission,
+          daemonVersion: "4.0.6",
+          downloadDir: "/downloads",
+          torrentCount: 1,
+          sampleInfoHashes: [String(repeating: "d", count: 40)]
+        )
+      )
+      return FleetSnapshotUpdate(
+        sequence: sequence,
+        connectionToken: bgProfile.fleetConnectionToken,
+        connectionGeneration: generation,
+        snapshot: FleetServerSnapshot.connecting(
+          for: bgProfile,
+          isSelected: false,
+          connectionGeneration: generation
+        ),
+        activeEndpoint: bgProfile.primaryEndpoint,
+        endpointState: FleetEndpointStateUpdate(pendingConfirmation: confirmation)
+      )
+    }
+
+    // Switching to a monitored background server with a pending confirmation clears it.
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(
+      makeUpdate(sequence: 1, generation: 1, confirmationID: UUID())
+    )
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) != nil)
+    appState.selectProfile(bgProfile.id)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+
+    // Disabling fleetMonitoringEnabled on a background server clears its pending confirmation.
+    appState.selectProfile(selected.id)
+    let nextGeneration = (appState.minAcceptedFleetGenerationByProfileID[bgProfile.id] ?? 1)
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(
+      makeUpdate(sequence: 2, generation: nextGeneration, confirmationID: UUID())
+    )
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) != nil)
+    appState.setFleetMonitoringEnabled(false, for: bgProfile.id)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id) == nil)
+
+    // Metadata-only edit on the selected profile with monitoring off keeps foreground confirmation.
+    let foregroundConfirmation = ServerEndpointSwitchConfirmationRequest(
+      profileID: selected.id,
+      fromEndpoint: selected.primaryEndpoint,
+      candidateEndpoint: selected.primaryEndpoint,
+      reason: "Identity mismatch",
+      candidateVersion: "4.0.6",
+      candidateTorrentCount: 1,
+      baselineTorrentCount: 1,
+      overlappingTorrentCount: 0,
+      isPTSafe: true,
+      candidateIdentity: ServerIdentitySnapshot(
+        engine: .transmission,
+        daemonVersion: "4.0.6",
+        downloadDir: "/downloads",
+        torrentCount: 1,
+        sampleInfoHashes: [String(repeating: "e", count: 40)]
+      )
+    )
+    appState.pendingEndpointConfirmations[selected.id] = foregroundConfirmation
+    var renamedSelected = selected
+    renamedSelected.name = "Selected Renamed"
+    _ = appState.updateProfile(renamedSelected)
+    #expect(
+      appState.pendingEndpointConfirmation(for: selected.id)?.id == foregroundConfirmation.id
+    )
+  }
+
+  @Test("Dismissing confirmation C1 does not erase a newer confirmation C2 in FleetMonitor")
+  func dismissingStaleConfirmationLeavesNewerConfirmationIntact() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue532-dismiss-toctou"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let lanHost = "lan-toctou.example.local"
+    let vpnHost = "100.64.0.72"
+    let primaryHash = String(repeating: "1", count: 40)
+    let wrongHashA = String(repeating: "2", count: 40)
+    let wrongHashB = String(repeating: "3", count: 40)
+    let lanUp = AppBoolState(true)
+    let vpnPhase = AppIntCounter()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-t", hashes: [primaryHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        let phase = await vpnPhase.get()
+        let hashes = phase == 0 ? [wrongHashA] : [wrongHashB]
+        return appTransmissionStep(for: request, sessionID: "vpn-\(phase)", hashes: hashes)
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selected = ServerProfile(
+      id: UUID(uuidString: "53240000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "Selected",
+      host: "selected-toctou.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let vpnAlt = ServerEndpoint(
+      id: UUID(uuidString: "53240000-0000-0000-0000-000000000012") ?? UUID(),
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let bgProfile = ServerProfile(
+      id: UUID(uuidString: "53240000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "Background",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [selected, bgProfile]
+    appState.selectedProfileID = selected.id
+    await appState.fleetMonitor.reconcile(
+      profiles: [bgProfile],
+      selectedProfileID: selected.id,
+      isRunning: false
+    )
+    defer {
+      Task { await appState.fleetMonitor.stopAll() }
+    }
+
+    // Trigger confirmation C1.
+    let baseline = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(baseline)
+    await lanUp.set(false)
+    let c1Update = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(c1Update)
+    let c1 = try #require(appState.pendingEndpointConfirmation(for: bgProfile.id))
+
+    // Gate fleetControlTask, then dismiss C1 so its dismissal sits queued behind the barrier.
+    let gate = AppBarrier()
+    appState.enqueueFleetControl { _ in
+      await gate.arriveAndWaitUntilOpen()
+    }
+    appState.dismissPendingEndpointSwitch(for: bgProfile.id)
+    await gate.waitUntilEntered()
+
+    // Before queued dismissal executes, monitor recovers and raises a brand-new C2.
+    await lanUp.set(true)
+    _ = await vpnPhase.incrementAndGet()
+    let recovered = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(recovered)
+    await lanUp.set(false)
+    let c2Update = try #require(
+      await appState.fleetMonitor.pollProfileUpdateOnce(bgProfile, forceSessionFetch: true)
+    )
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(c2Update)
+    let c2 = try #require(appState.pendingEndpointConfirmation(for: bgProfile.id))
+    #expect(c2.id != c1.id)
+
+    // Release queued dismissal for C1; C2 must remain intact on both monitor and AppState.
+    await gate.open()
+    await appState.fleetControlTask?.value
+    #expect(await appState.fleetMonitor.pendingEndpointConfirmation(for: bgProfile.id)?.id == c2.id)
+    await appState.syncFleetEndpointState(for: bgProfile.id)
+    #expect(appState.pendingEndpointConfirmation(for: bgProfile.id)?.id == c2.id)
   }
 }
 
