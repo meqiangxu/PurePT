@@ -845,6 +845,7 @@ struct Issue580QBittorrentErrorsFilterTests {
 
     // Filtering out the cached error row must show .failed rather than an endless spinner.
     browser.setSearchQuery("no-such-torrent-xyz")
+    await browser.searchIndexBuildTaskForTesting?.value
     #expect(browser.visibleRows.isEmpty)
     if case .failed = browser.viewState {
       // Expected failure state.

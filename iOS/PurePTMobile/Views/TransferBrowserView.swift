@@ -13,10 +13,12 @@ private struct TransferStatusBar: View {
   var body: some View {
     TimelineView(.periodic(from: .now, by: 5)) { context in
       HStack(spacing: 8) {
-        if browser.isRefreshing {
+        if browser.isRefreshing || browser.isSearchIndexing {
           ProgressView()
             .controlSize(.small)
-            .accessibilityLabel(L10n.string("Refreshing transfers"))
+            .accessibilityLabel(
+              L10n.string(browser.isRefreshing ? "Refreshing transfers" : "Searching transfers")
+            )
         }
         freshnessBadge(now: context.date)
           .layoutPriority(1)

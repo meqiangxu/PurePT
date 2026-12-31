@@ -173,6 +173,7 @@ struct Issue344MobileAdaptationTests {
     await L10n.withLanguageMode(.english) {
       await browser.refreshNow(forceFullSync: true)
     }
+    await browser.searchIndexBuildTaskForTesting?.value
     browser.selectTorrent(torrentID)
     #expect(browser.visibleRows.first?.stateLabel == "Seeding")
     #expect(browser.selectedTorrentID == torrentID)
@@ -180,6 +181,7 @@ struct Issue344MobileAdaptationTests {
     L10n.withLanguageMode(.simplifiedChinese) {
       browser.refreshLocalization()
     }
+    await browser.searchIndexBuildTaskForTesting?.value
     #expect(browser.visibleRows.first?.stateLabel == "做种中")
     #expect(browser.activeFilter == .seeding)
     #expect(browser.searchQuery == "debian")

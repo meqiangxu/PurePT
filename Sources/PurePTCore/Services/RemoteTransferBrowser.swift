@@ -301,6 +301,27 @@ public struct TransferSearchIndex: Sendable {
     isBuilt = true
   }
 
+  /// Builds a complete index from `torrents`, returning `nil` if cancelled.
+  static func build(
+    from torrents: [Torrent],
+    localeIdentifier: String,
+    respectCancellation: Bool
+  ) -> TransferSearchIndex? {
+    let locale = Locale(identifier: localeIdentifier)
+    var next: [TorrentID: String] = [:]
+    next.reserveCapacity(torrents.count)
+    for (index, torrent) in torrents.enumerated() {
+      if respectCancellation, index & 63 == 0, Task.isCancelled {
+        return nil
+      }
+      next[torrent.id] = Self.makeIndexedText(for: torrent, locale: locale)
+    }
+    var index = TransferSearchIndex(localeIdentifier: localeIdentifier)
+    index.entriesByID = next
+    index.isBuilt = true
+    return index
+  }
+
   /// Ensures the index is populated for `localeIdentifier`.
   public mutating func ensureBuilt(torrents: [Torrent], localeIdentifier: String) {
     guard !isBuilt || self.localeIdentifier != localeIdentifier else { return }
@@ -371,6 +392,8 @@ public final class RemoteTransferBrowser {
   @ObservationIgnored public var onRefreshFailure: (() -> Void)?
   /// True while at least one fetch is currently in flight.
   public private(set) var isRefreshing: Bool = false
+  /// True while the redacted search index is being built off the main actor.
+  public private(set) var isSearchIndexing: Bool = false
   /// Aggregate download speed in bytes/sec across the server, or nil when unavailable.
   public private(set) var aggregateDownloadSpeed: Int64?
   /// Aggregate upload speed in bytes/sec across the server, or nil when unavailable.
@@ -401,6 +424,19 @@ public final class RemoteTransferBrowser {
   private var summedUploadSpeed: Int64?
   private var presentationsByID: [TorrentID: TransferRowPresentation] = [:]
   private var searchIndex = TransferSearchIndex()
+  private var searchIndexGeneration: UInt64 = 0
+  private var searchIndexBuildLocale: String?
+  private var searchIndexBuildGeneration: UInt64?
+  private var pendingSearchIndexUpdates: [TorrentID: Torrent] = [:]
+  private var pendingSearchIndexRemovals: Set<TorrentID> = []
+  @ObservationIgnored private var searchIndexBuildTask: Task<Void, Never>?
+  @ObservationIgnored
+  var searchIndexBuilderForTesting:
+    (@Sendable ([Torrent], String, AppLanguageMode) async -> TransferSearchIndex?)?
+  @ObservationIgnored private(set) var searchIndexBuildCountForTesting: Int = 0
+  @ObservationIgnored private(set) var searchIndexIncrementalUpdateCountForTesting: Int = 0
+  var isSearchIndexBuiltForTesting: Bool { searchIndex.isBuilt }
+  var searchIndexBuildTaskForTesting: Task<Void, Never>? { searchIndexBuildTask }
   private var hasCompletedInitialFullSync: Bool = false
   private var needsFullSync: Bool = false
   private var needsErrorTrackerInspection: Bool = false
@@ -478,6 +514,7 @@ public final class RemoteTransferBrowser {
 
   deinit {
     pollingLoopTask?.cancel()
+    searchIndexBuildTask?.cancel()
   }
 
   /// Currently selected transfer presentation, if still present in `torrents`.
@@ -505,7 +542,7 @@ public final class RemoteTransferBrowser {
     }
     presentationsByID = nextPresentations
     recomputeFilterCountsAndRates()
-    recomputeVisibleRows()
+    recomputeVisibleRows(didSnapshotOrPresentationChange: true)
   }
 
   /// Rebuilds cached row presentations and search text for the active `L10n.currentLocale` while
@@ -540,10 +577,12 @@ public final class RemoteTransferBrowser {
       )
     }
     presentationsByID = nextPresentations
-    if searchIndex.isBuilt {
-      searchIndex.rebuild(from: torrents, localeIdentifier: localeID)
+    let indexLocaleMismatch = searchIndex.isBuilt && searchIndex.localeIdentifier != localeID
+    let buildLocaleMismatch = searchIndexBuildTask != nil && searchIndexBuildLocale != localeID
+    if indexLocaleMismatch || buildLocaleMismatch {
+      invalidateSearchIndex()
     }
-    recomputeVisibleRows()
+    recomputeVisibleRows(didSnapshotOrPresentationChange: true)
   }
 
   /// Updates saved directory presets on the active profile without resetting polling or rows.
@@ -623,7 +662,7 @@ public final class RemoteTransferBrowser {
     visibleRows = []
     presentationsByID = [:]
     identityIndex = nil
-    searchIndex.invalidate()
+    invalidateSearchIndex()
     filterCounts = Self.emptyFilterCounts()
     selectedTorrentID = nil
     hasCompletedInitialFullSync = false
@@ -684,7 +723,7 @@ public final class RemoteTransferBrowser {
         needsErrorTrackerInspection = true
         errorInspectionFailed = false
       }
-      recomputeVisibleRows()
+      recomputeVisibleRows(didSnapshotOrPresentationChange: true)
       if needsErrorTrackerInspection, sceneActivity == .active,
         hasCompletedInitialFullSync || activeFetchCount > 0
       {
@@ -696,7 +735,7 @@ public final class RemoteTransferBrowser {
         errorInspectionFailed = false
         cancelErrorInspectionRefresh(restartPollingIfActive: true)
       }
-      recomputeVisibleRows()
+      recomputeVisibleRows(didSnapshotOrPresentationChange: true)
     }
   }
 
@@ -720,7 +759,7 @@ public final class RemoteTransferBrowser {
       cancelErrorInspectionRefresh(restartPollingIfActive: true)
     }
     if changed {
-      recomputeVisibleRows()
+      recomputeVisibleRows(didSnapshotOrPresentationChange: true)
     }
   }
 
@@ -1066,9 +1105,7 @@ public final class RemoteTransferBrowser {
       )
     }
     presentationsByID = nextPresentations
-    if searchIndex.isBuilt {
-      searchIndex.rebuild(from: torrents, localeIdentifier: L10n.currentLocale)
-    }
+    invalidateSearchIndex()
     if didInspectAllErrors {
       needsErrorTrackerInspection = false
       errorInspectionFailed = false
@@ -1096,13 +1133,22 @@ public final class RemoteTransferBrowser {
           hitAndRunPolicy: hitAndRunPolicy
         )
       }
-      if searchIndex.isBuilt {
+      let localeID = L10n.currentLocale
+      if searchIndex.isBuilt, searchIndex.localeIdentifier == localeID {
         searchIndex.applyDelta(
           allTorrents: torrents,
           updated: mergeResult.changedTorrents,
           removedIDs: mergeResult.actuallyRemovedIDs,
-          localeIdentifier: L10n.currentLocale
+          localeIdentifier: localeID
         )
+        searchIndexIncrementalUpdateCountForTesting += 1
+      } else if searchIndexBuildTask != nil, searchIndexBuildLocale == localeID {
+        bufferSearchIndexDelta(
+          updated: mergeResult.changedTorrents,
+          removedIDs: mergeResult.actuallyRemovedIDs
+        )
+      } else {
+        invalidateSearchIndex()
       }
     }
     finalizeCommittedSync(didDataChange: mergeResult.didChange, response: response)
@@ -1129,7 +1175,7 @@ public final class RemoteTransferBrowser {
     freshnessState = .fresh(lastUpdated: updatedAt)
 
     if didDataChange || viewState == .loading {
-      recomputeVisibleRows()
+      recomputeVisibleRows(didSnapshotOrPresentationChange: didDataChange)
     }
   }
 
@@ -1165,16 +1211,219 @@ public final class RemoteTransferBrowser {
     filterCounts = counts
   }
 
-  private func recomputeVisibleRows() {
+  private func cancelInFlightSearchIndexBuild() {
+    searchIndexGeneration &+= 1
+    searchIndexBuildTask?.cancel()
+    searchIndexBuildTask = nil
+    searchIndexBuildLocale = nil
+    searchIndexBuildGeneration = nil
+    pendingSearchIndexUpdates.removeAll(keepingCapacity: false)
+    pendingSearchIndexRemovals.removeAll(keepingCapacity: false)
+    isSearchIndexing = false
+  }
+
+  private func bufferSearchIndexDelta(updated: [Torrent], removedIDs: [TorrentID]) {
+    for removedID in removedIDs {
+      pendingSearchIndexUpdates.removeValue(forKey: removedID)
+      pendingSearchIndexRemovals.insert(removedID)
+    }
+    for torrent in updated {
+      pendingSearchIndexRemovals.remove(torrent.id)
+      pendingSearchIndexUpdates[torrent.id] = torrent
+    }
+  }
+
+  private func reconcileVisibleRowsWhileIndexing(didSnapshotOrPresentationChange: Bool) {
+    let nextRows: [TransferRowPresentation]
+    if activeFilter == .all {
+      nextRows = visibleRows.compactMap { presentationsByID[$0.id] }
+    } else {
+      let torrentsByID = Dictionary(
+        torrents.map { ($0.id, $0) },
+        uniquingKeysWith: { _, latest in latest }
+      )
+      nextRows = visibleRows.compactMap { row -> TransferRowPresentation? in
+        guard let torrent = torrentsByID[row.id] else { return nil }
+        if activeFilter == .paused && !torrent.telemetry.status { return nil }
+        guard activeFilter.matches(torrent, policy: hitAndRunPolicy) else { return nil }
+        return presentationsByID[row.id]
+      }
+    }
+
+    if nextRows != visibleRows {
+      visibleRows = nextRows
+    }
+
+    if nextRows.isEmpty {
+      if activeFilter == .errors, needsErrorTrackerInspection, errorInspectionFailed,
+        case .stale(_, .refreshFailed(let message, _, _)) = freshnessState
+      {
+        viewState = .failed(message: message)
+      } else if !didSnapshotOrPresentationChange,
+        case .noResults(let totalCount) = viewState,
+        totalCount == torrents.count
+      {
+        return
+      } else {
+        viewState = .loading
+      }
+    } else if case .noResults = viewState {
+      viewState = .populated
+    }
+  }
+
+  private func invalidateSearchIndex() {
+    cancelInFlightSearchIndexBuild()
+    searchIndex.invalidate()
+  }
+
+  private func scheduleSearchIndexBuildIfNeeded(
+    localeID: String,
+    languageMode: AppLanguageMode
+  ) {
+    guard serverProfile != nil, hasCompletedInitialFullSync, !torrents.isEmpty else {
+      cancelInFlightSearchIndexBuild()
+      return
+    }
+    if searchIndexBuildTask != nil,
+      searchIndexBuildLocale == localeID,
+      searchIndexBuildGeneration == searchIndexGeneration
+    {
+      return
+    }
+
+    cancelInFlightSearchIndexBuild()
+    let expectedServerGeneration = serverGeneration
+    let expectedIndexGeneration = searchIndexGeneration
+    let snapshot = torrents
+    let customBuilder = searchIndexBuilderForTesting
+    searchIndexBuildLocale = localeID
+    searchIndexBuildGeneration = expectedIndexGeneration
+    searchIndexBuildCountForTesting += 1
+    isSearchIndexing = true
+
+    let task = Task { @MainActor [weak self] in
+      guard !Task.isCancelled else { return }
+      let worker = Task.detached(priority: .userInitiated) { () -> TransferSearchIndex? in
+        guard !Task.isCancelled else { return nil }
+        if let customBuilder {
+          return await customBuilder(snapshot, localeID, languageMode)
+        }
+        return L10n.withLanguageMode(languageMode) {
+          TransferSearchIndex.build(
+            from: snapshot,
+            localeIdentifier: localeID,
+            respectCancellation: true
+          )
+        }
+      }
+      let built = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: {
+        worker.cancel()
+      }
+
+      guard let self,
+        !Task.isCancelled,
+        self.serverGeneration == expectedServerGeneration,
+        self.searchIndexGeneration == expectedIndexGeneration,
+        self.searchIndexBuildLocale == localeID
+      else {
+        return
+      }
+
+      guard self.serverProfile != nil,
+        self.hasCompletedInitialFullSync,
+        !self.torrents.isEmpty,
+        let built,
+        built.isBuilt,
+        built.localeIdentifier == localeID
+      else {
+        self.searchIndexBuildTask = nil
+        self.searchIndexBuildLocale = nil
+        self.searchIndexBuildGeneration = nil
+        self.pendingSearchIndexUpdates.removeAll(keepingCapacity: false)
+        self.pendingSearchIndexRemovals.removeAll(keepingCapacity: false)
+        self.isSearchIndexing = false
+        return
+      }
+
+      var finishedIndex = built
+      while true {
+        guard !Task.isCancelled,
+          self.serverGeneration == expectedServerGeneration,
+          self.searchIndexGeneration == expectedIndexGeneration,
+          self.searchIndexBuildLocale == localeID
+        else {
+          return
+        }
+        guard
+          !self.pendingSearchIndexUpdates.isEmpty
+            || !self.pendingSearchIndexRemovals.isEmpty
+        else {
+          break
+        }
+        let updates = Array(self.pendingSearchIndexUpdates.values)
+        let removals = Array(self.pendingSearchIndexRemovals)
+        self.pendingSearchIndexUpdates.removeAll(keepingCapacity: false)
+        self.pendingSearchIndexRemovals.removeAll(keepingCapacity: false)
+        let currentTorrents = self.torrents
+        let currentIndex = finishedIndex
+        let deltaWorker = Task.detached(priority: .userInitiated) { () -> TransferSearchIndex in
+          var updatedIndex = currentIndex
+          L10n.withLanguageMode(languageMode) {
+            updatedIndex.applyDelta(
+              allTorrents: currentTorrents,
+              updated: updates,
+              removedIDs: removals,
+              localeIdentifier: localeID
+            )
+          }
+          return updatedIndex
+        }
+        finishedIndex = await withTaskCancellationHandler {
+          await deltaWorker.value
+        } onCancel: {
+          deltaWorker.cancel()
+        }
+        self.searchIndexIncrementalUpdateCountForTesting += 1
+      }
+
+      self.searchIndexBuildTask = nil
+      self.searchIndexBuildLocale = nil
+      self.searchIndexBuildGeneration = nil
+      self.isSearchIndexing = false
+      self.searchIndex = finishedIndex
+      self.recomputeVisibleRows()
+    }
+    searchIndexBuildTask = task
+  }
+
+  private func recomputeVisibleRows(didSnapshotOrPresentationChange: Bool = false) {
     guard serverProfile != nil, hasCompletedInitialFullSync else {
       return
     }
 
     let localeID = L10n.currentLocale
+    let languageMode = L10n.languageMode
     let locale = Locale(identifier: localeID)
     let preparedQuery = TransferSearchIndex.prepareQuery(searchQuery, locale: locale)
-    if !preparedQuery.isEmpty {
-      searchIndex.ensureBuilt(torrents: torrents, localeIdentifier: localeID)
+
+    if preparedQuery.isEmpty {
+      cancelInFlightSearchIndexBuild()
+    } else if torrents.isEmpty {
+      invalidateSearchIndex()
+    } else if !searchIndex.isBuilt || searchIndex.localeIdentifier != localeID {
+      if searchIndex.isBuilt {
+        invalidateSearchIndex()
+      }
+      scheduleSearchIndexBuildIfNeeded(localeID: localeID, languageMode: languageMode)
+      reconcileVisibleRowsWhileIndexing(
+        didSnapshotOrPresentationChange: didSnapshotOrPresentationChange
+      )
+      return
+    } else if searchIndexBuildTask != nil {
+      cancelInFlightSearchIndexBuild()
     }
 
     var matched: [TransferRowPresentation] = []
