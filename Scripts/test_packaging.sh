@@ -19,6 +19,7 @@ readonly LINT_SCRIPT="${SCRIPT_DIR}/lint.sh"
 readonly INSTALL_HOOKS_SCRIPT="${SCRIPT_DIR}/install_hooks.sh"
 readonly RUN_TESTS_SCRIPT="${SCRIPT_DIR}/run_tests.sh"
 readonly INSTALL_QBT_SCRIPT="${SCRIPT_DIR}/install_qbittorrent.sh"
+readonly IOS_RC_VERIFY_SCRIPT="${SCRIPT_DIR}/verify_ios_rc_record.sh"
 
 TEST_TMP_DIR=""
 
@@ -3439,6 +3440,381 @@ EOF
     _ "${SMOKE_SCRIPT}" "${clean_bin}"
 }
 
+test_ios_rc_promotion_verification() {
+  echo "==> Testing iOS RC promotion record verification..."
+  local rc_dir="${TEST_TMP_DIR}/ios-rc"
+  local sha_a="0123456789abcdef0123456789abcdef01234567"
+  local sha_b="fedcba9876543210fedcba9876543210fedcba98"
+  local rec_ok="${rc_dir}/ok.json"
+  mkdir -p "${rc_dir}"
+
+  write_rc_record() {
+    local dest="$1"
+    local mutate_py="$2"
+    python3 -c '
+import json, sys
+dest, sha, mut = sys.argv[1:4]
+rec = {
+    "schema_version": 1,
+    "rc_tag": "ios-v1.0.0-rc.1",
+    "marketing_version": "1.0.0",
+    "build_number": 42,
+    "commit_sha": sha,
+    "upload": {
+        "status": "succeeded",
+        "uploaded_at": "2026-12-31T08:00:00Z",
+        "workflow_run_id": "123456789",
+    },
+    "acceptance": {
+        "status": "accepted",
+        "accepted_at": "2026-12-31T09:00:00Z",
+        "accepted_by": "maintainer",
+    },
+}
+if mut:
+    exec(mut, {"rec": rec})
+with open(dest, "w", encoding="utf-8") as fh:
+    json.dump(rec, fh)
+' "${dest}" "${sha_a}" "${mutate_py}"
+  }
+
+  write_rc_record "${rec_ok}" ""
+
+  # Valid unchanged promotion via --record file.
+  local ok_out="${rc_dir}/ok.out"
+  "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" \
+    --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" \
+    --build-number "42" \
+    --record "${rec_ok}" >"${ok_out}"
+  assert_contains "${ok_out}" "rc_record_verified=true" \
+    "valid RC record verified"
+  assert_contains "${ok_out}" "build_number=42" \
+    "valid RC record build number"
+
+  # Missing file and symlink file.
+  assert_fails "missing RC record file" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" \
+    --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" \
+    --build-number "42" \
+    --record "${rc_dir}/missing.json"
+
+  local rec_link="${rc_dir}/link.json"
+  ln -s "${rec_ok}" "${rec_link}"
+  assert_fails "symlink RC record file rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" \
+    --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" \
+    --build-number "42" \
+    --record "${rec_link}"
+
+  # Malformed JSON, duplicate key, extra key, missing key, wrong schema.
+  local rec_bad="${rc_dir}/bad.json"
+  printf '{not-json\n' >"${rec_bad}"
+  assert_fails "corrupt JSON rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "42" --record "${rec_bad}"
+
+  printf '{"schema_version":1,"schema_version":1}\n' >"${rec_bad}"
+  assert_fails "duplicate JSON key rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "42" --record "${rec_bad}"
+
+  # NaN constant rejected.
+  printf '{"schema_version":NaN}\n' >"${rec_bad}"
+  assert_fails "NaN JSON constant rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "42" --record "${rec_bad}"
+
+  local -a mutations=(
+    'rec["extra"] = 1'
+    'del rec["acceptance"]'
+    'rec["schema_version"] = 2'
+    'rec["schema_version"] = True'
+    'rec["rc_tag"] = "ios-v1.0.0-rc.2"'
+    'rec["marketing_version"] = "1.0.1"'
+    'rec["build_number"] = 43'
+    'rec["build_number"] = "42"'
+    'rec["build_number"] = True'
+    'rec["commit_sha"] = "f" * 40'
+    'rec["commit_sha"] = rec["commit_sha"].upper()'
+    'rec["upload"]["status"] = "failed"'
+    'rec["upload"]["status"] = "pending"'
+    'rec["upload"]["workflow_run_id"] = "0"'
+    'rec["upload"]["workflow_run_id"] = 12345'
+    'rec["upload"]["uploaded_at"] = "2026-12-31T08:00:00"'
+    'rec["acceptance"]["status"] = "pending"'
+    'rec["acceptance"]["status"] = "rejected"'
+    'rec["acceptance"]["accepted_at"] = "2026-12-31T07:59:59Z"'
+    'rec["acceptance"]["accepted_by"] = "  "'
+    'rec["acceptance"]["accepted_by"] = "ok\nline"'
+    'rec["acceptance"]["extra"] = True'
+  )
+  local mut
+  for mut in ${mutations[@]+"${mutations[@]}"}; do
+    write_rc_record "${rec_bad}" "${mut}"
+    assert_fails "reject mutation: ${mut}" \
+      "${IOS_RC_VERIFY_SCRIPT}" \
+      --rc-tag "ios-v1.0.0-rc.1" \
+      --target-tag "ios-v1.0.0" \
+      --commit "${sha_a}" \
+      --build-number "42" \
+      --record "${rec_bad}"
+  done
+
+  # Mismatched CLI inputs.
+  assert_fails "mismatched build_number rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "9999" --record "${rec_ok}"
+  assert_fails "zero build_number rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "0" --record "${rec_ok}"
+  assert_fails "negative build_number rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "-5" --record "${rec_ok}"
+  assert_fails "mismatched commit rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_b}" --build-number "42" --record "${rec_ok}"
+  assert_fails "non-RC rc_tag rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-beta.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "42" --record "${rec_ok}"
+  assert_fails "non-stable target_tag rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0-rc.2" \
+    --commit "${sha_a}" --build-number "42" --record "${rec_ok}"
+  assert_fails "mismatched marketing version target rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.1" \
+    --commit "${sha_a}" --build-number "42" --record "${rec_ok}"
+  assert_fails "mutually exclusive record flags rejected" \
+    "${IOS_RC_VERIFY_SCRIPT}" \
+    --rc-tag "ios-v1.0.0-rc.1" --target-tag "ios-v1.0.0" \
+    --commit "${sha_a}" --build-number "42" \
+    --record "${rec_ok}" --record-ref "HEAD"
+
+  # Test actual release-ios.yml metadata step with fixture git repos.
+  local rel_ios_yml="${PROJECT_DIR}/.github/workflows/release-ios.yml"
+  local meta_step="${rc_dir}/meta-step.sh"
+  ruby -ryaml -e '
+    wf = YAML.safe_load(File.read(ARGV[0]))
+    steps = wf.dig("jobs", "release-ios", "steps")
+    meta = steps.find { |s| s["id"] == "meta" }
+    raise "missing meta step" unless meta
+    File.write(ARGV[1], meta["run"])
+    upload = steps.find { |s| s["id"] == "upload" }
+    raise "upload step missing #50 fail-closed message" unless
+      upload && upload["run"].include?("#50") &&
+        upload["run"].include?("exit 1")
+    pub = steps.find { |s| s["name"].to_s.include?("Publish GitHub Release") }
+    raise "publish step missing --latest=false" unless
+      pub && pub["run"].include?("--latest=false")
+    verified_expr = "steps.meta.outputs.rc_record_verified == '\''true'\''"
+    raise "publish step missing rc_record_verified gate" unless
+      pub["if"].include?(verified_expr)
+    raise "meta step missing verify_ios_rc_record.sh" unless
+      meta["run"].include?("./Scripts/verify_ios_rc_record.sh")
+    raise "meta step missing refs/remotes/origin/main" unless
+      meta["run"].include?("refs/remotes/origin/main")
+    raise "upload step missing rc_record_verified gate" unless
+      upload["if"].include?(verified_expr)
+  ' "${rel_ios_yml}" "${meta_step}"
+
+  local repo="${rc_dir}/fixture-repo"
+  mkdir -p "${repo}/Scripts"
+  cp "${SCRIPT_DIR}/validate_ios_release_tag.sh" "${repo}/Scripts/"
+  cp "${SCRIPT_DIR}/verify_ios_rc_record.sh" "${repo}/Scripts/"
+  git -C "${repo}" init -b main >/dev/null 2>&1
+  git -C "${repo}" config user.name "Test"
+  git -C "${repo}" config user.email "test@example.com"
+  printf 'init\n' >"${repo}/README.md"
+  git -C "${repo}" add .
+  git -C "${repo}" commit -m "rc commit" >/dev/null
+  local rc_sha
+  rc_sha="$(git -C "${repo}" rev-parse HEAD)"
+  git -C "${repo}" tag "ios-v1.0.0-rc.1" "${rc_sha}"
+  git -C "${repo}" tag "ios-v1.0.0" "${rc_sha}"
+  git -C "${repo}" update-ref "refs/remotes/origin/main" "${rc_sha}"
+
+  run_meta_step() {
+    local out_file="$1"
+    local sha="$2"
+    local build="$3"
+    local target="${4:-ios-v1.0.0}"
+    local rc_tag="${5:-ios-v1.0.0-rc.1}"
+    local dry_run="${6:-true}"
+    : >"${out_file}"
+    (
+      cd "${repo}"
+      GITHUB_EVENT_NAME="workflow_dispatch" \
+      GITHUB_REF_NAME="${target}" \
+      GITHUB_SHA="${sha}" \
+      GITHUB_RUN_NUMBER="7" \
+      GITHUB_OUTPUT="${out_file}" \
+      INPUT_TAG="${target}" \
+      INPUT_DRY_RUN="${dry_run}" \
+      INPUT_PROMOTE_RC="true" \
+      INPUT_RC_TAG="${rc_tag}" \
+      INPUT_RC_BUILD_NUMBER="${build}" \
+      INPUT_APP_STORE_URL="" \
+      INPUT_PUBLISH_RELEASE="false" \
+      bash "${meta_step}"
+    )
+  }
+
+  # Missing record must fail for any build number (reproduces #585).
+  assert_fails "meta step rejects missing record (build 42)" \
+    run_meta_step "${rc_dir}/out1" "${rc_sha}" "42"
+  assert_fails "meta step rejects missing record (build 9999)" \
+    run_meta_step "${rc_dir}/out2" "${rc_sha}" "9999"
+
+  # Add symlink record on origin/main and verify it fails closed.
+  mkdir -p "${repo}/iOS/release-records"
+  ln -s "../../README.md" "${repo}/iOS/release-records/ios-v1.0.0-rc.1.json"
+  git -C "${repo}" add "iOS/release-records/ios-v1.0.0-rc.1.json"
+  git -C "${repo}" commit -m "bad symlink record" >/dev/null
+  git -C "${repo}" update-ref "refs/remotes/origin/main" HEAD
+  assert_fails "meta step rejects symlink record on origin/main" \
+    run_meta_step "${rc_dir}/out-sym" "${rc_sha}" "42"
+
+  # Replace with unaccepted record on origin/main.
+  rm -f "${repo}/iOS/release-records/ios-v1.0.0-rc.1.json"
+  python3 -c '
+import json, sys
+dest, sha = sys.argv[1:3]
+rec = {
+    "schema_version": 1,
+    "rc_tag": "ios-v1.0.0-rc.1",
+    "marketing_version": "1.0.0",
+    "build_number": 42,
+    "commit_sha": sha,
+    "upload": {
+        "status": "succeeded",
+        "uploaded_at": "2026-12-31T08:00:00Z",
+        "workflow_run_id": "123456789",
+    },
+    "acceptance": {
+        "status": "pending",
+        "accepted_at": "2026-12-31T09:00:00Z",
+        "accepted_by": "maintainer",
+    },
+}
+with open(dest, "w", encoding="utf-8") as fh:
+    json.dump(rec, fh)
+' "${repo}/iOS/release-records/ios-v1.0.0-rc.1.json" "${rc_sha}"
+  git -C "${repo}" add "iOS/release-records/ios-v1.0.0-rc.1.json"
+  git -C "${repo}" commit -m "pending record" >/dev/null
+  git -C "${repo}" update-ref "refs/remotes/origin/main" HEAD
+  assert_fails "meta step rejects unaccepted record" \
+    run_meta_step "${rc_dir}/out-pend" "${rc_sha}" "42"
+
+  # Commit valid accepted record on main (ahead of the RC tag commit).
+  python3 -c '
+import json, sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as fh:
+    rec = json.load(fh)
+rec["acceptance"]["status"] = "accepted"
+with open(p, "w", encoding="utf-8") as fh:
+    json.dump(rec, fh)
+' "${repo}/iOS/release-records/ios-v1.0.0-rc.1.json"
+  git -C "${repo}" add "iOS/release-records/ios-v1.0.0-rc.1.json"
+  git -C "${repo}" commit -m "accepted record" >/dev/null
+  local main_sha
+  main_sha="$(git -C "${repo}" rev-parse HEAD)"
+  git -C "${repo}" update-ref "refs/remotes/origin/main" "${main_sha}"
+
+  # Mismatched build and mismatched commit must still fail.
+  assert_fails "meta step rejects mismatched build 9999" \
+    run_meta_step "${rc_dir}/out-mb" "${rc_sha}" "9999"
+  assert_fails "meta step rejects mismatched commit" \
+    run_meta_step "${rc_dir}/out-mc" "${main_sha}" "42"
+
+  # One valid unchanged promotion at the RC commit succeeds.
+  local valid_out="${rc_dir}/out-valid"
+  run_meta_step "${valid_out}" "${rc_sha}" "42"
+  assert_contains "${valid_out}" "promote_rc=true" \
+    "valid promotion sets promote_rc=true"
+  assert_contains "${valid_out}" "rc_record_verified=true" \
+    "valid promotion sets rc_record_verified=true"
+  assert_contains "${valid_out}" "build_number=42" \
+    "valid promotion keeps recorded build number"
+  assert_contains "${valid_out}" "rc_tag=ios-v1.0.0-rc.1" \
+    "valid promotion records rc_tag"
+  assert_contains "${valid_out}" "latest=false" \
+    "valid promotion keeps latest=false"
+
+  # Verify --record-ref works when invoked from a subdirectory (not repo root).
+  local subdir_out="${rc_dir}/out-subdir"
+  (
+    cd "${repo}/Scripts"
+    ./verify_ios_rc_record.sh \
+      --rc-tag "ios-v1.0.0-rc.1" \
+      --target-tag "ios-v1.0.0" \
+      --commit "${rc_sha}" \
+      --build-number "42" \
+      --record-ref "refs/remotes/origin/main" >"${subdir_out}"
+  )
+  assert_contains "${subdir_out}" "rc_record_verified=true" \
+    "subdirectory invocation verifies RC record from repo root"
+
+  # Verify workflow fails visibly when origin fetch fails and ref is absent.
+  local fetch_repo="${rc_dir}/fetch-fail-repo"
+  mkdir -p "${fetch_repo}/Scripts"
+  cp "${SCRIPT_DIR}/validate_ios_release_tag.sh" "${fetch_repo}/Scripts/"
+  cp "${SCRIPT_DIR}/verify_ios_rc_record.sh" "${fetch_repo}/Scripts/"
+  git -C "${fetch_repo}" init -b main >/dev/null 2>&1
+  git -C "${fetch_repo}" config user.name "Test"
+  git -C "${fetch_repo}" config user.email "test@example.com"
+  printf 'init\n' >"${fetch_repo}/README.md"
+  git -C "${fetch_repo}" add .
+  git -C "${fetch_repo}" commit -m "init" >/dev/null
+  local f_sha
+  f_sha="$(git -C "${fetch_repo}" rev-parse HEAD)"
+  git -C "${fetch_repo}" tag "ios-v1.0.0-rc.1" "${f_sha}"
+  git -C "${fetch_repo}" tag "ios-v1.0.0" "${f_sha}"
+  git -C "${fetch_repo}" remote add origin "${rc_dir}/nonexistent-remote.git"
+  local fetch_err="${rc_dir}/fetch-fail.err"
+  local fetch_status=0
+  (
+    cd "${fetch_repo}"
+    GITHUB_EVENT_NAME="workflow_dispatch" \
+    GITHUB_REF_NAME="ios-v1.0.0" \
+    GITHUB_SHA="${f_sha}" \
+    GITHUB_RUN_NUMBER="1" \
+    GITHUB_OUTPUT="${rc_dir}/fetch-fail.out" \
+    INPUT_TAG="ios-v1.0.0" \
+    INPUT_DRY_RUN="true" \
+    INPUT_PROMOTE_RC="true" \
+    INPUT_RC_TAG="ios-v1.0.0-rc.1" \
+    INPUT_RC_BUILD_NUMBER="42" \
+    INPUT_APP_STORE_URL="" \
+    INPUT_PUBLISH_RELEASE="false" \
+    bash "${meta_step}"
+  ) >"${rc_dir}/fetch-fail.stdout" 2>"${fetch_err}" || fetch_status=$?
+  if [[ "${fetch_status}" -eq 0 ]]; then
+    err "FAIL: expected meta step to fail when origin fetch fails"
+    return 1
+  fi
+  if ! grep -Eiq "does not appear to be a git repository|not found" \
+    "${fetch_err}"; then
+    err "FAIL: expected visible git fetch error in stderr"
+    cat "${fetch_err}" >&2
+    return 1
+  fi
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -3462,6 +3838,7 @@ main() {
   test_lint_script_hygiene
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene
+  test_ios_rc_promotion_verification
   test_widget_release_notes
   test_qbittorrent_daemon_discovery_and_installer
   test_qbittorrent_replacement
