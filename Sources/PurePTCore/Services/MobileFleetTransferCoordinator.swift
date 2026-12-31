@@ -195,9 +195,9 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
       isTransferTitle: true
     ).trimmingCharacters(in: .whitespacesAndNewlines)
     self.name =
-      redactedName.isEmpty
-      ? L10n.string("Untitled Torrent", locale: locale)
-      : redactedName
+      (summary.hasNameEvidence && !redactedName.isEmpty)
+      ? redactedName
+      : L10n.string("Untitled Torrent", locale: locale)
     self.status = summary.status
     self.hasError = summary.hasError
     self.redactedErrorMessage = summary.redactedErrorMessage

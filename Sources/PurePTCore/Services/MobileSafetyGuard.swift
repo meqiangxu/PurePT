@@ -239,6 +239,7 @@ private struct ReviewedPayload: Equatable, Sendable {
   let addedDate: TimeInterval
   let directory: String
   let name: String
+  let hasNameEvidence: Bool
   let paths: [String]
 
   init(_ torrent: Torrent, files: [TorrentFile]?) {
@@ -246,6 +247,7 @@ private struct ReviewedPayload: Equatable, Sendable {
     addedDate = torrent.addedDate
     directory = torrent.downloadDir
     name = torrent.name
+    hasNameEvidence = torrent.telemetry.name
     paths = (files ?? torrent.files).map(\.name)
   }
 }
@@ -322,6 +324,17 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
       collisionProbeDidFail: collisionProbeDidFail,
       evaluatedAt: assessment.checkedAt ?? evaluatedAt
     )
+  }
+
+  /// Live redacted display name aligned with mobile list row fallback semantics.
+  func batchDisplayName(for id: TorrentID, secrets: [String]) -> String? {
+    guard let payload = payloads[id] else { return nil }
+    let redacted = SafetyRedactor.redactTransferTitle(payload.name, secrets: secrets)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard payload.hasNameEvidence, !redacted.isEmpty else {
+      return SafetyRedactor.redactTransferTitle(L10n.string("Untitled Torrent"), secrets: secrets)
+    }
+    return redacted
   }
 
   /// Creates a transfer action safety report.
