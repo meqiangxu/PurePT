@@ -686,4 +686,262 @@ struct Issue340MultiServerImportAppTests {
     #expect(await transport.countAdds(for: "nas.lan") == 1)
     #expect(await transport.countAdds(for: "remote.lan") == 0)
   }
+
+  @MainActor
+  @Test("Pure-v2 qBittorrent cached and fresh probes skip duplicates and block ambiguous prefixes")
+  func pureV2QBittorrentCachedAndFreshProbesPreventDuplicateMutations() async throws {
+    let rootA = String(repeating: "1", count: 32)
+    let rootB = String(repeating: "2", count: 32)
+    let fileTree =
+      "d5:A.bind0:d6:lengthi16384e11:pieces root32:\(rootA)ee"
+      + "5:B.bind0:d6:lengthi16384e11:pieces root32:\(rootB)eee"
+    let info =
+      "d9:file tree\(fileTree)"
+      + "12:meta versioni2e"
+      + "4:name10:Example-v2"
+      + "12:piece lengthi16384e"
+      + "7:privatei1ee"
+    let torrentData = Data(
+      "d8:announce27:https://tracker.example/ann4:info\(info)12:piece layersdee".utf8
+    )
+    let parsed = try TorrentFileParser.parse(data: torrentData)
+    let v2Hash = try #require(parsed.infoHash?.lowercased())
+    #expect(v2Hash.count == 64)
+    let truncated = String(v2Hash.prefix(40))
+    let truncatedID = try #require(TorrentID(validating: truncated))
+    let fullID = try #require(TorrentID(validating: v2Hash))
+    let wrongV2 = String(v2Hash.prefix(63)) + (v2Hash.hasSuffix("0") ? "1" : "0")
+    let source = MultiServerImportSource.torrentFile(metadata: parsed, selectedFileIndices: [0])
+
+    let scenarios: [(label: String, infoJSON: String, cachedID: TorrentID, expectBlocked: Bool)] = [
+      (
+        "truncated-wire-match",
+        """
+        [{
+          "hash":"\(truncated)",
+          "infohash_v1":"",
+          "infohash_v2":"\(v2Hash)",
+          "name":"Existing v2"
+        }]
+        """,
+        truncatedID,
+        false
+      ),
+      (
+        "full-v2-wire-match",
+        """
+        [{
+          "hash":"\(v2Hash)",
+          "infohash_v1":"",
+          "infohash_v2":"\(v2Hash)",
+          "name":"Existing Full v2"
+        }]
+        """,
+        fullID,
+        false
+      ),
+      (
+        "ambiguous-prefix-collision",
+        """
+        [{
+          "hash":"\(truncated)",
+          "infohash_v1":"",
+          "infohash_v2":"\(wrongV2)",
+          "name":"Colliding"
+        }]
+        """,
+        truncatedID,
+        true
+      ),
+    ]
+
+    for scenario in scenarios {
+      let isolated = try TestUserDefaults.makeIsolated(scope: "issue533-\(scenario.label)")
+      defer {
+        TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+      }
+
+      let transport = QBTMultiImportAppMockTransport(infoJSON: scenario.infoJSON)
+      let profile = ServerProfile(
+        id: UUID(),
+        name: "qBT",
+        host: "qbt.lan",
+        port: 8080,
+        username: "admin",
+        password: "secret",
+        engine: .qbittorrent
+      )
+      let appState = AppState(
+        profiles: [profile],
+        selectedProfileID: profile.id,
+        transport: transport,
+        userDefaults: isolated.defaults,
+        autoStartPolling: false,
+        batchOperationLogStore: InMemoryBatchOperationLogStore()
+      )
+      appState.connectionState = .connected
+      appState.sessionConfig = SessionConfig(
+        version: "5.2.2",
+        rpcVersion: 2,
+        downloadDir: "/downloads",
+        dhtEnabled: false,
+        pexEnabled: false,
+        lpdEnabled: false
+      )
+      appState.sessionStats = SessionStats(
+        activeTorrentCount: 0,
+        downloadSpeed: 0,
+        pausedTorrentCount: 1,
+        torrentCount: 1,
+        uploadSpeed: 0
+      )
+      appState.torrents = [
+        Torrent(
+          id: scenario.cachedID,
+          name: "Cached v2",
+          status: .stopped,
+          percentDone: 1,
+          totalSize: 32_768,
+          leftUntilDone: 0,
+          rateDownload: 0,
+          rateUpload: 0,
+          uploadRatio: 1,
+          uploadedEver: 0,
+          downloadedEver: 32_768,
+          eta: -1,
+          error: 0,
+          errorString: "",
+          downloadDir: "/downloads",
+          addedDate: 0,
+          trackerStats: [],
+          hashString: scenario.cachedID.rawValue
+        )
+      ]
+      appState.ptSafeModeEnabled = true
+
+      // Cached initial probe triggered by openMultiServerImportReview.
+      appState.openMultiServerImportReview(
+        source: source,
+        initialServerIDs: [profile.id],
+        initialPaused: false
+      )
+      await appState.fleetBridge.multiServerImportProbeTask?.value
+      let cachedPlan = try #require(appState.multiServerImportPlan, "\(scenario.label)")
+      if scenario.expectBlocked {
+        if case .blocked = cachedPlan.targets[0].disposition {
+        } else {
+          Issue.record("Expected cached probe to block \(scenario.label)")
+        }
+      } else {
+        #expect(cachedPlan.targets[0].disposition == .skippedDuplicate, "\(scenario.label)")
+      }
+      #expect(await transport.infoCount >= 1, "\(scenario.label)")
+
+      // Fresh probe via refreshMultiServerImportProbes.
+      await appState.refreshMultiServerImportProbes()
+      let freshPlan = try #require(appState.multiServerImportPlan, "\(scenario.label)")
+      if scenario.expectBlocked {
+        if case .blocked = freshPlan.targets[0].disposition {
+        } else {
+          Issue.record("Expected fresh probe to block \(scenario.label)")
+        }
+      } else {
+        #expect(freshPlan.targets[0].disposition == .skippedDuplicate, "\(scenario.label)")
+      }
+
+      // Attempting execute must never add, change priorities, or start the existing torrent.
+      _ = await appState.executeMultiServerImportReview()
+      #expect(await transport.addCount == 0, "\(scenario.label)")
+      #expect(await transport.filePrioCount == 0, "\(scenario.label)")
+      #expect(await transport.startCount == 0, "\(scenario.label)")
+    }
+  }
+}
+
+private actor QBTMultiImportAppMockTransport: RPCTransport {
+  private let infoJSON: String
+  private(set) var infoCount = 0
+  private(set) var addCount = 0
+  private(set) var filePrioCount = 0
+  private(set) var startCount = 0
+
+  init(infoJSON: String) {
+    self.infoJSON = infoJSON
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    if path.hasSuffix("/auth/login") {
+      return try Self.httpResponse(
+        url: url,
+        status: 200,
+        body: Data("Ok.".utf8),
+        headers: ["Set-Cookie": "SID=test-sid; Path=/; HttpOnly"]
+      )
+    }
+    if path.hasSuffix("/app/version") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("v5.2.2".utf8))
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("2.11.4".utf8))
+    }
+    if path.hasSuffix("/app/preferences") {
+      let prefs = """
+        {
+          "dht":false,
+          "pex":false,
+          "lsd":false,
+          "save_path":"/downloads",
+          "alt_dl_limit":0,
+          "alt_up_limit":0
+        }
+        """
+      return try Self.httpResponse(url: url, status: 200, body: Data(prefs.utf8))
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("0".utf8))
+    }
+    if path.hasSuffix("/torrents/categories") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("{}".utf8))
+    }
+    if path.hasSuffix("/torrents/info") {
+      infoCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data(infoJSON.utf8))
+    }
+    if path.hasSuffix("/torrents/add") {
+      addCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data("Ok.".utf8))
+    }
+    if path.hasSuffix("/torrents/filePrio") {
+      filePrioCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data())
+    }
+    if path.hasSuffix("/torrents/start") || path.hasSuffix("/torrents/resume") {
+      startCount += 1
+      return try Self.httpResponse(url: url, status: 200, body: Data())
+    }
+    return try Self.httpResponse(url: url, status: 200, body: Data("[]".utf8))
+  }
+
+  private static func httpResponse(
+    url: URL,
+    status: Int,
+    body: Data,
+    headers: [String: String] = ["Content-Type": "application/json"]
+  ) throws -> (Data, URLResponse) {
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (body, response)
+  }
 }

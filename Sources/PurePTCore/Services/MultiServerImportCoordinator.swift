@@ -159,6 +159,135 @@ public enum MultiServerImportCoordinator: Sendable {
     return keys
   }
 
+  /// Probes target inventory for duplicate infohashes (including qBittorrent v2 hashes).
+  public static func probeInventory(
+    profile: ServerProfile,
+    backend: any TorrentBackend,
+    source: MultiServerImportSource,
+    session: SessionConfig,
+    cachedSelectedStats: SessionStats? = nil,
+    cachedSelectedTorrents: [Torrent]? = nil,
+    timeout: TimeInterval = FleetMonitor.defaultRequestTimeout
+  ) async -> MultiServerImportInventoryProbeResult {
+    let canonicalHashes = source.canonicalInfoHashes
+    let hashesToCheck = Set(canonicalHashes)
+    let hasV2Hash = canonicalHashes.contains { $0.count == 64 }
+    let hasCache = cachedSelectedTorrents != nil && cachedSelectedStats != nil
+
+    if let qbBackend = backend as? QBittorrentBackend,
+      let primaryHash = canonicalHashes.first,
+      hasV2Hash || !hasCache
+    {
+      let alternateHash = canonicalHashes.dropFirst().first
+      do {
+        let result = try await qbBackend.fetchImportInventory(
+          matching: primaryHash,
+          alternate: alternateHash,
+          timeout: timeout
+        )
+        switch result {
+        case .clear(let torrents):
+          return MultiServerImportInventoryProbeResult(
+            identitySnapshot: captureIdentity(
+              engine: profile.engine,
+              session: session,
+              torrents: torrents
+            )
+          )
+        case .matched(let torrents, let match, let matchedHash):
+          return MultiServerImportInventoryProbeResult(
+            existingTorrentNamesByHash: [matchedHash: match.name],
+            identitySnapshot: captureIdentity(
+              engine: profile.engine,
+              session: session,
+              torrents: torrents
+            )
+          )
+        case .ambiguous(let reason):
+          return MultiServerImportInventoryProbeResult(
+            ambiguousInventoryError: reason
+          )
+        }
+      } catch {
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        return MultiServerImportInventoryProbeResult(
+          inventoryError: SensitiveTextRedactor.redactSensitiveText(detail)
+        )
+      }
+    }
+
+    if let cachedSelectedTorrents, let cachedSelectedStats {
+      var existingByHash: [String: String] = [:]
+      for torrent in cachedSelectedTorrents where torrent.id.isCanonicalInfoHash {
+        let key = torrent.id.rawValue.lowercased()
+        if hashesToCheck.contains(key) {
+          existingByHash[key] = torrent.name
+        }
+      }
+      return MultiServerImportInventoryProbeResult(
+        existingTorrentNamesByHash: existingByHash,
+        identitySnapshot: ServerIdentitySnapshot.capture(
+          engine: profile.engine,
+          session: session,
+          stats: cachedSelectedStats,
+          torrents: cachedSelectedTorrents
+        )
+      )
+    }
+
+    do {
+      let summaries = try await backend.getFleetTorrentSummaries(timeout: timeout)
+      var existingByHash: [String: String] = [:]
+      for summary in summaries where summary.id.isCanonicalInfoHash {
+        let key = summary.id.rawValue.lowercased()
+        if hashesToCheck.contains(key) {
+          existingByHash[key] = summary.name
+        }
+      }
+      let stats = SessionStats(
+        activeTorrentCount: summaries.filter(\.isActive).count,
+        downloadSpeed: summaries.reduce(0) { $0 + $1.rateDownload },
+        pausedTorrentCount: summaries.filter { $0.status == .stopped }.count,
+        torrentCount: summaries.count,
+        uploadSpeed: summaries.reduce(0) { $0 + $1.rateUpload }
+      )
+      return MultiServerImportInventoryProbeResult(
+        existingTorrentNamesByHash: existingByHash,
+        identitySnapshot: ServerIdentitySnapshot.capture(
+          engine: profile.engine,
+          session: session,
+          stats: stats,
+          summaries: summaries
+        )
+      )
+    } catch {
+      let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      return MultiServerImportInventoryProbeResult(
+        inventoryError: SensitiveTextRedactor.redactSensitiveText(detail)
+      )
+    }
+  }
+
+  private static func captureIdentity(
+    engine: EngineKind,
+    session: SessionConfig,
+    torrents: [Torrent]
+  ) -> ServerIdentitySnapshot {
+    let stats = SessionStats(
+      activeTorrentCount: torrents.filter(\.isActive).count,
+      downloadSpeed: torrents.reduce(0) { $0 + $1.rateDownload },
+      pausedTorrentCount: torrents.filter { $0.status == .stopped }.count,
+      torrentCount: torrents.count,
+      uploadSpeed: torrents.reduce(0) { $0 + $1.rateUpload }
+    )
+    return ServerIdentitySnapshot.capture(
+      engine: engine,
+      session: session,
+      stats: stats,
+      torrents: torrents
+    )
+  }
+
   /// Builds a complete review plan evaluating duplicates, shared paths, site rules, and safety.
   public static func buildReview(
     source: MultiServerImportSource,
@@ -578,7 +707,9 @@ public enum MultiServerImportCoordinator: Sendable {
       }
 
       if probe.isAvailable && !probe.isHeld {
-        if let inventoryError = probe.inventoryError {
+        if let ambiguousInventoryError = probe.ambiguousInventoryError {
+          warnings.append(.ambiguousDuplicateHash(detail: ambiguousInventoryError))
+        } else if let inventoryError = probe.inventoryError {
           warnings.append(.duplicateCheckUnverified(detail: inventoryError))
         }
         if case .mismatch(let reason) = identityStatus {
@@ -892,9 +1023,125 @@ public enum MultiServerImportCoordinator: Sendable {
       expectedEpoch: snapshot.epoch
     )
 
-    // Independent live identity verification when a baseline exists (fail closed if uncapturable).
+    // Independent live identity verification and qBittorrent v2 duplicate check (fail closed).
     var verifiedSession: SessionConfig?
-    if let baseline = target.baselineIdentity {
+    let canonicalHashes = source.canonicalInfoHashes
+    if let qbBackend = backend as? QBittorrentBackend,
+      let primaryHash = canonicalHashes.first,
+      canonicalHashes.contains(where: { $0.count == 64 })
+    {
+      let alternateHash = canonicalHashes.dropFirst().first
+      let needsIdentityFetch = target.baselineIdentity != nil && live.identitySnapshot == nil
+      let inventoryResult: QBittorrentBackend.ImportInventoryResult
+      do {
+        if needsIdentityFetch {
+          verifiedSession = try await BackendProfileBinding.withBinding(binding) {
+            try await backend.getSession()
+          }
+        }
+        inventoryResult = try await BackendProfileBinding.withBinding(binding) {
+          try await qbBackend.fetchImportInventory(
+            matching: primaryHash,
+            alternate: alternateHash,
+            timeout: config.requestTimeout
+          )
+        }
+      } catch {
+        let category = BatchFailureCategory.classify(error: error)
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        return MultiServerImportTargetOutcome(
+          serverID: target.serverID,
+          serverName: live.profile.name,
+          displayAddress: live.profile.activeDisplayAddress,
+          recordID: nil,
+          status: .failed,
+          failureCategory: needsIdentityFetch && category == .unknown
+            ? .unverifiedTarget : category,
+          redactedMessage: SensitiveTextRedactor.redactSensitiveText(detail),
+          submissionAttemptCount: 0
+        )
+      }
+
+      let inventoryTorrents: [Torrent]
+      let duplicateMatch: Torrent?
+      switch inventoryResult {
+      case .ambiguous(let reason):
+        return MultiServerImportTargetOutcome(
+          serverID: target.serverID,
+          serverName: live.profile.name,
+          displayAddress: live.profile.activeDisplayAddress,
+          recordID: nil,
+          status: .failed,
+          failureCategory: .validation,
+          redactedMessage: SensitiveTextRedactor.redactSensitiveText(reason),
+          submissionAttemptCount: 0
+        )
+      case .clear(let torrents):
+        inventoryTorrents = torrents
+        duplicateMatch = nil
+      case .matched(let torrents, let match, _):
+        inventoryTorrents = torrents
+        duplicateMatch = match
+      }
+
+      if let baseline = target.baselineIdentity {
+        let liveIdentity: ServerIdentitySnapshot
+        if let provided = live.identitySnapshot {
+          liveIdentity = provided
+        } else if let session = verifiedSession {
+          liveIdentity = captureIdentity(
+            engine: live.profile.engine,
+            session: session,
+            torrents: inventoryTorrents
+          )
+        } else {
+          return MultiServerImportTargetOutcome(
+            serverID: target.serverID,
+            serverName: live.profile.name,
+            displayAddress: live.profile.activeDisplayAddress,
+            recordID: nil,
+            status: .failed,
+            failureCategory: .unverifiedTarget,
+            redactedMessage: L10n.string("Could not capture daemon identity during preflight."),
+            submissionAttemptCount: 0
+          )
+        }
+        if case .mismatch(let reason, _) = ServerIdentityVerifier.compare(
+          baseline: baseline,
+          candidate: liveIdentity
+        ) {
+          return MultiServerImportTargetOutcome(
+            serverID: target.serverID,
+            serverName: live.profile.name,
+            displayAddress: live.profile.activeDisplayAddress,
+            recordID: nil,
+            status: .failed,
+            failureCategory: .staleTarget,
+            redactedMessage: L10n.format("Target identity mismatch: %@", reason),
+            submissionAttemptCount: 0
+          )
+        }
+      }
+
+      if let duplicateMatch {
+        return MultiServerImportTargetOutcome(
+          serverID: target.serverID,
+          serverName: live.profile.name,
+          displayAddress: live.profile.activeDisplayAddress,
+          recordID: nil,
+          status: .skipped,
+          failureCategory: .duplicate,
+          redactedMessage: L10n.format(
+            "Already on %@: %@",
+            live.profile.name,
+            SensitiveTextRedactor.redactSensitiveText(duplicateMatch.name)
+          ),
+          resolvedTorrentID: duplicateMatch.id,
+          wasDuplicate: true,
+          submissionAttemptCount: 0
+        )
+      }
+    } else if let baseline = target.baselineIdentity {
       do {
         let liveIdentity: ServerIdentitySnapshot
         if let provided = live.identitySnapshot {

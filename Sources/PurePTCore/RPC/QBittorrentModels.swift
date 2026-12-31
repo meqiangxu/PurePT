@@ -301,7 +301,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
 
   /// Creates a snapshot from a dictionary key hash and initial patch.
   init(hash: String, patch: QBittorrentTorrentPatch) {
-    let normalizedHash = TorrentID.normalize(patch.hash ?? hash)
+    let patchHash = patch.hash.map(TorrentID.normalize) ?? ""
+    let normalizedHash = patchHash.isEmpty ? TorrentID.normalize(hash) : patchHash
     self.hash = normalizedHash
     self.infohashV1 = patch.infohashV1
     self.name = patch.name
