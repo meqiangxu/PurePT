@@ -1415,10 +1415,16 @@ final class MobileShellModel {
         _ = switchToServer(id: activeID)
       }
       transferBrowser.setSearchQuery("")
+      let wasAlreadyOnErrors = transferBrowser.activeFilter == .errors
       transferBrowser.setFilter(.errors)
-      if let saved = savedServer, saved.credentialLoadWarning == nil {
+      if let saved = savedServer, saved.credentialLoadWarning == nil,
+        wasAlreadyOnErrors || !transferBrowser.isAwaitingErrorInspectionRefresh
+      {
         Task {
-          await transferBrowser.refreshNow(forceFullSync: true)
+          await transferBrowser.refreshNow(
+            forceFullSync: true,
+            coalescePendingErrorInspection: true
+          )
         }
       }
       return .transfers

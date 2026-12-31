@@ -269,6 +269,13 @@ struct MultiServerImportReviewSheet: View {
         }
 
         GridRow {
+          Text(L10n.string("Labels"))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          labelsSummaryView(target)
+        }
+
+        GridRow {
           Text(L10n.string("File Selection"))
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -369,6 +376,24 @@ struct MultiServerImportReviewSheet: View {
       Text(L10n.string("Unsupported"))
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder
+  private func labelsSummaryView(_ target: MultiServerImportTargetReview) -> some View {
+    if target.supportsLabels {
+      Text(target.localizedLabelsSummary)
+        .font(.caption)
+        .foregroundStyle(target.effectiveLabels.isEmpty ? .secondary : .primary)
+        .lineLimit(2)
+    } else {
+      let hasDroppedLabels = target.warnings.contains {
+        if case .labelsUnsupported = $0 { return true }
+        return false
+      }
+      Text(target.localizedLabelsSummary)
+        .font(.caption.weight(hasDroppedLabels ? .medium : .regular))
+        .foregroundStyle(hasDroppedLabels ? .orange : .secondary)
     }
   }
 

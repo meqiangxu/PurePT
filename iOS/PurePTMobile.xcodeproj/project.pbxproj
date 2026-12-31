@@ -45,6 +45,8 @@
 		A10000040000000000000039 /* Issue351MobilePresetsAndBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */; };
 		A10000040000000000000041 /* Issue350ShareExtensionHostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000041 /* Issue350ShareExtensionHostTests.swift */; };
 		A10000040000000000000042 /* Issue578PortraitLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000042 /* Issue578PortraitLaunchTests.swift */; };
+		A10000040000000000000580 /* Issue580ErrorsDeepLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000580 /* Issue580ErrorsDeepLinkTests.swift */; };
+		A10000040000000000000043 /* Issue575CombinedServerFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000043 /* Issue575CombinedServerFilterTests.swift */; };
 		A10000090000000000000010 /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A10000090000000000000011 /* ShareExtensionRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000003 /* ShareExtensionRootView.swift */; };
@@ -130,6 +132,8 @@
 		A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue351MobilePresetsAndBatchTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000041 /* Issue350ShareExtensionHostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue350ShareExtensionHostTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000042 /* Issue578PortraitLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue578PortraitLaunchTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000580 /* Issue580ErrorsDeepLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue580ErrorsDeepLinkTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000043 /* Issue575CombinedServerFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue575CombinedServerFilterTests.swift; sourceTree = "<group>"; };
 		A10000090000000000000001 /* ShareExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShareExtension.xcconfig; sourceTree = "<group>"; };
 		A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionAttachmentLoader.swift; sourceTree = "<group>"; };
 		A10000090000000000000003 /* ShareExtensionRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionRootView.swift; sourceTree = "<group>"; };
@@ -297,6 +301,8 @@
 				A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */,
 				A10000030000000000000041 /* Issue350ShareExtensionHostTests.swift */,
 				A10000030000000000000042 /* Issue578PortraitLaunchTests.swift */,
+				A10000030000000000000580 /* Issue580ErrorsDeepLinkTests.swift */,
+				A10000030000000000000043 /* Issue575CombinedServerFilterTests.swift */,
 				A10000020000000000000011 /* Resources */,
 			);
 			path = PurePTMobileTests;
@@ -497,6 +503,8 @@
 				A10000040000000000000039 /* Issue351MobilePresetsAndBatchTests.swift in Sources */,
 				A10000040000000000000041 /* Issue350ShareExtensionHostTests.swift in Sources */,
 				A10000040000000000000042 /* Issue578PortraitLaunchTests.swift in Sources */,
+				A10000040000000000000580 /* Issue580ErrorsDeepLinkTests.swift in Sources */,
+				A10000040000000000000043 /* Issue575CombinedServerFilterTests.swift in Sources */,
 				A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

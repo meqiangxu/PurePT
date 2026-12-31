@@ -227,7 +227,83 @@ extension AppState {
     }
   }
 
-  func startPolling(initialManualRefresh: Bool = false) {
+  private func sleepForEndpointSafetyRetry(_ delay: TimeInterval) async -> Bool {
+    do {
+      if let handler = endpointSafetyRetrySleepHandlerForTesting {
+        try await handler(delay)
+      } else {
+        try await Task.sleep(nanoseconds: Self.pollingSleepNanoseconds(for: delay))
+      }
+      return !Task.isCancelled
+    } catch {
+      return false
+    }
+  }
+
+  private func waitForPTSafeModeVerificationBeforePolling(
+    profileID: UUID,
+    epoch: Int,
+    initialDelay: TimeInterval?
+  ) async -> Bool {
+    var safetyDelay = initialDelay
+    while !Task.isCancelled, epoch == connectionEpoch {
+      if let sleepDuration = safetyDelay {
+        guard await sleepForEndpointSafetyRetry(sleepDuration) else { return false }
+        guard !Task.isCancelled, epoch == connectionEpoch else { return false }
+      }
+      if pausePollingInBackground && !isAppActive {
+        safetyDelay = effectivePollingDelay
+        continue
+      }
+      guard selectedProfileID == profileID else {
+        return false
+      }
+      guard isPollingDesired else {
+        pollingBackoff.reset()
+        currentBackoffDelay = nil
+        return false
+      }
+      if let blocked = endpointSafetyStopMessageIfBlocked(for: profileID) {
+        applyEndpointSafetyStop(redactedMessage: blocked)
+        return false
+      }
+      if !ptSafeModeEnabled {
+        return true
+      }
+      guard await syncClientProfileIfNeeded(for: epoch) else {
+        if !Task.isCancelled, epoch == connectionEpoch, selectedProfileID == profileID {
+          if let blocked = endpointSafetyStopMessageIfBlocked(for: profileID) {
+            applyEndpointSafetyStop(redactedMessage: blocked)
+          } else {
+            sessionConfig = nil
+            pollingBackoff.reset()
+            currentBackoffDelay = nil
+          }
+        }
+        return false
+      }
+      guard !Task.isCancelled, epoch == connectionEpoch else { return false }
+      switch await verifyPTSafeModeForEndpointSwitch(
+        activeID: profileID,
+        epoch: epoch,
+        allowRetry: true
+      ) {
+      case .verified:
+        return true
+      case .retryLater(let delay):
+        safetyDelay = delay
+      case .stop, .cancelled:
+        return false
+      }
+    }
+    return false
+  }
+
+  func startPolling(
+    initialManualRefresh: Bool = false,
+    initialDelay: TimeInterval? = nil,
+    requirePTSafeVerificationBeforeRefresh: Bool = false
+  ) {
     isPollingDesired = true
     reconcileFleetMonitor()
     if restoreSafetyHold.isProfileHeld(selectedProfileID) {
@@ -243,8 +319,33 @@ extension AppState {
     profileSwitchTask?.cancel()
     profileSwitchTask = nil
     pollingTask?.cancel()
+    let expectedEpoch = connectionEpoch
+    let expectedProfileID = selectedProfileID
     pollingTask = Task { [weak self] in
       guard let self, !Task.isCancelled else { return }
+      if requirePTSafeVerificationBeforeRefresh {
+        let verified = await self.waitForPTSafeModeVerificationBeforePolling(
+          profileID: expectedProfileID,
+          epoch: expectedEpoch,
+          initialDelay: initialDelay
+        )
+        guard verified, !Task.isCancelled, expectedEpoch == self.connectionEpoch else {
+          if !Task.isCancelled && expectedEpoch == self.connectionEpoch {
+            self.pollingTask = nil
+          }
+          return
+        }
+      } else if let initialDelay {
+        guard await self.sleepForEndpointSafetyRetry(initialDelay),
+          !Task.isCancelled,
+          expectedEpoch == self.connectionEpoch
+        else {
+          if !Task.isCancelled && expectedEpoch == self.connectionEpoch {
+            self.pollingTask = nil
+          }
+          return
+        }
+      }
       await self.refresh(
         forceSessionFetch: true,
         forceFullSync: true,

@@ -439,41 +439,47 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
       }
 
     case .loading:
+      let copy = CombinedTransferStateCopy.resolve(
+        viewState: coordinator.viewState,
+        filteredServer: coordinator.filteredServerState
+      )
       VStack(spacing: 12) {
         ProgressView()
-        Text(L10n.string("Loading transfers..."))
+        Text(copy.description)
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
       .frame(maxWidth: .infinity)
 
     case .empty:
+      let filteredServer = coordinator.filteredServerState
+      let copy = CombinedTransferStateCopy.resolve(
+        viewState: coordinator.viewState,
+        filteredServer: filteredServer
+      )
       ContentUnavailableView {
-        Label(L10n.string("No Transfers"), systemImage: "tray")
+        Label(copy.title, systemImage: "tray")
       } description: {
-        Text(L10n.string("No transfers were reported by your connected servers."))
+        Text(copy.description)
       } actions: {
-        Button(L10n.string("Refresh")) {
-          Task {
-            await coordinator.refreshAll(forceSessionFetch: true)
+        if copy.showsAction {
+          Button(L10n.string("Refresh")) {
+            refreshCurrentScope(filteredServer)
           }
+          .mobilePrimaryProminentButton()
+          .disabled(copy.isActionDisabled)
         }
-        .mobilePrimaryProminentButton()
       }
 
     case .noResults(let totalCount):
+      let copy = CombinedTransferStateCopy.resolve(
+        viewState: .noResults(totalCount: totalCount),
+        filteredServer: coordinator.filteredServerState
+      )
       ContentUnavailableView {
-        Label(
-          L10n.string("No Matching Transfers"),
-          systemImage: "line.3.horizontal.decrease.circle"
-        )
+        Label(copy.title, systemImage: "line.3.horizontal.decrease.circle")
       } description: {
-        Text(
-          L10n.format(
-            "No transfers match the active filter or search (%lld total across servers).",
-            totalCount
-          )
-        )
+        Text(copy.description)
       } actions: {
         Button(L10n.string("Clear Filters")) {
           coordinator.clearFiltersAndSearch()
@@ -482,17 +488,23 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
       }
 
     case .allOffline(let message):
+      let filteredServer = coordinator.filteredServerState
+      let copy = CombinedTransferStateCopy.resolve(
+        viewState: .allOffline(message: message),
+        filteredServer: filteredServer
+      )
       ContentUnavailableView {
-        Label(L10n.string("All Servers Offline"), systemImage: "wifi.exclamationmark")
+        Label(copy.title, systemImage: "wifi.exclamationmark")
       } description: {
-        Text(message)
+        Text(copy.description)
       } actions: {
-        Button(L10n.string("Retry")) {
-          Task {
-            await coordinator.refreshAll(forceSessionFetch: true)
+        if copy.showsAction {
+          Button(L10n.string("Retry")) {
+            refreshCurrentScope(filteredServer)
           }
+          .mobilePrimaryProminentButton()
+          .disabled(copy.isActionDisabled)
         }
-        .mobilePrimaryProminentButton()
       }
 
     case .populated:
@@ -584,6 +596,16 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
     .background(.bar)
   }
 
+  private func refreshCurrentScope(_ filteredServer: CombinedServerState?) {
+    Task {
+      if let filteredServer {
+        await coordinator.refreshServer(id: filteredServer.id, forceSessionFetch: true)
+      } else {
+        await coordinator.refreshAll(forceSessionFetch: true)
+      }
+    }
+  }
+
   private func triggerBatch(_ action: MobileBatchAction) {
     guard let onRequestBatchAction, !selectedScopedIDs.isEmpty else { return }
     let targets = coordinator.visibleRows.compactMap { row -> MobileBatchTarget? in
@@ -632,6 +654,92 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
       return .secondary
     case .error:
       return MobileTheme.dangerForeground.color(for: colorScheme)
+    }
+  }
+}
+
+/// Scope-aware localized copy and action state for non-populated combined view states.
+struct CombinedTransferStateCopy: Equatable {
+  let title: String
+  let description: String
+  let showsAction: Bool
+  let isActionDisabled: Bool
+
+  static func resolve(
+    viewState: CombinedTransferViewState,
+    filteredServer: CombinedServerState?
+  ) -> CombinedTransferStateCopy {
+    switch viewState {
+    case .loading:
+      let description: String
+      if let filteredServer {
+        description = L10n.format("Loading transfers from %@...", filteredServer.profileName)
+      } else {
+        description = L10n.string("Loading transfers...")
+      }
+      return CombinedTransferStateCopy(
+        title: "",
+        description: description,
+        showsAction: false,
+        isActionDisabled: false
+      )
+
+    case .empty:
+      let description: String
+      if let filteredServer {
+        description = L10n.format("No transfers were reported by %@.", filteredServer.profileName)
+      } else {
+        description = L10n.string("No transfers were reported by your connected servers.")
+      }
+      return CombinedTransferStateCopy(
+        title: L10n.string("No Transfers"),
+        description: description,
+        showsAction: filteredServer?.canPoll ?? true,
+        isActionDisabled: filteredServer?.isPolling ?? false
+      )
+
+    case .noResults(let totalCount):
+      let description: String
+      if let filteredServer {
+        description = L10n.format(
+          "No transfers match the active filter or search (%lld total on %@).",
+          totalCount,
+          filteredServer.profileName
+        )
+      } else {
+        description = L10n.format(
+          "No transfers match the active filter or search (%lld total across servers).",
+          totalCount
+        )
+      }
+      return CombinedTransferStateCopy(
+        title: L10n.string("No Matching Transfers"),
+        description: description,
+        showsAction: true,
+        isActionDisabled: false
+      )
+
+    case .allOffline(let message):
+      let title: String
+      if let filteredServer {
+        title = L10n.format("%@ is offline", filteredServer.profileName)
+      } else {
+        title = L10n.string("All Servers Offline")
+      }
+      return CombinedTransferStateCopy(
+        title: title,
+        description: message,
+        showsAction: filteredServer?.canPoll ?? true,
+        isActionDisabled: filteredServer?.isPolling ?? false
+      )
+
+    case .inactive, .noServers, .populated:
+      return CombinedTransferStateCopy(
+        title: "",
+        description: "",
+        showsAction: false,
+        isActionDisabled: false
+      )
     }
   }
 }

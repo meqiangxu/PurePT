@@ -3170,6 +3170,375 @@ struct Issue340MultiServerImportTests {
     #expect(await backends[qbtClear.id]?.addCalls.first?.category == nil)
     #expect(await backends[qbtSet.id]?.addCalls.first?.category == "TV")
   }
+
+  @Test(
+    "Mixed-capability import discloses unsupported labels and preserves supported labels (#535)")
+  func mixedCapabilityLabelDisclosureAndDelivery() async throws {
+    let txV17 = ServerProfile(
+      id: UUID(),
+      name: "TX 17",
+      host: "tx17.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let qbt = ServerProfile(
+      id: UUID(),
+      name: "qBT",
+      host: "qbt.example",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let txV15 = ServerProfile(
+      id: UUID(),
+      name: "TX 15",
+      host: "tx15.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let txV15Cleared = ServerProfile(
+      id: UUID(),
+      name: "TX 15 Cleared",
+      host: "tx15-clear.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let txEmptyLabels = ServerProfile(
+      id: UUID(),
+      name: "TX Empty",
+      host: "tx-empty.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let allServers = [txV17, qbt, txV15, txV15Cleared, txEmptyLabels]
+    let probes: [UUID: MultiServerImportServerProbe] = [
+      txV17.id: MultiServerImportServerProbe(
+        profile: txV17,
+        connectionGeneration: 1,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/tx17",
+        isPTSafe: true,
+        supportsLabels: true
+      ),
+      qbt.id: MultiServerImportServerProbe(
+        profile: qbt,
+        connectionGeneration: 2,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/qbt",
+        isPTSafe: true,
+        supportsLabels: true
+      ),
+      txV15.id: MultiServerImportServerProbe(
+        profile: txV15,
+        connectionGeneration: 3,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/tx15",
+        isPTSafe: true,
+        supportsLabels: false
+      ),
+      txV15Cleared.id: MultiServerImportServerProbe(
+        profile: txV15Cleared,
+        connectionGeneration: 4,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/tx15-clear",
+        isPTSafe: true,
+        supportsLabels: false
+      ),
+      txEmptyLabels.id: MultiServerImportServerProbe(
+        profile: txEmptyLabels,
+        connectionGeneration: 5,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/tx-empty",
+        isPTSafe: true,
+        supportsLabels: true
+      ),
+    ]
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "d", count: 40))&dn=LabelsTest"
+      )
+    )
+    let drafts = [
+      MultiServerImportTargetDraft(serverID: txV17.id),
+      MultiServerImportTargetDraft(serverID: qbt.id),
+      MultiServerImportTargetDraft(serverID: txV15.id),
+      MultiServerImportTargetDraft(serverID: txV15Cleared.id, labelsOverride: []),
+      MultiServerImportTargetDraft(serverID: txEmptyLabels.id, labelsOverride: []),
+    ]
+    let config = MultiServerImportConfig(
+      ptSafeModeEnabled: true,
+      defaultPaused: false,
+      defaultLabels: ["PT", "Movies"]
+    )
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: drafts,
+      probesByServerID: probes,
+      allServers: allServers,
+      config: config
+    )
+    let byID = Dictionary(uniqueKeysWithValues: plan.targets.map { ($0.serverID, $0) })
+
+    let v17Target = try #require(byID[txV17.id])
+    let qbtTarget = try #require(byID[qbt.id])
+    let v15Target = try #require(byID[txV15.id])
+    let v15ClearedTarget = try #require(byID[txV15Cleared.id])
+    let emptyTarget = try #require(byID[txEmptyLabels.id])
+
+    #expect(v17Target.supportsLabels == true)
+    #expect(v17Target.effectiveLabels == ["PT", "Movies"])
+    #expect(v17Target.localizedLabelsSummary == "PT, Movies")
+    #expect(
+      !v17Target.warnings.contains {
+        if case .labelsUnsupported = $0 { return true }
+        return false
+      }
+    )
+
+    #expect(qbtTarget.supportsLabels == true)
+    #expect(qbtTarget.effectiveLabels == ["PT", "Movies"])
+    #expect(qbtTarget.localizedLabelsSummary == "PT, Movies")
+
+    #expect(v15Target.supportsLabels == false)
+    #expect(v15Target.effectiveLabels.isEmpty)
+    #expect(
+      v15Target.warnings.contains(.labelsUnsupported(requestedLabels: ["PT", "Movies"]))
+    )
+    let droppedWarning = MultiServerImportWarning.labelsUnsupported(
+      requestedLabels: ["PT", "Movies"]
+    )
+    #expect(droppedWarning.severity == .warning)
+
+    L10n.withLanguageMode(.english) {
+      #expect(v15Target.localizedLabelsSummary == "Unsupported")
+      #expect(emptyTarget.localizedLabelsSummary == "None")
+      #expect(
+        droppedWarning.localizedDescription
+          == "Labels (PT, Movies) are not supported by this server and will be omitted."
+      )
+    }
+    L10n.withLanguageMode(.spanish) {
+      #expect(droppedWarning.localizedDescription.contains("PT, Movies"))
+      #expect(droppedWarning.localizedDescription.contains("etiquetas"))
+    }
+    L10n.withLanguageMode(.simplifiedChinese) {
+      #expect(droppedWarning.localizedDescription.contains("PT, Movies"))
+      #expect(droppedWarning.localizedDescription.contains("标签"))
+    }
+
+    // Explicitly clearing labels on an RPC 15 target suppresses the warning.
+    #expect(
+      !v15ClearedTarget.warnings.contains {
+        if case .labelsUnsupported = $0 { return true }
+        return false
+      }
+    )
+
+    // Execution delivers labels only to supported targets.
+    let backends: [UUID: ImportMockBackend] = [
+      txV17.id: ImportMockBackend(
+        profile: txV17,
+        sessionConfig: SessionConfig(
+          rpcVersion: 17,
+          dhtEnabled: false,
+          pexEnabled: false,
+          lpdEnabled: false
+        )
+      ),
+      qbt.id: ImportMockBackend(
+        profile: qbt,
+        sessionConfig: SessionConfig(
+          rpcVersion: 0,
+          dhtEnabled: false,
+          pexEnabled: false,
+          lpdEnabled: false
+        )
+      ),
+      txV15.id: ImportMockBackend(
+        profile: txV15,
+        sessionConfig: SessionConfig(
+          rpcVersion: 15,
+          dhtEnabled: false,
+          pexEnabled: false,
+          lpdEnabled: false
+        )
+      ),
+    ]
+    let generations: [UUID: UInt64] = [txV17.id: 1, qbt.id: 2, txV15.id: 3]
+    let execPlan = MultiServerImportReviewPlan(
+      source: source,
+      targets: [v17Target, qbtTarget, v15Target],
+      globalWarnings: plan.globalWarnings
+    )
+    let result = await MultiServerImportCoordinator.execute(
+      plan: execPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { id in
+          guard let server = allServers.first(where: { $0.id == id }),
+            let backend = backends[id],
+            let generation = generations[id]
+          else {
+            return nil
+          }
+          return MultiServerImportResolvedServer(
+            profile: server,
+            connectionGeneration: generation,
+            isAvailable: true,
+            backend: backend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    )
+    #expect(result.totalCounts.confirmed == 3)
+    #expect(await backends[txV17.id]?.addCalls.first?.labels == ["PT", "Movies"])
+    #expect(await backends[qbt.id]?.addCalls.first?.labels == ["PT", "Movies"])
+    #expect(await backends[txV15.id]?.addCalls.first?.labels == [])
+  }
+
+  @Test("Tracker profile labels warn on RPC 15 and execution downgrade reports skipped labels")
+  func trackerLabelsWarningAndExecutionDowngradeDisclosure() async throws {
+    let txV15 = ServerProfile(
+      id: UUID(),
+      name: "TX 15",
+      host: "tx15-tracker.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let txDowngraded = ServerProfile(
+      id: UUID(),
+      name: "TX Downgraded",
+      host: "tx-downgrade.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let trackerProfile = TrackerProfile(
+      displayName: "Alpha",
+      hostRules: [TrackerHostRule(host: "tracker.alpha.example")],
+      serverID: txV15.id,
+      labels: ["SiteTag"]
+    )
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "e", count: 40))"
+          + "&dn=TrackerLabeled&tr=https%3A%2F%2Ftracker.alpha.example%2Fannounce"
+      )
+    )
+    let config = MultiServerImportConfig(
+      ptSafeModeEnabled: true,
+      trackerProfiles: [trackerProfile],
+      defaultPaused: false
+    )
+    let probes: [UUID: MultiServerImportServerProbe] = [
+      txV15.id: MultiServerImportServerProbe(
+        profile: txV15,
+        connectionGeneration: 1,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/v15",
+        isPTSafe: true,
+        supportsLabels: false
+      ),
+      txDowngraded.id: MultiServerImportServerProbe(
+        profile: txDowngraded,
+        connectionGeneration: 2,
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/down",
+        isPTSafe: true,
+        supportsLabels: true
+      ),
+    ]
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [
+        MultiServerImportTargetDraft(serverID: txV15.id),
+        MultiServerImportTargetDraft(serverID: txDowngraded.id),
+      ],
+      probesByServerID: probes,
+      allServers: [txV15, txDowngraded],
+      config: config
+    )
+    let v15Target = try #require(plan.targets.first { $0.serverID == txV15.id })
+    #expect(v15Target.effectiveLabels.isEmpty)
+    #expect(v15Target.warnings.contains(.labelsUnsupported(requestedLabels: ["SiteTag"])))
+
+    // Simulate a server that advertised RPC 17 during review but reports RPC 15 during execution.
+    let downgradedTarget = try #require(plan.targets.first { $0.serverID == txDowngraded.id })
+    #expect(downgradedTarget.effectiveLabels == ["SiteTag"])
+    let downgradedBackend = ImportMockBackend(
+      profile: txDowngraded,
+      sessionConfig: SessionConfig(
+        rpcVersion: 15,
+        dhtEnabled: false,
+        pexEnabled: false,
+        lpdEnabled: false
+      )
+    )
+    let execPlan = MultiServerImportReviewPlan(
+      source: source,
+      targets: [downgradedTarget],
+      globalWarnings: []
+    )
+    let result = await MultiServerImportCoordinator.execute(
+      plan: execPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txDowngraded,
+            connectionGeneration: 2,
+            isAvailable: true,
+            backend: downgradedBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    )
+    let outcome = try #require(result.targetOutcomes.first)
+    #expect(outcome.status == .confirmed)
+    #expect(await downgradedBackend.addCalls.first?.labels == [])
+    #expect(outcome.redactedMessage.contains("SiteTag"))
+    #expect(outcome.redactedMessage.contains("RPC v15"))
+
+    // Ensure sensitive labels are redacted in warning descriptions and summaries.
+    let secretLabel = "https://tracker.example/1234567890abcdef1234567890abcdef/announce"
+    let redactedWarning = MultiServerImportWarning.labelsUnsupported(
+      requestedLabels: [secretLabel]
+    )
+    #expect(!redactedWarning.localizedDescription.contains("1234567890abcdef1234567890abcdef"))
+    let redactedTarget = MultiServerImportTargetReview(
+      serverID: UUID(),
+      serverName: "Redacted",
+      engine: .transmission,
+      displayAddress: "tx.example:9091",
+      endpointDedupKey: "transmission|tx.example:9091",
+      connectionGeneration: 1,
+      connectionToken: "token",
+      binding: nil,
+      isAdditionalCopy: false,
+      targetPath: "/downloads",
+      targetPathSource: .sessionDefault,
+      availableSpace: .unknown(reason: nil),
+      supportsCategories: false,
+      effectiveCategory: nil,
+      availableCategories: [],
+      categoriesLoaded: false,
+      supportsLabels: true,
+      effectiveLabels: [secretLabel],
+      fileSelectionSummary: "All files",
+      hasFileMetadata: false,
+      unwantedFileIndices: [],
+      proposedPaused: true,
+      ptSafeStatus: .verifiedSafe,
+      identityStatus: .noBaseline,
+      baselineIdentity: nil,
+      warnings: [],
+      disposition: .ready,
+      requiresReviewAcknowledgement: false,
+      reviewAcknowledged: false
+    )
+    #expect(!redactedTarget.localizedLabelsSummary.contains("1234567890abcdef1234567890abcdef"))
+  }
 }
 
 private actor QBTInventoryV2MockTransport: RPCTransport {

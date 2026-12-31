@@ -6,7 +6,13 @@ struct SingleServerEditorFields: View {
   @Binding var draft: ServerEndpointDraft
   @Binding var newPresetPath: String
   @Binding var downloadDirPresets: [String]
+  var presetError: Binding<String?>?
   var showPresetEditor: Bool = true
+  @State private var localPresetError: String?
+
+  private var activePresetError: String? {
+    presetError?.wrappedValue ?? localPresetError
+  }
 
   private var validationError: ServerEndpointValidationError? {
     let trimmedHost = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -148,6 +154,9 @@ struct SingleServerEditorFields: View {
             TextField("/volume1/Media/Movies", text: $newPresetPath)
               .textFieldStyle(.roundedBorder)
               .font(.system(size: 12, design: .monospaced))
+              .onChange(of: newPresetPath) { _, _ in
+                setPresetError(nil)
+              }
               .onSubmit {
                 addPreset()
               }
@@ -157,6 +166,12 @@ struct SingleServerEditorFields: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(newPresetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+
+          if let activePresetError {
+            Label(activePresetError, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption2)
+              .foregroundStyle(.red)
           }
 
           if !downloadDirPresets.isEmpty {
@@ -190,11 +205,40 @@ struct SingleServerEditorFields: View {
     }
   }
 
-  private func addPreset() {
-    guard let normalized = DownloadDirectoryCatalog.normalizePath(newPresetPath) else { return }
-    if !downloadDirPresets.contains(normalized) {
-      downloadDirPresets.append(normalized)
+  @discardableResult
+  static func appendValidatedPreset(
+    _ rawPath: String,
+    to presets: inout [String]
+  ) -> Result<String, ServerConnectionListImporter.DirectoryPresetValidationError> {
+    switch ServerConnectionListImporter.validateDirectoryPreset(rawPath) {
+    case .success(let normalized):
+      if !presets.contains(normalized) {
+        presets.append(normalized)
+      }
+      return .success(normalized)
+    case .failure(let error):
+      return .failure(error)
     }
-    newPresetPath = ""
+  }
+
+  private func setPresetError(_ message: String?) {
+    if let presetError {
+      presetError.wrappedValue = message
+    } else {
+      localPresetError = message
+    }
+  }
+
+  private func addPreset() {
+    guard !newPresetPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    switch Self.appendValidatedPreset(newPresetPath, to: &downloadDirPresets) {
+    case .success:
+      newPresetPath = ""
+      setPresetError(nil)
+    case .failure(let error):
+      setPresetError(
+        error.errorDescription ?? L10n.string("Directory preset must be an absolute path.")
+      )
+    }
   }
 }

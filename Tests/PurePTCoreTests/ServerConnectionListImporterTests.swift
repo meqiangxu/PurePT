@@ -422,4 +422,68 @@ struct ServerConnectionListImporterTests {
       }
     }
   }
+
+  @Test(
+    "validateDirectoryPreset accepts supported absolute paths and normalizes them",
+    arguments: [
+      ("/volume1/Media/Movies", "/volume1/Media/Movies"),
+      ("  /volume1/Media/Movies/  ", "/volume1/Media/Movies"),
+      ("/volume1//Media/./Movies/", "/volume1/Media/Movies"),
+      ("/", "/"),
+      ("///", "/"),
+      ("/volume1/Movies..2025", "/volume1/Movies..2025"),
+      ("C:\\", "C:\\"),
+      ("D:/", "D:/"),
+      ("D:\\PT\\Movies\\", "D:\\PT\\Movies"),
+      ("D:/PT/Series/", "D:/PT/Series"),
+      ("\\\\nas\\media\\Movies\\", "\\\\nas\\media\\Movies"),
+      ("//nas/media/Movies/", "//nas/media/Movies"),
+    ]
+  )
+  func validateDirectoryPresetAcceptsAbsolutePaths(raw: String, expected: String) {
+    #expect(ServerConnectionListImporter.validateDirectoryPreset(raw) == .success(expected))
+  }
+
+  @Test(
+    "validateDirectoryPreset rejects relative paths, traversal, URLs, and control chars",
+    arguments: [
+      ("", ServerConnectionListImporter.DirectoryPresetValidationError.empty),
+      ("   ", .empty),
+      ("relative/dir", .notAbsolutePath),
+      ("./movies", .notAbsolutePath),
+      ("~/Downloads", .notAbsolutePath),
+      ("C:relative", .notAbsolutePath),
+      ("\\single\\root", .notAbsolutePath),
+      ("\\\\", .notAbsolutePath),
+      ("\\\\server", .notAbsolutePath),
+      ("//server", .notAbsolutePath),
+      ("\\\\.\\C:\\Movies", .notAbsolutePath),
+      ("\\\\?\\C:\\Movies", .notAbsolutePath),
+      ("file:/volume1/movies", .notAbsolutePath),
+      ("D:\\PT\\Movies.", .notAbsolutePath),
+      ("D:\\PT\\file:stream", .notAbsolutePath),
+      ("../outside", .containsTraversalSegment),
+      ("/ok/../traversal", .containsTraversalSegment),
+      ("/ok/..\\traversal", .containsTraversalSegment),
+      ("C:\\PT\\..\\outside", .containsTraversalSegment),
+      ("D:\\PT\\..\\\u{0301}x", .containsTraversalSegment),
+      ("\\\\nas\\share\\..\\outside", .containsTraversalSegment),
+      ("https://bad.example.com/movies", .urlNotAllowed),
+      ("http://bad.example.com/movies", .urlNotAllowed),
+      ("file:///volume1/movies", .urlNotAllowed),
+      ("ftp://nas.local/movies", .urlNotAllowed),
+      ("/volume1/https://bad.example.com", .urlNotAllowed),
+      ("/volume1/Movies\0bad", .containsControlCharacters),
+      ("/volume1/Movies\n", .containsControlCharacters),
+      ("/volume1/Movies\r", .containsControlCharacters),
+      ("\t/volume1/Movies", .containsControlCharacters),
+      ("/volume1/Movies\u{007F}", .containsControlCharacters),
+    ]
+  )
+  func validateDirectoryPresetRejectsInvalidPaths(
+    raw: String,
+    expectedError: ServerConnectionListImporter.DirectoryPresetValidationError
+  ) {
+    #expect(ServerConnectionListImporter.validateDirectoryPreset(raw) == .failure(expectedError))
+  }
 }

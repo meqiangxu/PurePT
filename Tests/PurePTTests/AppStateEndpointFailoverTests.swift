@@ -2778,6 +2778,603 @@ struct AppStateEndpointFailoverTests {
     #expect(!(await transport.recordedHosts()).contains(lanHost))
     #expect(await transport.recordedAuthenticatedHosts().isEmpty)
   }
+
+  @Test("Failover resumes polling after transient safety session-get failure without write replay")
+  func failoverResumesPollingAfterTransientSafetyReadFailure() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue526-transient-safety-retry"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "a", count: 40)
+    let lanHost = "lan-526.example.local"
+    let vpnHost = "100.64.5.26"
+    let lanUp = AppBoolState(true)
+    let dropAddReply = AppBoolState(false)
+    let vpnSessionGetCount = AppIntCounter()
+    let retrySleepBarrier = AppBarrier()
+    let retryDelays = AppTimeIntervalRecorder()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let method = json["method"] as? String
+      {
+        if method == "torrent-add", await dropAddReply.get() {
+          return .failure(URLError(.networkConnectionLost))
+        }
+        if host == vpnHost, method == "session-get" {
+          let attempt = await vpnSessionGetCount.incrementAndGet()
+          // Attempt 1 is the failover probe; attempt 2 is the replacement client's first safety
+          // check; attempt 3+ are healthy.
+          if attempt == 2 {
+            return .failure(URLError(.networkConnectionLost))
+          }
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    appState.ptSafeModeEnabled = true
+    appState.endpointFailoverSleepHandler = { _ in }
+    appState.endpointSafetyRetrySleepHandlerForTesting = { delay in
+      await retryDelays.append(delay)
+      await retrySleepBarrier.arriveAndWaitUntilOpen()
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "52600000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "NAS",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    // Start automatic polling and verify healthy connection on LAN.
+    appState.pollingInterval = 0.5
+    appState.startPolling(initialManualRefresh: false)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
+    }
+    #expect(appState.connectionState.isConnected)
+    #expect(appState.selectedProfile.activeEndpointID == nil)
+
+    // Record an ambiguous write whose reply is lost; it must never be replayed.
+    await dropAddReply.set(true)
+    do {
+      _ = try await appState.addTorrent(
+        filenameOrMagnet: "magnet:?xt=urn:btih:\(sharedHash)",
+        downloadDir: nil,
+        paused: true
+      )
+      Issue.record("Expected lost-reply addTorrent to throw")
+    } catch {
+      // Expected lost reply.
+    }
+    await dropAddReply.set(false)
+    #expect(await transport.recordedAddAttempts() == 1)
+
+    // Drop LAN and let automatic polling trigger failover (no competing performRefresh or manual
+    // retry).
+    await lanUp.set(false)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+
+    // Wait until the replacement client fails its first safety read and parks on retry backoff.
+    try await retrySleepBarrier.waitUntilEntered(timeout: .seconds(30))
+    #expect(!appState.connectionState.isConnected)
+    #expect(appState.sessionConfig == nil)
+    #expect(!appState.isDaemonVerifiedPTSafeForAutoAdd)
+    #expect(appState.currentBackoffDelay == 1.5)
+    #expect(appState.pollingTask != nil)
+    #expect(await retryDelays.values() == [1.5])
+    #expect(await transport.recordedAddAttempts() == 1)
+
+    // Release the retry sleep; the next safety read succeeds and polling resumes automatically.
+    await retrySleepBarrier.open()
+    try await waitForCondition(description: "Polling resumed on VPN") {
+      appState.connectionState.isConnected
+        && appState.activeServerTelemetry.displayAddress == "\(vpnHost):9091"
+        && appState.currentBackoffDelay == nil
+    }
+
+    #expect(appState.connectionState.isConnected)
+    #expect(appState.sessionConfig?.isPTSafe == true)
+    #expect(appState.currentBackoffDelay == nil)
+    #expect(appState.activeServerTelemetry.displayAddress == "\(vpnHost):9091")
+    #expect(appState.pollingTask != nil)
+    #expect(await vpnSessionGetCount.get() >= 3)
+    #expect(await transport.recordedAddAttempts() == 1)
+    let vpnMethods = await transport.recordedMethods(for: vpnHost)
+    #expect(!vpnMethods.contains("session-set"))
+    #expect(!vpnMethods.contains("torrent-set"))
+    #expect(!vpnMethods.contains("torrent-add"))
+  }
+
+  @Test("Failover safety retry applies bounded backoff across repeated transient failures")
+  func failoverSafetyRetryUsesBoundedBackoff() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue526-bounded-safety-backoff"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "b", count: 40)
+    let lanHost = "lan-526-backoff.example.local"
+    let vpnHost = "100.64.5.27"
+    let lanUp = AppBoolState(true)
+    let vpnSessionGetCount = AppIntCounter()
+    let retryDelays = AppTimeIntervalRecorder()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        (json["method"] as? String) == "session-get",
+        host == vpnHost
+      {
+        let attempt = await vpnSessionGetCount.incrementAndGet()
+        // Attempt 1 is probe; attempts 2...6 fail transiently; attempt 7 succeeds.
+        if (2...6).contains(attempt) {
+          return .failure(URLError(.timedOut))
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    appState.ptSafeModeEnabled = true
+    appState.endpointFailoverSleepHandler = { _ in }
+    appState.endpointSafetyRetrySleepHandlerForTesting = { delay in
+      await retryDelays.append(delay)
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "52600000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "NAS",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    appState.pollingInterval = 0.5
+    appState.startPolling(initialManualRefresh: false)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
+    }
+    #expect(appState.connectionState.isConnected)
+
+    await lanUp.set(false)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+
+    try await waitForCondition(description: "Polling recovered on VPN after bounded retries") {
+      guard appState.connectionState.isConnected,
+        appState.activeServerTelemetry.displayAddress == "\(vpnHost):9091",
+        appState.currentBackoffDelay == nil
+      else {
+        return false
+      }
+      return (await vpnSessionGetCount.get()) >= 7
+    }
+
+    #expect(appState.connectionState.isConnected)
+    #expect(appState.sessionConfig?.isPTSafe == true)
+    #expect(appState.currentBackoffDelay == nil)
+    #expect(await retryDelays.values() == [1.5, 3.0, 6.0, 15.0, 15.0])
+    #expect(await vpnSessionGetCount.get() >= 7)
+  }
+
+  @Test("Failover does not auto-retry non-transient safety session-get failure")
+  func failoverStopsPollingAfterNonTransientSafetyReadFailure() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue526-nontransient-safety-stop"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "c", count: 40)
+    let lanHost = "lan-526-tls.example.local"
+    let vpnHost = "100.64.5.28"
+    let lanUp = AppBoolState(true)
+    let vpnSessionGetCount = AppIntCounter()
+    let retryDelays = AppTimeIntervalRecorder()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        (json["method"] as? String) == "session-get",
+        host == vpnHost
+      {
+        let attempt = await vpnSessionGetCount.incrementAndGet()
+        if attempt >= 2 {
+          return .failure(URLError(.serverCertificateUntrusted))
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    appState.ptSafeModeEnabled = true
+    appState.endpointFailoverSleepHandler = { _ in }
+    appState.endpointSafetyRetrySleepHandlerForTesting = { delay in
+      await retryDelays.append(delay)
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "52600000-0000-0000-0000-000000000003") ?? UUID(),
+      name: "NAS",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    appState.pollingInterval = 0.5
+    appState.startPolling(initialManualRefresh: false)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
+    }
+    #expect(appState.connectionState.isConnected)
+
+    await lanUp.set(false)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+    await appState.profileSwitchTask?.value
+
+    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+    #expect(!appState.connectionState.isConnected)
+    #expect(appState.sessionConfig == nil)
+    #expect(appState.currentBackoffDelay == nil)
+    #expect(appState.pollingTask == nil)
+    #expect(await retryDelays.values().isEmpty)
+    #expect(await vpnSessionGetCount.get() == 2)
+  }
+
+  @Test("Failover clears backoff and polling task when a retry fails non-transiently")
+  func failoverClearsBackoffWhenRetryFailsNonTransiently() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue526-retry-then-nontransient-stop"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "d", count: 40)
+    let lanHost = "lan-526-retry-tls.example.local"
+    let vpnHost = "100.64.5.29"
+    let lanUp = AppBoolState(true)
+    let vpnSessionGetCount = AppIntCounter()
+    let retrySleepBarrier = AppBarrier()
+    let retryDelays = AppTimeIntervalRecorder()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        (json["method"] as? String) == "session-get",
+        host == vpnHost
+      {
+        let attempt = await vpnSessionGetCount.incrementAndGet()
+        if attempt == 2 {
+          return .failure(URLError(.networkConnectionLost))
+        }
+        if attempt >= 3 {
+          return .failure(URLError(.serverCertificateUntrusted))
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    appState.ptSafeModeEnabled = true
+    appState.endpointFailoverSleepHandler = { _ in }
+    appState.endpointSafetyRetrySleepHandlerForTesting = { delay in
+      await retryDelays.append(delay)
+      await retrySleepBarrier.arriveAndWaitUntilOpen()
+    }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "52600000-0000-0000-0000-000000000004") ?? UUID(),
+      name: "NAS",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    appState.pollingInterval = 0.5
+    appState.startPolling(initialManualRefresh: false)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
+    }
+    #expect(appState.connectionState.isConnected)
+
+    await lanUp.set(false)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+
+    try await retrySleepBarrier.waitUntilEntered(timeout: .seconds(30))
+    #expect(appState.currentBackoffDelay == 1.5)
+    #expect(appState.pollingTask != nil)
+
+    await retrySleepBarrier.open()
+    try await waitForCondition(description: "Polling stopped after non-transient retry error") {
+      appState.pollingTask == nil && !appState.connectionState.isConnected
+    }
+
+    #expect(appState.currentBackoffDelay == nil)
+    #expect(appState.pollingTask == nil)
+    #expect(!appState.connectionState.isConnected)
+    #expect(appState.sessionConfig == nil)
+    #expect(appState.lastRPCErrorCategory == .tlsError)
+    #expect(await retryDelays.values() == [1.5])
+    #expect(await vpnSessionGetCount.get() == 3)
+  }
+
+  @Test("Failover stops cleanly when credential failure engages during in-flight safety read")
+  func failoverStopsWhenCredentialFailureEngagesInFlight() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue526-inflight-cred-failure"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "e", count: 40)
+    let lanHost = "lan-526-cred.example.local"
+    let vpnHost = "100.64.5.30"
+    let lanUp = AppBoolState(true)
+    let vpnSessionGetCount = AppIntCounter()
+    let onSecondSessionGet = AppSessionHook()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        (json["method"] as? String) == "session-get",
+        host == vpnHost
+      {
+        let attempt = await vpnSessionGetCount.incrementAndGet()
+        if attempt == 2 {
+          await onSecondSessionGet.fire()
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.stopPolling() }
+    appState.ptSafeModeEnabled = true
+    appState.endpointFailoverSleepHandler = { _ in }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "52600000-0000-0000-0000-000000000005") ?? UUID(),
+      name: "NAS",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    await onSecondSessionGet.set { @MainActor [weak appState] in
+      appState?.serverCredentialFailures[profile.id] = KeychainAccessFailure(
+        kind: .locked,
+        status: -25308,
+        redactedMessage: "Keychain locked"
+      )
+    }
+
+    appState.pollingInterval = 0.5
+    appState.startPolling(initialManualRefresh: false)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
+    }
+    #expect(appState.connectionState.isConnected)
+
+    await lanUp.set(false)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+    await appState.profileSwitchTask?.value
+
+    #expect(!appState.connectionState.isConnected)
+    #expect(appState.sessionConfig == nil)
+    #expect(appState.currentBackoffDelay == nil)
+    #expect(appState.pollingTask == nil)
+    #expect(await vpnSessionGetCount.get() == 2)
+  }
+}
+
+private struct TestWaitTimeoutError: Error, CustomStringConvertible {
+  let description: String
+}
+
+@MainActor
+private func waitForCondition(
+  timeout: Duration = .seconds(30),
+  description: String,
+  _ condition: @MainActor () async -> Bool
+) async throws {
+  let deadline = ContinuousClock.now + timeout
+  while !(await condition()) {
+    if ContinuousClock.now >= deadline {
+      throw TestWaitTimeoutError(description: "Timed out waiting for: \(description)")
+    }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+}
+
+private actor AppIntCounter {
+  private var value = 0
+
+  func incrementAndGet() -> Int {
+    value += 1
+    return value
+  }
+
+  func get() -> Int {
+    value
+  }
+}
+
+private actor AppTimeIntervalRecorder {
+  private var recorded: [TimeInterval] = []
+
+  func append(_ value: TimeInterval) {
+    recorded.append(value)
+  }
+
+  func values() -> [TimeInterval] {
+    recorded
+  }
 }
 
 private actor AppSessionHook {
@@ -2797,7 +3394,7 @@ private actor AppBarrier {
   private var entered = false
   private var isOpen = false
   private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-  private var openWaiters: [CheckedContinuation<Void, Never>] = []
+  private var openWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
   func arriveAndWaitUntilOpen() async {
     entered = true
@@ -2806,10 +3403,25 @@ private actor AppBarrier {
     for waiter in waiters {
       waiter.resume()
     }
-    if isOpen { return }
-    await withCheckedContinuation { continuation in
-      openWaiters.append(continuation)
+    if isOpen || Task.isCancelled { return }
+    let waiterID = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if isOpen || Task.isCancelled {
+          continuation.resume()
+        } else {
+          openWaiters[waiterID] = continuation
+        }
+      }
+    } onCancel: {
+      Task {
+        await self.cancelOpenWaiter(waiterID)
+      }
     }
+  }
+
+  private func cancelOpenWaiter(_ id: UUID) {
+    openWaiters.removeValue(forKey: id)?.resume()
   }
 
   func waitUntilEntered() async {
@@ -2819,9 +3431,20 @@ private actor AppBarrier {
     }
   }
 
+  func waitUntilEntered(timeout: Duration) async throws {
+    if entered { return }
+    let deadline = ContinuousClock.now + timeout
+    while !entered {
+      if ContinuousClock.now >= deadline {
+        throw TestWaitTimeoutError(description: "Timed out waiting for AppBarrier entry")
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
   func open() {
     isOpen = true
-    let waiters = openWaiters
+    let waiters = Array(openWaiters.values)
     openWaiters.removeAll()
     for waiter in waiters {
       waiter.resume()
