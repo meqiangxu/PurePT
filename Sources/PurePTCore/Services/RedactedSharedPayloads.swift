@@ -41,16 +41,26 @@ public enum SafetyRedactor: Sendable {
       secrets: secrets)
   }
 
-  private static func scrubExplicitSecrets(_ text: String, secrets: [String]) -> String {
+  /// Keep ordinary transfer titles such as "Basic Mathematics" distinguishable.
+  static func redactTransferTitle(_ name: String, secrets: [String]) -> String {
+    let title = SensitiveTextRedactor.redactTorrentSourceName(name, isTransferTitle: true)
+    // Previews may be checked again. Do not expand a password inside its own mask.
+    let mask = secrets.contains { !$0.isEmpty && "REDACTED".contains($0) } ? "•••" : "REDACTED"
+    return scrubExplicitSecrets(title, secrets: secrets, replacement: mask)
+  }
+
+  private static func scrubExplicitSecrets(
+    _ text: String, secrets: [String], replacement: String = "REDACTED"
+  ) -> String {
     var sanitized = text
     for secret in secrets where !secret.isEmpty {
-      sanitized = sanitized.replacingOccurrences(of: secret, with: "REDACTED")
+      sanitized = sanitized.replacingOccurrences(of: secret, with: replacement)
       if let fullyEncoded = secret.addingPercentEncoding(
         withAllowedCharacters: unreservedQueryAllowed
       ), fullyEncoded != secret {
         sanitized = sanitized.replacingOccurrences(
           of: fullyEncoded,
-          with: "REDACTED",
+          with: replacement,
           options: .caseInsensitive
         )
       }
@@ -59,7 +69,7 @@ public enum SafetyRedactor: Sendable {
       {
         sanitized = sanitized.replacingOccurrences(
           of: queryEncoded,
-          with: "REDACTED",
+          with: replacement,
           options: .caseInsensitive
         )
       }

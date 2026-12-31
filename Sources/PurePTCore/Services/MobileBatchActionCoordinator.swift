@@ -912,9 +912,12 @@ public final class MobileBatchActionCoordinator {
       return lhs.serverID.uuidString < rhs.serverID.uuidString
     }
 
+    // Preserve selection order while retaining only the server-redacted display names.
+    let reviewedTargets = Dictionary(
+      uniqueKeysWithValues: orderedGroups.flatMap { $0.items.map { ($0.id, $0.target) } })
     return MobileBatchPreview(
       action: action,
-      originalTargets: targets,
+      originalTargets: targets.compactMap { reviewedTargets[$0.id] },
       isRetryPreview: isRetryPreview,
       serverGroups: orderedGroups,
       evaluatedAt: clock()
@@ -946,7 +949,14 @@ public final class MobileBatchActionCoordinator {
     }
 
     let profile = resolved.profile
-    let safeName = MobileTorrentImporter.displayText(profile.name, secrets: [profile.password])
+    let secrets = [profile.password]
+    let targets = targets.map { target in
+      MobileBatchTarget(
+        serverID: target.serverID, torrentID: target.torrentID,
+        name: SafetyRedactor.redactTransferTitle(target.redactedName, secrets: secrets),
+        observedStatus: target.observedStatus)
+    }
+    let safeName = MobileTorrentImporter.displayText(profile.name, secrets: secrets)
     let safeEndpoint = profile.redactedRPCEndpoint
 
     if let warning = resolved.credentialLoadWarning {
@@ -1054,6 +1064,7 @@ public final class MobileBatchActionCoordinator {
       let (disposition, reasons) = mapDispositionAndReasons(
         from: item,
         siblingNamesByID: siblingNamesByID,
+        secrets: secrets,
         allInventoryUnavailable: allInventoryUnavailable
       )
       return MobileBatchPreviewItem(
@@ -1100,6 +1111,7 @@ public final class MobileBatchActionCoordinator {
   private nonisolated static func mapDispositionAndReasons(
     from item: TransferSafetyItem,
     siblingNamesByID: [TorrentID: String],
+    secrets: [String],
     allInventoryUnavailable: Bool
   ) -> (MobileBatchItemPreviewDisposition, [MobileBatchBlockReason]) {
     switch item.disposition {
@@ -1111,6 +1123,7 @@ public final class MobileBatchActionCoordinator {
       let reasons = mapBlockReasons(
         from: item,
         siblingNamesByID: siblingNamesByID,
+        secrets: secrets,
         treatInventoryAsOffline: allInventoryUnavailable
       )
       let primary = reasons.first ?? .inventoryUnavailable(message: item.explanation)
@@ -1130,6 +1143,7 @@ public final class MobileBatchActionCoordinator {
   private nonisolated static func mapBlockReasons(
     from item: TransferSafetyItem,
     siblingNamesByID: [TorrentID: String],
+    secrets: [String],
     treatInventoryAsOffline: Bool
   ) -> [MobileBatchBlockReason] {
     guard !item.restrictions.isEmpty else {
@@ -1146,11 +1160,15 @@ public final class MobileBatchActionCoordinator {
       case .siblingRemovalWarning(let siblingID, let evaluation):
         let siblingName = siblingNamesByID[siblingID] ?? L10n.string("Cross-seed sibling")
         return .siblingHitAndRunProtected(
-          siblingName: siblingName,
+          siblingName: SafetyRedactor.redactTransferTitle(siblingName, secrets: secrets),
           summary: evaluation.detailedRemainingDescription
         )
       case .crossSeedCollision(let siblingNames, let count):
-        return .crossSeedCollision(siblingNames: siblingNames, count: count)
+        return .crossSeedCollision(
+          siblingNames: siblingNames.map {
+            SafetyRedactor.redactTransferTitle($0, secrets: secrets)
+          },
+          count: count)
       case .incompleteCollisionCheck(let message):
         return .incompleteCollisionCheck(message: message)
       case .inventoryUnavailable:
@@ -1333,6 +1351,7 @@ public final class MobileBatchActionCoordinator {
         let reasons = mapBlockReasons(
           from: item,
           siblingNamesByID: freshSiblingNamesByID,
+          secrets: [resolved.profile.password],
           treatInventoryAsOffline: allUnavailable
         )
         let primary = reasons.first ?? .inventoryUnavailable(message: item.explanation)

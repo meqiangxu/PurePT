@@ -1087,6 +1087,36 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(await backend.startedIDs == [[row.id]])
   }
 
+  @Test("Removal mode switches preserve distinct titles and stable password masking")
+  @MainActor
+  func testRemovalTitleIdentity() async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission, password: "E")
+    let rows = ["Basic Mathematics", "Basic Instinct.mkv", "Episode"].enumerated().map {
+      index, name in
+      Self.makeTorrent(
+        hash: String(repeating: String(index + 1), count: 40), name: name, isPrivate: false)
+    }
+    let backend = MockBatchBackend(profile: profile, torrents: rows)
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
+    let targets = rows.map {
+      MobileBatchTarget(serverID: profile.id, torrentID: $0.id, name: $0.name)
+    }
+    await batch.preparePreview(action: .remove(deleteLocalData: false), targets: targets)
+    func titles() -> [String] {
+      guard case .preview(let preview) = batch.state else { return [] }
+      return preview.originalTargets.map(\.redactedName)
+    }
+    let initial = titles()
+    #expect(initial.prefix(2) == ["Basic Mathematics", "Basic Instinct.mkv"])
+    #expect(initial.last?.contains("Episode") == false)
+    await batch.switchRemovalDeleteLocalData(true)
+    #expect(titles() == initial)
+    await batch.switchRemovalDeleteLocalData(false)
+    #expect(titles() == initial)
+    #expect(await backend.removedCalls.isEmpty)
+  }
+
   @Test("Batch preview and results redact the server password in names and proxy paths")
   @MainActor
   func testBatchServerSecrets() async throws {
@@ -1094,7 +1124,8 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     draft.rpcPath = "/bluebird/rpc"
     let profile = draft
     let row = Self.makeTorrent(
-      hash: String(repeating: "b", count: 40), name: "movie", status: .stopped, isPrivate: false)
+      hash: String(repeating: "b", count: 40), name: "movie-bluebird", status: .stopped,
+      isPrivate: false)
     let backend = MockBatchBackend(profile: profile, torrents: [row])
     let batch = MobileBatchActionCoordinator(
       resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
@@ -1110,9 +1141,13 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     let group = try #require(preview.serverGroups.first)
     #expect(!group.serverName.contains(profile.password))
     #expect(!group.redactedEndpoint.contains(profile.password))
+    #expect(group.items.first?.target.redactedName == "movie-REDACTED")
+    #expect(preview.originalTargets.first?.redactedName == "movie-REDACTED")
     let result = await batch.executeConfirmedPreview()
     #expect(result?.succeededCount == 1)
     #expect(result?.serverResults.first?.serverName.contains(profile.password) == false)
+    #expect(result?.allOutcomes.first?.target.redactedName == "movie-REDACTED")
+    #expect(await backend.startedIDs == [[row.id]])
   }
 
   @Test("Batch resume blocks all tasks when PT Safe Mode is unsafe and sends zero start RPCs")
@@ -1542,7 +1577,7 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
   @Test("Multi-restriction batch removal preserves H&R, collision, and sibling warnings")
   @MainActor
   func testMultiRestrictionBatchRemovalPreservesAllReasons() async {
-    let profile = Self.makeProfile(name: "CrossSeed", engine: .transmission)
+    let profile = Self.makeProfile(name: "CrossSeed", engine: .transmission, password: "bluebird")
     let files = [TorrentFile(name: "shared/film.mkv", length: 500_000, bytesCompleted: 500_000)]
     let target = Self.makeTorrent(
       hash: "9999999999999999999999999999999999999991",
@@ -1555,7 +1590,7 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     )
     let sibling = Self.makeTorrent(
       hash: "9999999999999999999999999999999999999992",
-      name: "sibling-film",
+      name: "sibling-film-bluebird",
       status: .seed,
       downloadDir: "/downloads",
       seedingSeconds: 100,
@@ -1615,6 +1650,9 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(hasHR)
     #expect(hasCollision)
     #expect(hasSiblingHR)
+    for reason in item.blockReasons {
+      #expect(!reason.localizedDescription.contains(profile.password))
+    }
     #expect(await backend.removedCalls.isEmpty)
   }
 
