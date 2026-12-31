@@ -91,11 +91,13 @@ struct Issue350ShareExtensionHostTests {
     let context = Context()
     context.items = [item]
     let batch = await ShareExtensionAttachmentLoader.load(from: context)
-    guard case .torrentData(let data, _) = batch.candidates.first else {
-      Issue.record("Expected in-memory torrent bytes. \(batch.loadErrors)")
+    guard case .preparedTorrent(let prepared) = batch.candidates.first,
+      let metadata = prepared.metadata
+    else {
+      Issue.record("Expected pre-validated torrent metadata. \(batch.loadErrors)")
       return
     }
-    #expect(data == bytes)
+    #expect(Data(base64Encoded: metadata.metainfoBase64) == bytes)
     #expect(try Data(contentsOf: source) == bytes)
     let oversized = await ShareExtensionAttachmentLoader.load(
       from: context, maxTorrentBytes: bytes.count - 1)
