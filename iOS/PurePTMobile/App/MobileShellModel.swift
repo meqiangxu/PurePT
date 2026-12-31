@@ -725,17 +725,21 @@ final class MobileShellModel {
 
   /// Mirrors credential-free configuration to the Share Extension App Group when available.
   func syncSharedExtensionState() {
-    guard environment.sharedExtensionStateMirror.isEnabled else { return }
-    let records = savedServers.map {
-      MobileShareServerRecord(from: $0.profile, hasStoredPassword: $0.hasStoredPassword)
-    }
+    guard !needsInitialServerLoad, environment.sharedExtensionStateMirror.isEnabled else { return }
+    let records = savedServers.map { environment.store.shareServerRecord(for: $0) }
     let snapshot = MobileShareExtensionSharedState(
       updatedAt: Date(),
       servers: records,
       selectedServerID: savedServer?.id,
       ptSafeModeEnabled: ptSafeModeEnabled,
       hitAndRunPolicy: hitAndRunPolicy,
-      autoCategoryRules: autoCategoryRules,
+      autoCategoryRules: autoCategoryRules.filter { rule in
+        // Never persist sensitive actions or substitute redaction masks as daemon labels.
+        let actions = [rule.category, rule.fallbackLabelWhenCategoryUnsupported].compactMap { $0 }
+        return (actions + rule.labels).allSatisfy {
+          MobileTorrentImporter.displayText($0, secrets: []) == $0
+        }
+      },
       languageMode: languageMode,
       appearanceModeRawValue: appearanceMode.rawValue,
       isHostStoreUnavailable: storeLoadError != nil

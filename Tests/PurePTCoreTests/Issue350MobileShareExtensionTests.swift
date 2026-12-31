@@ -90,6 +90,12 @@ struct Issue350MobileShareExtensionTests {
 
   private final class MutableProClient: MobileProStoreClient, @unchecked Sendable {
     private let lock = NSLock()
+    private var onCheck: (@MainActor @Sendable () -> Void)?
+
+    func duringCheck(_ action: @escaping @MainActor @Sendable () -> Void) {
+      lock.withLock { onCheck = action }
+    }
+
     private var statusResult: Result<MobileProEntitlementCheckResult, Error>
 
     init(statusResult: Result<MobileProEntitlementCheckResult, Error>) {
@@ -115,7 +121,9 @@ struct Issue350MobileShareExtensionTests {
     func currentEntitlementStatus(
       productID: String
     ) async throws -> MobileProEntitlementCheckResult {
-      try lock.withLock { statusResult }.get()
+      let action = lock.withLock { onCheck }
+      await action?()
+      return try lock.withLock { statusResult }.get()
     }
     func transactionUpdates(productID: String) -> AsyncStream<MobileProTransactionUpdate> {
       AsyncStream { $0.finish() }
@@ -406,6 +414,11 @@ struct Issue350MobileShareExtensionTests {
       Issue.record("Expected magnet URL extraction")
     }
 
+    let withTracker = "magnet:?xt=urn:btih:\(hash)&dn=John's%20Film&tr=https%3A%2F%2Fpt.test%2Fa;"
+    #expect(MobileShareInputExtractor.extractMagnetURI(from: withTracker) == withTracker)
+    #expect(MobileShareInputExtractor.extractMagnetURI(from: "See '\(withTracker)'") == withTracker)
+    let quoted = "See '\(withTracker)'."
+    #expect(MobileShareInputExtractor.extractMagnetURI(from: quoted) == withTracker)
     let textBatch = MobileShareLoadBatch(candidates: [
       .text("Check out this release: \(magnet) (freeleech)")
     ])
@@ -838,7 +851,7 @@ struct Issue350MobileShareExtensionTests {
     let credentials = InMemoryCredentialStore(initialPasswords: [server.id: "SECRET_PW"])
     stateMirror.saveState(
       MobileShareExtensionSharedState(
-        servers: [MobileShareServerRecord(from: server)],
+        servers: [MobileShareServerRecord(from: server, hasStoredPassword: true)],
         selectedServerID: server.id,
         ptSafeModeEnabled: true
       )
@@ -1135,16 +1148,136 @@ struct Issue350MobileShareExtensionTests {
     #expect(coordinator.phase == .configurationUnavailable(.hostStoreUnavailable))
   }
 
-  @Test("Revocation between load and submit blocks RPC dispatch and transitions to proRequired")
+  @Test("A replaced password cannot be used with a previous endpoint under the same ID")
   @MainActor
-  func testRevocationBeforeSubmitBlocksRPC() async throws {
-    let (stateMirror, entMirror, cleanup) = try Self.makeMirrors(scope: "issue350-mid-revoke")
+  func testShareCredentialRevision() async throws {
+    let (mirror, ent, cleanup) = try Self.makeMirrors(scope: "issue350-keychain-revision")
+    defer { cleanup() }
+    let revision = UUID()
+    let server = ServerProfile(name: "NAS", host: "new.local", port: 9091, password: "new-secret")
+    let keychain = KeychainCredentialStore(
+      accessGroup: nil,
+      operations: KeychainOperations(
+        copyMatching: { query, result in
+          let attributes = query as NSDictionary
+          guard attributes[kSecReturnAttributes] as? Bool == true,
+            attributes[kSecReturnData] as? Bool == true
+          else { return errSecParam }
+          result?.pointee =
+            [
+              kSecValueData: Data(server.password.utf8),
+              kSecAttrGeneric: Data(revision.uuidString.utf8),
+            ] as CFDictionary
+          return errSecSuccess
+        },
+        update: { _, _ in errSecParam }, add: { _, _ in errSecParam },
+        delete: { _ in errSecParam }))
+    let (defaults, suite) = try CoreTestUserDefaults.makeIsolated(scope: "issue350-version")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+    let store = PurePTStore(userDefaults: defaults, credentialStore: keychain)
+    let record = store.shareServerRecord(
+      for: SavedServerState(profile: server, hasStoredPassword: true))
+    #expect(record.credentialRevision == revision)
+    let backend = RecordingShareBackend(profile: server)
+    let coordinator = MobileShareExtensionCoordinator(
+      appGroupAccessible: true, sharedStateMirror: mirror, entitlementMirror: ent,
+      proStoreClient: StubProClient(
+        statusResult: .success(.entitled(Self.makeSampleTransaction()))),
+      credentialStore: keychain, backendFactory: { _ in backend },
+      inputLoader: {
+        MobileShareLoadBatch(candidates: [
+          .text("magnet:?xt=urn:btih:" + String(repeating: "c", count: 40))
+        ])
+      })
+    var previous = server
+    previous.host = "old.local"
+    for version in [nil, UUID()] {
+      let old = MobileShareServerRecord(
+        from: previous, hasStoredPassword: true, credentialRevision: version)
+      mirror.saveState(MobileShareExtensionSharedState(servers: [old], selectedServerID: server.id))
+      await coordinator.load()
+      #expect(coordinator.credentialFailedServers.count == 1)
+      #expect(coordinator.importCoordinator == nil)
+    }
+    mirror.saveState(
+      MobileShareExtensionSharedState(servers: [record], selectedServerID: server.id))
+    await coordinator.load()
+    #expect(coordinator.phase == .ready)
+    #expect(coordinator.selectedServer?.profile.host == "new.local")
+  }
+
+  @Test(
+    "An open share fails closed when its destination or PT policy changes",
+    arguments: ["policy", "removed", "edited", "unavailable", "missing", "credential"])
+  @MainActor
+  func testStalePreview(change: String) async throws {
+    let (mirror, ent, cleanup) = try Self.makeMirrors(scope: "issue350-stale-\(change)")
+    defer { cleanup() }
+    var server = ServerProfile(name: "NAS", host: "old.local", port: 9091)
+    let credentials = InMemoryCredentialStore()
+    let backend = RecordingShareBackend(profile: server, isPTSafe: false)
+    let original = MobileShareServerRecord(from: server)
+    mirror.saveState(
+      MobileShareExtensionSharedState(
+        servers: [original], selectedServerID: server.id, ptSafeModeEnabled: false))
+    let magnet = "magnet:?xt=urn:btih:" + String(repeating: "a", count: 40)
+    let coordinator = MobileShareExtensionCoordinator(
+      appGroupAccessible: true, sharedStateMirror: mirror, entitlementMirror: ent,
+      proStoreClient: StubProClient(
+        statusResult: .success(.entitled(Self.makeSampleTransaction()))),
+      credentialStore: credentials,
+      backendFactory: { profile in
+        profile.host == "old.local" ? backend : RecordingShareBackend(profile: profile)
+      },
+      inputLoader: { MobileShareLoadBatch(candidates: [.text(magnet)]) })
+    if change == "credential" {
+      // A same-ID edit has committed its password but not yet its new endpoint.
+      try credentials.savePassword("other-server", for: server.id)
+      await coordinator.load()
+      #expect(coordinator.importCoordinator == nil)
+      return
+    }
+    await coordinator.load()
+    let importer = try #require(coordinator.importCoordinator)
+    #expect(importer.isDestinationCurrent(server))
+    if change == "edited" { server.host = "new.local" }
+    let other = ServerProfile(name: "Other", host: "other.local", port: 9091)
+    mirror.saveState(
+      MobileShareExtensionSharedState(
+        servers: [MobileShareServerRecord(from: change == "removed" ? other : server)],
+        selectedServerID: server.id, ptSafeModeEnabled: change == "policy",
+        isHostStoreUnavailable: change == "unavailable"))
+    if change == "missing" { mirror.clearState() }
+    #expect(!importer.isDestinationCurrent(original.toServerProfile()))
+    let outcome = await coordinator.submit()
+    #expect(outcome == nil)
+    #expect(await backend.addCallCount == 0)
+    await coordinator.retryPrepare()
+    if change == "policy" || change == "edited" {
+      #expect(coordinator.selectedServer?.profile.host == server.host)
+      guard case .preview = coordinator.importCoordinator?.state else {
+        Issue.record("Retry should prepare a fresh confirmation")
+        return
+      }
+    } else if case .configurationUnavailable = coordinator.phase {
+      #expect(coordinator.importCoordinator == nil)
+    } else {
+      Issue.record("Retry should explain why the host configuration is unavailable")
+    }
+    #expect(await backend.addCallCount == 0)
+  }
+
+  @Test("Revocation blocks every new RPC operation", arguments: ["submit", "retry", "switch"])
+  @MainActor
+  func testRevocationBeforeSubmitBlocksRPC(action: String) async throws {
+    let (stateMirror, entMirror, cleanup) = try Self.makeMirrors(scope: "issue350-revoke-\(action)")
     defer { cleanup() }
 
     let server = ServerProfile(name: "Box", host: "box.local", port: 9091, engine: .transmission)
+    let other = ServerProfile(name: "Other", host: "other.local", port: 9091)
     stateMirror.saveState(
       MobileShareExtensionSharedState(
-        servers: [MobileShareServerRecord(from: server)],
+        servers: [MobileShareServerRecord(from: server), MobileShareServerRecord(from: other)],
         selectedServerID: server.id
       )
     )
@@ -1172,11 +1305,26 @@ struct Issue350MobileShareExtensionTests {
     await coordinator.load()
     #expect(coordinator.phase == .ready)
 
+    if action == "submit" {
+      let importer = try #require(coordinator.importCoordinator)
+      proClient.duringCheck { importer.updateDestinationDir("/changed-after-confirmation") }
+      let changed = await coordinator.submit()
+      #expect(changed == nil)
+      #expect(await backend.addCallCount == 0)
+    }
+
     let revoked = Self.makeSampleTransaction(id: 42, revocationDate: Date()).revocationRecord()
     proClient.setStatusResult(.success(.revoked(revoked)))
 
-    let outcome = await coordinator.submit()
-    #expect(outcome == nil)
+    let generation = coordinator.prepareGeneration
+    switch action {
+    case "retry": await coordinator.retryPrepare()
+    case "switch": await coordinator.selectServer(id: other.id)
+    default:
+      let outcome = await coordinator.submit()
+      #expect(outcome == nil)
+    }
+    #expect(coordinator.prepareGeneration == generation)
     #expect(coordinator.phase == .proRequired(.revoked(revoked)))
     #expect(entMirror.loadSnapshot()?.isVerifiedRevocation == true)
     #expect(await backend.addCallCount == 0)

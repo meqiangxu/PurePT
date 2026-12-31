@@ -47,6 +47,53 @@ struct Issue350ShareExtensionHostTests {
     return (env, store, stateMirror, entMirror, sharedDefaults)
   }
 
+  @Test("Background startup before first activation preserves the last share snapshot")
+  @MainActor
+  func testBackgroundLaunchPreservesMirror() throws {
+    let (env, _, mirror, _, _) = try Self.makeIsolatedEnv()
+    let server = ServerProfile(name: "Home", host: "home.local", port: 9091)
+    let snapshot = MobileShareExtensionSharedState(
+      servers: [MobileShareServerRecord(from: server)], selectedServerID: server.id)
+    mirror.saveState(snapshot)
+    let model = MobileShellModel(
+      environment: env, deferServerLoadUntilActive: true, enableAutomaticEntitlementRefresh: false)
+    model.handleSceneActivity(.background)
+    #expect(mirror.loadState() == snapshot)
+    model.handleSceneActivity(.active)
+    #expect(mirror.loadState()?.servers.isEmpty == true)
+  }
+
+  @Test("Files URL providers yield the referenced bytes without a persistent copy")
+  @MainActor
+  func testFileURLProvider() async throws {
+    final class Context: NSExtensionContext {
+      var items: [NSExtensionItem] = []
+      override var inputItems: [Any] { items }
+    }
+    let source = FileManager.default.temporaryDirectory
+      .appendingPathComponent("\(UUID().uuidString).torrent")
+    defer { try? FileManager.default.removeItem(at: source) }
+    let payload = "d4:infod6:lengthi1e4:name1:a12:piece lengthi1e6:pieces20:12345678901234567890ee"
+    let bytes = Data(payload.utf8)
+    _ = try MobileTorrentImporter.parseInput(.torrentData(bytes))
+    try bytes.write(to: source)
+    let item = NSExtensionItem()
+    item.attachments = [NSItemProvider(object: source as NSURL)]
+    let context = Context()
+    context.items = [item]
+    let batch = await ShareExtensionAttachmentLoader.load(from: context)
+    guard case .torrentData(let data, _) = batch.candidates.first else {
+      Issue.record("Expected in-memory torrent bytes. \(batch.loadErrors)")
+      return
+    }
+    #expect(data == bytes)
+    #expect(try Data(contentsOf: source) == bytes)
+    let oversized = await ShareExtensionAttachmentLoader.load(
+      from: context, maxTorrentBytes: bytes.count - 1)
+    #expect(oversized.candidates.isEmpty)
+    #expect(!oversized.loadErrors.isEmpty)
+  }
+
   @Test("Host mirrors credential-free shared state on mutations and marks corrupt stores")
   @MainActor
   func testHostMirrorsSharedStateWithoutSecrets() async throws {
@@ -88,6 +135,9 @@ struct Issue350ShareExtensionHostTests {
       directoryPreset: "/volume1/media"
     )
     try model.upsertAutoCategoryRule(rule)
+    try model.upsertAutoCategoryRule(
+      MobileAutoCategoryRule(
+        name: "Sensitive", trackerHost: "pt.example", labels: ["passkey=labelsecret"]))
     model.setPTSafeModeEnabled(false)
     model.setLanguageMode(.simplifiedChinese)
     model.setAppearanceMode(.dark)
@@ -107,6 +157,7 @@ struct Issue350ShareExtensionHostTests {
       sharedDefaults.object(forKey: AppPersistenceKeys.mobileShareExtensionState) as? Data
     )
     let rawJSON = String(decoding: rawData, as: UTF8.self)
+    #expect(!rawJSON.contains("labelsecret"))
     #expect(!rawJSON.contains("NEVER_MIRROR_THIS_PASSWORD_999"))
     #expect(!rawJSON.contains("\"password\""))
 

@@ -240,13 +240,22 @@ public enum MobileShareInputExtractor: Sendable {
     }
     let suffix = trimmed[range.lowerBound...]
     let stopChars = CharacterSet.whitespacesAndNewlines.union(
-      CharacterSet(charactersIn: "\"'<>`")
+      CharacterSet(charactersIn: "\"<>`")
     )
     let end =
       suffix.unicodeScalars.firstIndex { stopChars.contains($0) } ?? suffix.endIndex
-    let candidate = String(suffix[..<end]).trimmingCharacters(
-      in: CharacterSet(charactersIn: ".,;)]}")
-    )
+    var candidate = String(suffix[..<end])
+    // An apostrophe, semicolon or parenthesis can be part of a tracker URL or display name.
+    if let opening = trimmed[..<range.lowerBound].last,
+      let closing = ["'": "'", "(": ")", "[": "]", "{": "}"][String(opening)],
+      let delimiter = candidate.range(of: closing, options: .backwards),
+      candidate[delimiter.upperBound...].allSatisfy({ $0.isPunctuation })
+    {
+      candidate.removeSubrange(delimiter.lowerBound...)
+    }
+    if MagnetLinkParser.parse(candidate) == nil {
+      candidate = candidate.trimmingCharacters(in: CharacterSet(charactersIn: ".,;)]}"))
+    }
     return candidate.lowercased().hasPrefix("magnet:?") ? candidate : nil
   }
 

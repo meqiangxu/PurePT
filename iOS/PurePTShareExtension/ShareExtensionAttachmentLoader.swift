@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 enum ShareExtensionAttachmentLoader {
   private static let torrentTypeIdentifier = "org.bittorrent.torrent"
-  private static let maxTextBytes = 64 * 1024
+  private nonisolated static let maxTextBytes = 64 * 1024
 
   static func load(
     from extensionContext: NSExtensionContext?,
@@ -18,11 +18,9 @@ enum ShareExtensionAttachmentLoader {
 
     var candidates: [MobileSharePayloadCandidate] = []
     var loadErrors: [String] = []
-    var createdTempFiles: [URL] = []
 
     for item in items {
       if Task.isCancelled {
-        MobileImportTempFileCleaner.removeTemporaryFiles(createdTempFiles)
         return MobileShareLoadBatch(candidates: [], loadErrors: [])
       }
       if let attributed = item.attributedContentText?.string,
@@ -33,14 +31,22 @@ enum ShareExtensionAttachmentLoader {
       guard let attachments = item.attachments else { continue }
       for provider in attachments {
         if Task.isCancelled {
-          MobileImportTempFileCleaner.removeTemporaryFiles(createdTempFiles)
           return MobileShareLoadBatch(candidates: [], loadErrors: [])
         }
         let outcome = await loadProvider(provider, maxTorrentBytes: maxTorrentBytes)
         switch outcome {
         case .loaded(let candidate):
-          if case .torrentFileURL(let url, let cleanup) = candidate, cleanup {
-            createdTempFiles.append(url)
+          if case .torrentData(let bytes, let name) = candidate {
+            // Stop at the first valid torrent. Never accumulate large attachments or write
+            // tracker-bearing data to the extension sandbox, even if the process is killed.
+            do {
+              _ = try MobileTorrentImporter.parseInput(
+                .torrentData(bytes, sourceName: name, temporaryFileURL: nil))
+              return MobileShareLoadBatch(candidates: [candidate])
+            } catch {
+              loadErrors.append(SafetyRedactor.redactError(error))
+              continue
+            }
           }
           candidates.append(candidate)
         case .failed(let message):
@@ -128,6 +134,15 @@ enum ShareExtensionAttachmentLoader {
     return .ignored
   }
 
+  private nonisolated static func readFile(_ url: URL, maxBytes: Int) -> ProviderLoadOutcome {
+    do {
+      let bytes = try MobileImportTempFileCleaner.readTorrentData(from: url, maxBytes: maxBytes)
+      return .loaded(.torrentData(bytes, suggestedName: url.lastPathComponent))
+    } catch {
+      return .failed(SafetyRedactor.redactError(error))
+    }
+  }
+
   private static func loadFileRepresentation(
     from provider: NSItemProvider,
     typeIdentifier: String,
@@ -136,17 +151,7 @@ enum ShareExtensionAttachmentLoader {
     await withCheckedContinuation { continuation in
       provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
         if let url {
-          do {
-            let copied = try MobileImportTempFileCleaner.copyToTemporaryFile(
-              from: url,
-              maxBytes: maxBytes
-            )
-            continuation.resume(
-              returning: .loaded(.torrentFileURL(copied, cleanupTemporaryFile: true))
-            )
-          } catch {
-            continuation.resume(returning: .failed(SafetyRedactor.redactError(error)))
-          }
+          continuation.resume(returning: readFile(url, maxBytes: maxBytes))
           return
         }
         if let error {
@@ -193,16 +198,21 @@ enum ShareExtensionAttachmentLoader {
     from provider: NSItemProvider,
     maxBytes: Int
   ) async -> ProviderLoadOutcome {
-    let copiedResult = await loadFileRepresentation(
-      from: provider,
-      typeIdentifier: UTType.fileURL.identifier,
-      maxBytes: maxBytes
-    )
-    if case .loaded = copiedResult {
-      return copiedResult
-    }
-    if case .failed = copiedResult {
-      return copiedResult
+    // public.file-url represents a URL. Its file representation can be the URL string.
+    if provider.canLoadObject(ofClass: NSURL.self) {
+      let result: ProviderLoadOutcome = await withCheckedContinuation { continuation in
+        provider.loadObject(ofClass: NSURL.self) { item, _ in
+          guard let url = item as? URL, url.isFileURL else {
+            continuation.resume(returning: .ignored)
+            return
+          }
+          continuation.resume(returning: readFile(url, maxBytes: maxBytes))
+        }
+      }
+      switch result {
+      case .ignored: break
+      case .loaded, .failed: return result
+      }
     }
     return await loadItemAsURL(
       from: provider,
@@ -250,17 +260,7 @@ enum ShareExtensionAttachmentLoader {
 
         if let url = resolvedURL {
           if url.isFileURL {
-            do {
-              let copied = try MobileImportTempFileCleaner.copyToTemporaryFile(
-                from: url,
-                maxBytes: maxBytes
-              )
-              continuation.resume(
-                returning: .loaded(.torrentFileURL(copied, cleanupTemporaryFile: true))
-              )
-            } catch {
-              continuation.resume(returning: .failed(SafetyRedactor.redactError(error)))
-            }
+            continuation.resume(returning: readFile(url, maxBytes: maxBytes))
           } else {
             continuation.resume(returning: .loaded(.url(url)))
           }
@@ -306,7 +306,7 @@ enum ShareExtensionAttachmentLoader {
     }
   }
 
-  private static func boundedText(_ raw: String) -> String {
+  private nonisolated static func boundedText(_ raw: String) -> String {
     guard raw.utf8.count > maxTextBytes else { return raw }
     return String(decoding: raw.utf8.prefix(maxTextBytes), as: UTF8.self)
   }

@@ -41,6 +41,8 @@ public final class MobileShareExtensionCoordinator {
     case hostStoreUnavailable
     /// No servers have been saved in PurePT yet.
     case noServersConfigured
+    /// The selected destination disappeared while the share sheet was open.
+    case selectedServerUnavailable
     /// Saved server metadata exists, but Keychain credentials could not be read.
     case credentialsUnavailable(String)
 
@@ -61,6 +63,9 @@ public final class MobileShareExtensionCoordinator {
         return L10n.string(
           "Add a Transmission or qBittorrent server in PurePT before using the Share Extension."
         )
+      case .selectedServerUnavailable:
+        return L10n.string(
+          "The selected server configuration is unavailable. Open PurePT to review it.")
       case .credentialsUnavailable(let detail):
         let safe = SafetyRedactor.redactForLog(detail)
         if safe.isEmpty {
@@ -127,6 +132,7 @@ public final class MobileShareExtensionCoordinator {
 
   private let tempFilesBox = ShareTempFilesBox()
   private var reusableInput: MobileImportInput?
+  private var serverRecords: [MobileShareServerRecord] = []
   private var ptSafeModeEnabled: Bool = true
   private var hitAndRunPolicy = HitAndRunPolicy()
   private var autoCategoryRules: [MobileAutoCategoryRule] = []
@@ -184,122 +190,9 @@ public final class MobileShareExtensionCoordinator {
       return
     }
 
-    let mirroredSnapshot = entitlementMirror.loadSnapshot()
-    let liveResult: MobileProEntitlementCheckResult?
-    do {
-      liveResult = try await proStoreClient.currentEntitlementStatus(
-        productID: MobileProProductCatalog.productID
-      )
-    } catch {
-      liveResult = nil
-    }
-    guard currentGen == generation, !Task.isCancelled else { return }
+    guard await verifyAccess(generation: currentGen) else { return }
 
-    if let liveResult {
-      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot)
-    }
-
-    let decision = MobileShareExtensionEntitlementGate.evaluate(
-      liveResult: liveResult,
-      mirroredSnapshot: mirroredSnapshot
-    )
-    if case .blocked(let reason) = decision {
-      currentPurchaseState = Self.purchaseState(for: reason)
-      tempFilesBox.cleanupAll()
-      phase = .proRequired(reason)
-      return
-    }
-    currentPurchaseState = .pro
-
-    let sharedState: MobileShareExtensionSharedState
-    switch sharedStateMirror.loadStateResult() {
-    case .missing:
-      tempFilesBox.cleanupAll()
-      phase = .configurationUnavailable(.noServersConfigured)
-      return
-    case .corrupt:
-      tempFilesBox.cleanupAll()
-      phase = .configurationUnavailable(.hostStoreUnavailable)
-      return
-    case .loaded(let decoded):
-      sharedState = decoded
-    }
-    applySharedStateMetadata(sharedState)
-
-    if sharedState.isHostStoreUnavailable {
-      tempFilesBox.cleanupAll()
-      phase = .configurationUnavailable(.hostStoreUnavailable)
-      return
-    }
-    guard !sharedState.servers.isEmpty else {
-      tempFilesBox.cleanupAll()
-      phase = .configurationUnavailable(.noServersConfigured)
-      return
-    }
-
-    var loadedServers: [SavedServerState] = []
-    var failedServers: [SavedServerState] = []
-    var firstCredentialError: String?
-
-    for record in sharedState.servers {
-      do {
-        let loadedPassword = try credentialStore.loadPassword(for: record.id)
-        if record.hasStoredPassword && (loadedPassword == nil || loadedPassword?.isEmpty == true) {
-          let warning = L10n.string(
-            "Saved server credentials could not be read from Keychain. Open PurePT to unlock "
-              + "or update your server password."
-          )
-          if firstCredentialError == nil {
-            firstCredentialError = warning
-          }
-          failedServers.append(
-            SavedServerState(
-              profile: record.toServerProfile(password: ""),
-              hasStoredPassword: true,
-              credentialLoadWarning: warning,
-              redactedEndpoint: record.redactedEndpoint
-            )
-          )
-          continue
-        }
-        let password = loadedPassword ?? ""
-        let profile = record.toServerProfile(password: password)
-        loadedServers.append(
-          SavedServerState(
-            profile: profile,
-            hasStoredPassword: !password.isEmpty,
-            redactedEndpoint: record.redactedEndpoint
-          )
-        )
-      } catch {
-        let classified = KeychainAccessFailure.classify(error)
-        let warning =
-          classified?.redactedMessage
-          ?? SafetyRedactor.redactError(error)
-        if firstCredentialError == nil {
-          firstCredentialError = warning
-        }
-        let profile = record.toServerProfile(password: "")
-        failedServers.append(
-          SavedServerState(
-            profile: profile,
-            hasStoredPassword: true,
-            credentialLoadWarning: warning,
-            redactedEndpoint: record.redactedEndpoint
-          )
-        )
-      }
-    }
-
-    availableServers = loadedServers
-    credentialFailedServers = failedServers
-
-    guard !loadedServers.isEmpty else {
-      tempFilesBox.cleanupAll()
-      phase = .configurationUnavailable(.credentialsUnavailable(firstCredentialError ?? ""))
-      return
-    }
-
+    guard refreshServers(preferredID: nil) else { return }
     let batch = await inputLoader()
     guard currentGen == generation, !Task.isCancelled else {
       cleanupBatchTempFiles(batch)
@@ -316,12 +209,6 @@ public final class MobileShareExtensionCoordinator {
       reusableInput = input
     }
 
-    let initial =
-      sharedState.selectedServerID.flatMap { targetID in
-        loadedServers.first(where: { $0.id == targetID })
-      } ?? loadedServers[0]
-
-    selectedServer = initial
     phase = .ready
     await prepareCurrentServer(generation: currentGen)
   }
@@ -339,6 +226,7 @@ public final class MobileShareExtensionCoordinator {
     generation &+= 1
     let currentGen = generation
     selectedServer = next
+    guard await verifyAccess(generation: currentGen) else { return }
     await prepareCurrentServer(generation: currentGen)
   }
 
@@ -351,6 +239,11 @@ public final class MobileShareExtensionCoordinator {
     }
     generation &+= 1
     let currentGen = generation
+    importCoordinator?.cancel()
+    importCoordinator = nil
+    guard await verifyAccess(generation: currentGen),
+      refreshServers(preferredID: selectedServer?.id)
+    else { return }
     await prepareCurrentServer(generation: currentGen)
   }
 
@@ -358,7 +251,7 @@ public final class MobileShareExtensionCoordinator {
   @discardableResult
   public func submit() async -> MobileImportSubmissionOutcome? {
     guard !submitInFlight, !isCompleted,
-      let coordinator = importCoordinator,
+      let coordinator = importCoordinator, case .preview(let confirmed) = coordinator.state,
       let server = selectedServer
     else {
       return nil
@@ -370,35 +263,9 @@ public final class MobileShareExtensionCoordinator {
       isSubmitting = false
     }
 
-    // Re-verify Mobile Pro right before RPC dispatch so mid-sheet refunds fail closed.
-    let currentGen = generation
-    let mirroredSnapshot = entitlementMirror.loadSnapshot()
-    let liveResult: MobileProEntitlementCheckResult?
-    do {
-      liveResult = try await proStoreClient.currentEntitlementStatus(
-        productID: MobileProProductCatalog.productID
-      )
-    } catch {
-      liveResult = nil
-    }
-    guard currentGen == generation, !Task.isCancelled else { return nil }
-    if let liveResult {
-      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot)
-    }
-    let decision = MobileShareExtensionEntitlementGate.evaluate(
-      liveResult: liveResult,
-      mirroredSnapshot: mirroredSnapshot
-    )
-    if case .blocked(let reason) = decision {
-      currentPurchaseState = Self.purchaseState(for: reason)
-      importCoordinator?.cancel()
-      importCoordinator = nil
-      reusableInput = nil
-      tempFilesBox.cleanupAll()
-      phase = .proRequired(reason)
-      return nil
-    }
-    currentPurchaseState = .pro
+    guard await verifyAccess(generation: generation),
+      coordinator.state == .preview(confirmed)
+    else { return nil }
 
     let outcome = await coordinator.submit(profile: server.profile)
     guard let outcome else { return nil }
@@ -434,6 +301,154 @@ public final class MobileShareExtensionCoordinator {
     tempFilesBox.cleanupAll()
   }
 
+  private func refreshServers(preferredID: UUID?) -> Bool {
+    availableServers = []
+    credentialFailedServers = []
+    selectedServer = nil
+    let sharedState: MobileShareExtensionSharedState
+    switch sharedStateMirror.loadStateResult() {
+    case .missing:
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.noServersConfigured)
+      return false
+    case .corrupt:
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.hostStoreUnavailable)
+      return false
+    case .loaded(let decoded):
+      sharedState = decoded
+    }
+    serverRecords = sharedState.servers
+    applySharedStateMetadata(sharedState)
+
+    if sharedState.isHostStoreUnavailable {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.hostStoreUnavailable)
+      return false
+    }
+    guard !sharedState.servers.isEmpty else {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.noServersConfigured)
+      return false
+    }
+
+    var loadedServers: [SavedServerState] = []
+    var failedServers: [SavedServerState] = []
+    var firstCredentialError: String?
+
+    for record in sharedState.servers {
+      do {
+        let password = try passwordForShare(record)
+        let profile = record.toServerProfile(password: password)
+        loadedServers.append(
+          SavedServerState(
+            profile: profile,
+            hasStoredPassword: !password.isEmpty,
+            redactedEndpoint: record.redactedEndpoint
+          )
+        )
+      } catch {
+        let classified = KeychainAccessFailure.classify(error)
+        let warning =
+          classified?.redactedMessage
+          ?? SafetyRedactor.redactError(error)
+        if firstCredentialError == nil {
+          firstCredentialError = warning
+        }
+        let profile = record.toServerProfile(password: "")
+        failedServers.append(
+          SavedServerState(
+            profile: profile,
+            hasStoredPassword: true,
+            credentialLoadWarning: warning,
+            redactedEndpoint: record.redactedEndpoint
+          )
+        )
+      }
+    }
+
+    availableServers = loadedServers
+    credentialFailedServers = failedServers
+
+    guard !loadedServers.isEmpty else {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.credentialsUnavailable(firstCredentialError ?? ""))
+      return false
+    }
+
+    // A retry must not enforce PT settings on another server if the chosen one disappears.
+    let target = loadedServers.first { $0.id == (preferredID ?? sharedState.selectedServerID) }
+    if preferredID != nil && target == nil {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.selectedServerUnavailable)
+      return false
+    }
+    selectedServer = target ?? loadedServers[0]
+    return true
+  }
+
+  private func passwordForShare(_ record: MobileShareServerRecord) throws -> String {
+    let password: String
+    if let keychain = credentialStore as? KeychainCredentialStore {
+      let item = try keychain.shareCredential(for: record.id)
+      guard item?.revision == record.credentialRevision else {
+        throw KeychainCredentialStoreError.invalidData
+      }
+      password = item?.password ?? ""
+    } else {
+      password = try credentialStore.loadPassword(for: record.id) ?? ""
+    }
+    guard record.hasStoredPassword == !password.isEmpty else {
+      throw KeychainCredentialStoreError.invalidData
+    }
+    return password
+  }
+
+  private func isCurrent(_ profile: ServerProfile) -> Bool {
+    guard let state = sharedStateMirror.loadState(), !state.isHostStoreUnavailable,
+      state.ptSafeModeEnabled == ptSafeModeEnabled,
+      let record = serverRecords.first(where: { $0.id == profile.id }),
+      state.servers.first(where: { $0.id == profile.id }) == record,
+      let password = try? passwordForShare(record)
+    else { return false }
+    return password.utf8.elementsEqual(profile.password.utf8)
+  }
+
+  // A preview can enforce daemon settings, so retries and switches also need fresh access.
+  private func verifyAccess(generation currentGen: UInt64) async -> Bool {
+    let mirroredSnapshot = entitlementMirror.loadSnapshot()
+    let liveResult: MobileProEntitlementCheckResult?
+    do {
+      liveResult = try await proStoreClient.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID
+      )
+    } catch {
+      liveResult = nil
+    }
+    guard currentGen == generation, !Task.isCancelled else { return false }
+    if let liveResult {
+      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot)
+    }
+    let decision = MobileShareExtensionEntitlementGate.evaluate(
+      liveResult: liveResult,
+      mirroredSnapshot: mirroredSnapshot
+    )
+    if case .blocked(let reason) = decision {
+      currentPurchaseState = Self.purchaseState(for: reason)
+      importCoordinator?.cancel()
+      importCoordinator = nil
+      reusableInput = nil
+      tempFilesBox.cleanupAll()
+      selectedServer = nil
+      availableServers = []
+      phase = .proRequired(reason)
+      return false
+    }
+    currentPurchaseState = .pro
+
+    return true
+  }
+
   private func prepareCurrentServer(generation targetGen: UInt64) async {
     guard let server = selectedServer, let input = reusableInput else { return }
     prepareGeneration &+= 1
@@ -449,7 +464,7 @@ public final class MobileShareExtensionCoordinator {
           )
         }
         return MobileSafetyGuard(
-          ptSafeModeEnabled: self.ptSafeModeEnabled,
+          ptSafeModeEnabled: self.ptSafeModeEnabled || !self.isCurrent(server.profile),
           hitAndRunPolicy: self.hitAndRunPolicy,
           purchaseState: self.currentPurchaseState
         )
@@ -458,7 +473,7 @@ public final class MobileShareExtensionCoordinator {
       profileIsCurrent: { [weak self] profile in
         guard let self else { return false }
         return self.generation == targetGen && self.selectedServer?.id == pinnedID
-          && profile.id == pinnedID
+          && profile.id == pinnedID && self.isCurrent(profile)
       },
       autoCategoryRulesProvider: { [weak self] in
         self?.autoCategoryRules ?? []

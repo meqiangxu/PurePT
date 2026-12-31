@@ -45,6 +45,7 @@
 		A10000040000000000000039 /* Issue351MobilePresetsAndBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */; };
 		A10000040000000000000041 /* Issue350ShareExtensionHostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000041 /* Issue350ShareExtensionHostTests.swift */; };
 		A10000090000000000000010 /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
+		A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A10000090000000000000011 /* ShareExtensionRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000003 /* ShareExtensionRootView.swift */; };
 		A10000090000000000000012 /* ShareExtensionViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000004 /* ShareExtensionViewController.swift */; };
 		A10000090000000000000013 /* StoreKitMobileProClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000030 /* StoreKitMobileProClient.swift */; };
@@ -492,6 +493,7 @@
 				A10000040000000000000032 /* MobileProStoreKitTests.swift in Sources */,
 				A10000040000000000000039 /* Issue351MobilePresetsAndBatchTests.swift in Sources */,
 				A10000040000000000000041 /* Issue350ShareExtensionHostTests.swift in Sources */,
+				A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

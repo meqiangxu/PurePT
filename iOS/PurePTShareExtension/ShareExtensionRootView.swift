@@ -15,6 +15,7 @@ struct ShareExtensionRootView: View {
 
   @State private var destinationText: String = ""
   @State private var labelsText: String = ""
+  @State private var maskedLabels: String?
   @State private var maskedDestination: String?
   @State private var syncedPreviewKey: String?
   @State private var openAppFailed = false
@@ -56,6 +57,7 @@ struct ShareExtensionRootView: View {
           readyContent
         }
       }
+      .disabled(coordinator.isSubmitting)
       .navigationTitle(L10n.string("Send to PurePT"))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -561,24 +563,32 @@ struct ShareExtensionRootView: View {
       }
 
       if preview.autoClassification.supportsLabels {
-        TextField(
-          L10n.string("Labels (comma-separated)"),
-          text: Binding(
-            get: { labelsText },
-            set: { newValue in
-              labelsText = newValue
-              let parsed =
-                newValue
-                .split(separator: ",")
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-              importCoordinator.updateLabels(parsed)
-            }
+        if let maskedLabels {
+          LabeledContent(L10n.string("Labels (comma-separated)"), value: maskedLabels)
+          Button(L10n.string("Clear")) {
+            self.maskedLabels = nil
+            importCoordinator.updateLabels([])
+          }
+        } else {
+          TextField(
+            L10n.string("Labels (comma-separated)"),
+            text: Binding(
+              get: { labelsText },
+              set: { newValue in
+                labelsText = newValue
+                let parsed =
+                  newValue
+                  .split(separator: ",")
+                  .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                  .filter { !$0.isEmpty }
+                importCoordinator.updateLabels(parsed)
+              }
+            )
           )
-        )
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .font(.callout)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .font(.callout)
+        }
       } else {
         Text(L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"))
           .font(.caption)
@@ -818,6 +828,9 @@ struct ShareExtensionRootView: View {
     }
     syncedPreviewKey = token
     showDestination(preview.destinationDir)
-    labelsText = preview.selectedLabels.joined(separator: ", ")
+    let raw = preview.selectedLabels.joined(separator: ", ")
+    let safe = preview.selectedLabels.map(displayText).joined(separator: ", ")
+    maskedLabels = safe == raw ? nil : safe
+    labelsText = safe == raw ? raw : ""
   }
 }

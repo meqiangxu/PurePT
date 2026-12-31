@@ -29,8 +29,14 @@ public struct MobileShareServerRecord: Codable, Equatable, Hashable, Identifiabl
   /// Whether the host app has a stored Keychain password for this server (never the secret).
   public let hasStoredPassword: Bool
 
+  /// Random Keychain write ID independent of the password, absent for legacy items.
+  public let credentialRevision: UUID?
+
   /// Creates a credential-free share record from a full `ServerProfile`.
-  public init(from profile: ServerProfile, hasStoredPassword: Bool = false) {
+  public init(
+    from profile: ServerProfile, hasStoredPassword: Bool = false, credentialRevision: UUID? = nil
+  ) {
+    self.credentialRevision = credentialRevision
     self.id = profile.id
     self.name = profile.name
     self.engine = profile.engine
@@ -62,6 +68,7 @@ public struct MobileShareServerRecord: Codable, Equatable, Hashable, Identifiabl
     downloadDirPresets: [String] = [],
     hasStoredPassword: Bool = false
   ) {
+    self.credentialRevision = nil
     self.id = id
     self.name = name
     self.engine = engine
@@ -91,6 +98,7 @@ public struct MobileShareServerRecord: Codable, Equatable, Hashable, Identifiabl
     case activeEndpointID
     case downloadDirPresets
     case hasStoredPassword
+    case credentialRevision
   }
 
   /// Decodes a credential-free server record while defaulting missing `hasStoredPassword`.
@@ -111,6 +119,7 @@ public struct MobileShareServerRecord: Codable, Equatable, Hashable, Identifiabl
     activeEndpointID = try container.decodeIfPresent(UUID.self, forKey: .activeEndpointID)
     downloadDirPresets =
       try container.decodeIfPresent([String].self, forKey: .downloadDirPresets) ?? []
+    credentialRevision = try container.decodeIfPresent(UUID.self, forKey: .credentialRevision)
     hasStoredPassword =
       try container.decodeIfPresent(Bool.self, forKey: .hasStoredPassword) ?? false
   }

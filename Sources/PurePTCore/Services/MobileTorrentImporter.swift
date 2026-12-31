@@ -18,6 +18,17 @@ public enum MobileImportTempFileCleaner: Sendable {
     from sourceURL: URL,
     maxBytes: Int = TorrentFileParser.maxTorrentFileBytes
   ) throws -> URL {
+    let data = try readTorrentData(from: sourceURL, maxBytes: maxBytes)
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("PurePTImports", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString).torrent")
+    try data.write(to: destURL, options: .atomic)
+    return destURL
+  }
+
+  /// Reads a security-scoped attachment while the provider URL is still valid.
+  public static func readTorrentData(from sourceURL: URL, maxBytes: Int) throws -> Data {
     let safeMaxBytes = max(0, maxBytes)
     let didAccess = sourceURL.startAccessingSecurityScopedResource()
     defer {
@@ -45,13 +56,7 @@ public enum MobileImportTempFileCleaner: Sendable {
     guard data.count <= safeMaxBytes else {
       throw TorrentFileParser.ParseError.fileTooLarge(maxBytes: safeMaxBytes)
     }
-
-    let tempDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("PurePTImports", isDirectory: true)
-    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString).torrent")
-    try data.write(to: destURL, options: .atomic)
-    return destURL
+    return data
   }
 
   /// Returns `true` when `url` resolves strictly inside `FileManager.default.temporaryDirectory`.

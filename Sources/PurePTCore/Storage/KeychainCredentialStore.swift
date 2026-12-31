@@ -237,6 +237,31 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     try loadSecret(forKey: profileID.uuidString)
   }
 
+  /// Reads the password and its opaque write ID in one query.
+  ///
+  /// Separate reads could pair a new password with the previous endpoint during a host save.
+  func shareCredential(for profileID: UUID) throws -> (password: String, revision: UUID?)? {
+    var query = baseQuery(forKey: profileID.uuidString, accessGroup: accessGroup)
+    query[kSecReturnData] = true
+    query[kSecReturnAttributes] = true
+    query[kSecMatchLimit] = kSecMatchLimitOne
+    var result: CFTypeRef?
+    let status = operations.copyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess else {
+      throw KeychainCredentialStoreError.unexpectedStatus(status)
+    }
+    guard let item = result as? [String: Any],
+      let data = item[kSecValueData as String] as? Data,
+      let password = String(data: data, encoding: .utf8)
+    else { throw KeychainCredentialStoreError.invalidData }
+    guard let raw = item[kSecAttrGeneric as String] else { return (password, nil) }
+    guard let bytes = raw as? Data,
+      let revision = UUID(uuidString: String(decoding: bytes, as: UTF8.self))
+    else { throw KeychainCredentialStoreError.invalidData }
+    return (password, revision)
+  }
+
   /// Saves or deletes the RPC password for `profileID` without resetting Keychain ACLs.
   public func savePassword(_ password: String, for profileID: UUID) throws {
     try saveSecret(password, forKey: profileID.uuidString)
@@ -505,10 +530,15 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     allowACLReset: Bool
   ) throws {
     let query = baseQuery(forKey: key, accessGroup: group)
-    let updateAttributes: [CFString: Any] = [
+    var updateAttributes: [CFString: Any] = [
       kSecValueData: data,
       kSecAttrLabel: itemLabel,
     ]
+    #if os(iOS)
+      if service == Self.defaultService {
+        updateAttributes[kSecAttrGeneric] = Data(UUID().uuidString.utf8)
+      }
+    #endif
     let updateStatus = operations.update(query as CFDictionary, updateAttributes as CFDictionary)
     if updateStatus == errSecSuccess {
       return
@@ -525,9 +555,8 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
     }
 
     var addAttributes = query
-    addAttributes[kSecAttrLabel] = itemLabel
+    addAttributes.merge(updateAttributes) { _, value in value }
     addAttributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
-    addAttributes[kSecValueData] = data
     let addStatus = operations.add(addAttributes as CFDictionary, nil)
     if addStatus == errSecSuccess {
       return

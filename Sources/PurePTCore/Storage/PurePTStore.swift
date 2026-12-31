@@ -1614,6 +1614,20 @@ public struct PurePTStore: Sendable {
     defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.mobileAutoCategoryRules)
   }
 
+  /// Publish only a revision read alongside the password that belongs to this profile.
+  public func shareServerRecord(for server: SavedServerState) -> MobileShareServerRecord {
+    let profile = server.profile
+    var revision: UUID?
+    if server.hasStoredPassword, let keychain = credentialStore as? KeychainCredentialStore,
+      let item = try? keychain.shareCredential(for: profile.id),
+      item.password.utf8.elementsEqual(profile.password.utf8)
+    {
+      revision = item.revision
+    }
+    return MobileShareServerRecord(
+      from: profile, hasStoredPassword: server.hasStoredPassword, credentialRevision: revision)
+  }
+
   /// Best-effort migration of stored credentials into the shared Keychain access group.
   public func migrateStoredCredentialsToSharedAccessGroupIfNeeded(for profileIDs: [UUID]) {
     guard let keychainStore = credentialStore as? KeychainCredentialStore else {
