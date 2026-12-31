@@ -4,6 +4,7 @@ import SwiftUI
 /// Explicit interactive sheet reviewing one `.torrent` or magnet across selected servers (#340).
 struct MultiServerImportReviewSheet: View {
   @Environment(AppState.self) private var appState
+  @FocusState private var focusedPathServerID: UUID?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -14,6 +15,11 @@ struct MultiServerImportReviewSheet: View {
       footer
     }
     .frame(minWidth: 720, minHeight: 540)
+    .onChange(of: focusedPathServerID) { previousServerID, newServerID in
+      if let previousServerID, previousServerID != newServerID {
+        appState.commitMultiServerImportDownloadDir(for: previousServerID)
+      }
+    }
   }
 
   private var header: some View {
@@ -240,17 +246,17 @@ struct MultiServerImportReviewSheet: View {
           TextField(
             target.localizedTargetPathSummary,
             text: Binding(
-              get: {
-                appState.multiServerImportDrafts
-                  .first { $0.serverID == target.serverID }?.downloadDirOverride
-                  ?? target.targetPath ?? ""
-              },
+              get: { appState.multiServerImportDownloadDirDraft(for: target.serverID) },
               set: { appState.setMultiServerImportDownloadDir($0, for: target.serverID) }
             )
           )
           .textFieldStyle(.roundedBorder)
           .font(.system(.caption, design: .monospaced))
           .disabled(appState.isMultiServerImportExecuting)
+          .focused($focusedPathServerID, equals: target.serverID)
+          .onSubmit {
+            appState.commitMultiServerImportDownloadDir(for: target.serverID)
+          }
         }
 
         GridRow {

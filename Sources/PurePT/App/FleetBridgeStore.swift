@@ -30,6 +30,7 @@ final class FleetBridgeStore {
   var isMultiServerImportSheetPresented: Bool = false
   var multiServerImportSource: MultiServerImportSource?
   var multiServerImportDrafts: [MultiServerImportTargetDraft] = []
+  var multiServerImportPathInputDrafts: [UUID: String] = [:]
   var multiServerImportProbes: [UUID: MultiServerImportServerProbe] = [:]
   var multiServerImportPlan: MultiServerImportReviewPlan?
   var multiServerImportResult: MultiServerImportExecutionResult?
@@ -44,6 +45,11 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetBatchReconcileGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeTask: Task<Void, Never>?
+  @ObservationIgnored var multiServerImportIsFullProbing: Bool = false
+  @ObservationIgnored var multiServerImportDestinationProbeTasks: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored var multiServerImportDestinationProbeGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored var multiServerImportActiveDestinationProbeGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored var multiServerImportPathDebounceNanoseconds: UInt64 = 300_000_000
   @ObservationIgnored var multiServerImportExecutionTask:
     Task<MultiServerImportExecutionResult, Never>?
   @ObservationIgnored var hasConfiguredFleetMonitorCallback: Bool = false

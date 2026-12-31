@@ -49,6 +49,7 @@ extension AppState {
       showNotice(L10n.string("A multi-server import is already running."), style: .warning)
       return
     }
+    cancelAllMultiServerImportProbes()
     let orderedIDs = initialServerIDs ?? defaultMultiServerImportSelectionOrder()
     var seen = Set<UUID>()
     let uniqueSelectedIDs = orderedIDs.filter { id in
@@ -77,6 +78,7 @@ extension AppState {
     )
     watchFolder.lastMultiServerWatchFolderCleanupTask = nil
     fleetBridge.multiServerImportDrafts = drafts
+    fleetBridge.multiServerImportPathInputDrafts = [:]
     fleetBridge.multiServerImportProbes = [:]
     fleetBridge.multiServerImportResult = nil
     fleetBridge.multiServerImportConfig = MultiServerImportConfig(
@@ -101,10 +103,9 @@ extension AppState {
       requestMainWindowFocus()
     }
 
-    fleetBridge.multiServerImportProbeTask?.cancel()
-    fleetBridge.multiServerImportProbeGeneration &+= 1
     let initialProbeGen = fleetBridge.multiServerImportProbeGeneration
-    fleetBridge.isMultiServerImportProbing = true
+    fleetBridge.multiServerImportIsFullProbing = true
+    updateMultiServerImportProbingState()
     fleetBridge.multiServerImportProbeTask = Task { @MainActor [weak self] in
       await self?.runMultiServerImportProbes(probeGen: initialProbeGen, forceLiveRefresh: false)
     }
@@ -118,10 +119,11 @@ extension AppState {
       return
     }
 
-    fleetBridge.multiServerImportProbeTask?.cancel()
-    fleetBridge.multiServerImportProbeGeneration &+= 1
+    commitAllMultiServerImportDownloadDirDrafts(scheduleProbes: false)
+    cancelAllMultiServerImportProbes()
     let probeGen = fleetBridge.multiServerImportProbeGeneration
-    fleetBridge.isMultiServerImportProbing = true
+    fleetBridge.multiServerImportIsFullProbing = true
+    updateMultiServerImportProbingState()
 
     let task = Task<Void, Never> { @MainActor [weak self] in
       await self?.runMultiServerImportProbes(probeGen: probeGen, forceLiveRefresh: true)
@@ -133,8 +135,9 @@ extension AppState {
   private func runMultiServerImportProbes(probeGen: UInt64, forceLiveRefresh: Bool) async {
     defer {
       if fleetBridge.multiServerImportProbeGeneration == probeGen {
-        fleetBridge.isMultiServerImportProbing = false
+        fleetBridge.multiServerImportIsFullProbing = false
         fleetBridge.multiServerImportProbeTask = nil
+        updateMultiServerImportProbingState()
       }
     }
 
@@ -151,7 +154,6 @@ extension AppState {
     let includedIDs = fleetBridge.multiServerImportDrafts
       .filter(\.isIncluded)
       .map(\.serverID)
-    let draftsSnapshot = fleetBridge.multiServerImportDrafts
     let configSnapshot = currentMultiServerImportConfig()
     let profilesSnapshot = profiles
     let heldIDs = Set(profilesSnapshot.filter { isServerHeldForRouting($0.id) }.map(\.id))
@@ -163,16 +165,20 @@ extension AppState {
     let selectedStats = forceLiveRefresh ? nil : sessionStats
     let selectedClient = client
 
-    var newProbes: [UUID: MultiServerImportServerProbe] = [:]
+    var probeEntries: [UUID: (probe: MultiServerImportServerProbe, targetDestGen: UInt64)] = [:]
     for profile in profilesSnapshot {
       let generation = fleetConnectionGeneration(for: profile.id)
+      let targetDestGen = fleetBridge.multiServerImportDestinationProbeGenerations[profile.id] ?? 0
       if !includedIDs.contains(profile.id) {
-        newProbes[profile.id] = MultiServerImportServerProbe(
-          profile: profile,
-          connectionGeneration: generation,
-          isAvailable: true,
-          isHeld: heldIDs.contains(profile.id),
-          baselineIdentity: baselines[profile.id]
+        probeEntries[profile.id] = (
+          probe: MultiServerImportServerProbe(
+            profile: profile,
+            connectionGeneration: generation,
+            isAvailable: true,
+            isHeld: heldIDs.contains(profile.id),
+            baselineIdentity: baselines[profile.id]
+          ),
+          targetDestGen: targetDestGen
         )
         continue
       }
@@ -181,35 +187,27 @@ extension AppState {
         return
       }
 
-      let draft = draftsSnapshot.first { $0.serverID == profile.id }
-      let explicitDir =
-        draft?.downloadDirOverride.flatMap(Self.nonBlankTrimmed)
-        ?? configSnapshot.defaultDownloadDir.flatMap(Self.nonBlankTrimmed)
-      let routedDecision = ImportRoutingResolver.resolve(
-        ImportRoutingRequest(
-          entryPoint: .interactiveSheet,
-          trackerInputs: source.trackerInputs,
-          explicitServerID: profile.id,
-          explicitDownloadDir: explicitDir,
-          enableTrackerProfileRouting: !configSnapshot.trackerProfilesUnreadable,
-          fallbackServer: profile,
-          servers: profilesSnapshot,
-          trackerProfiles: configSnapshot.trackerProfiles,
-          trackerProfilesUnreadable: configSnapshot.trackerProfilesUnreadable,
-          hitAndRunPolicy: configSnapshot.hitAndRunPolicy,
-          heldServerIDs: heldIDs
-        )
+      let draft = fleetBridge.multiServerImportDrafts.first { $0.serverID == profile.id }
+      let requestedDir = Self.resolvedDownloadDir(
+        for: profile,
+        source: source,
+        draft: draft,
+        config: configSnapshot,
+        profiles: profilesSnapshot,
+        heldIDs: heldIDs
       )
-      let requestedDir = routedDecision.plan?.downloadDir ?? explicitDir
       let isHeld = heldIDs.contains(profile.id)
       if isHeld {
-        newProbes[profile.id] = MultiServerImportServerProbe(
-          profile: profile,
-          connectionGeneration: generation,
-          isAvailable: false,
-          unavailableReason: L10n.string("Server is held for restore review or credentials."),
-          isHeld: true,
-          baselineIdentity: baselines[profile.id]
+        probeEntries[profile.id] = (
+          probe: MultiServerImportServerProbe(
+            profile: profile,
+            connectionGeneration: generation,
+            isAvailable: false,
+            unavailableReason: L10n.string("Server is held for restore review or credentials."),
+            isHeld: true,
+            baselineIdentity: baselines[profile.id]
+          ),
+          targetDestGen: targetDestGen
         )
         continue
       }
@@ -232,14 +230,50 @@ extension AppState {
       guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
         return
       }
-      newProbes[profile.id] = probe
+      probeEntries[profile.id] = (probe: probe, targetDestGen: targetDestGen)
     }
 
     guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
       return
     }
-    fleetBridge.multiServerImportProbes = newProbes
+    var mergedProbes: [UUID: MultiServerImportServerProbe] = [:]
+    var staleDestinationServerIDs: [UUID] = []
+    for (serverID, entry) in probeEntries {
+      let latestDestGen = fleetBridge.multiServerImportDestinationProbeGenerations[serverID] ?? 0
+      if latestDestGen != entry.targetDestGen {
+        let preservedSpace: MultiServerImportAvailableSpace
+        if entry.probe.isAvailable,
+          !entry.probe.isHeld,
+          let previousProbe = fleetBridge.multiServerImportProbes[serverID],
+          previousProbe.connectionGeneration == entry.probe.connectionGeneration
+        {
+          preservedSpace = previousProbe.availableSpace
+        } else {
+          preservedSpace = .unknown(reason: nil)
+        }
+        mergedProbes[serverID] = Self.replacingAvailableSpace(
+          on: entry.probe,
+          with: preservedSpace
+        )
+        let isStillIncluded =
+          fleetBridge.multiServerImportDrafts.first(where: { $0.serverID == serverID })?.isIncluded
+          == true
+        if fleetBridge.multiServerImportDestinationProbeTasks[serverID] == nil,
+          entry.probe.isAvailable,
+          !entry.probe.isHeld,
+          isStillIncluded
+        {
+          staleDestinationServerIDs.append(serverID)
+        }
+      } else {
+        mergedProbes[serverID] = entry.probe
+      }
+    }
+    fleetBridge.multiServerImportProbes = mergedProbes
     rebuildMultiServerImportPlan()
+    for serverID in staleDestinationServerIDs {
+      scheduleMultiServerImportDestinationProbe(for: serverID, immediate: true)
+    }
   }
 
   /// Toggles whether a server profile is included in the active multi-server import review.
@@ -251,57 +285,282 @@ extension AppState {
     }
     fleetBridge.multiServerImportDrafts[index].isIncluded = included
     fleetBridge.multiServerImportDrafts[index].acknowledgedWarnings = []
+    if !included {
+      commitMultiServerImportDownloadDir(for: serverID, schedulePendingProbe: false)
+      cancelMultiServerImportDestinationProbe(for: serverID)
+    }
     rebuildMultiServerImportPlan()
     if included {
-      fleetBridge.multiServerImportProbeTask?.cancel()
-      fleetBridge.multiServerImportProbeGeneration &+= 1
+      cancelAllMultiServerImportProbes()
       let probeGen = fleetBridge.multiServerImportProbeGeneration
-      fleetBridge.isMultiServerImportProbing = true
+      fleetBridge.multiServerImportIsFullProbing = true
+      updateMultiServerImportProbingState()
       fleetBridge.multiServerImportProbeTask = Task { @MainActor [weak self] in
         await self?.runMultiServerImportProbes(probeGen: probeGen, forceLiveRefresh: false)
       }
     }
   }
 
-  /// Updates an explicit download directory override for one server in the review plan.
+  /// Returns the raw editing text for a server's Target Path field, preserving drafts mid-edit.
+  func multiServerImportDownloadDirDraft(for serverID: UUID) -> String {
+    if let rawDraft = fleetBridge.multiServerImportPathInputDrafts[serverID] {
+      return rawDraft
+    }
+    if let override = fleetBridge.multiServerImportDrafts
+      .first(where: { $0.serverID == serverID })?.downloadDirOverride
+    {
+      return override
+    }
+    return fleetBridge.multiServerImportPlan?.targets
+      .first(where: { $0.serverID == serverID })?.targetPath ?? ""
+  }
+
+  /// Updates the raw Target Path draft and debounces destination checks for only the edited server.
   func setMultiServerImportDownloadDir(_ rawPath: String, for serverID: UUID) {
     guard !fleetBridge.isMultiServerImportExecuting,
       let index = fleetBridge.multiServerImportDrafts.firstIndex(where: { $0.serverID == serverID })
     else {
       return
     }
+    fleetBridge.multiServerImportPathInputDrafts[serverID] = rawPath
+    let previousNormalized = fleetBridge.multiServerImportDrafts[index].downloadDirOverride
     let normalized = Self.nonBlankTrimmed(rawPath)
+    guard previousNormalized != normalized else {
+      return
+    }
     fleetBridge.multiServerImportDrafts[index].downloadDirOverride = normalized
     fleetBridge.multiServerImportDrafts[index].acknowledgedWarnings = []
     if let existing = fleetBridge.multiServerImportProbes[serverID] {
-      fleetBridge.multiServerImportProbes[serverID] = MultiServerImportServerProbe(
-        profile: existing.profile,
-        connectionGeneration: existing.connectionGeneration,
-        isAvailable: existing.isAvailable,
-        unavailableReason: existing.unavailableReason,
-        isHeld: existing.isHeld,
-        sessionDownloadDir: existing.sessionDownloadDir,
-        isPTSafe: existing.isPTSafe,
-        unsafeProtocols: existing.unsafeProtocols,
-        availableSpace: .unknown(reason: nil),
-        existingTorrentNamesByHash: existing.existingTorrentNamesByHash,
-        inventoryError: existing.inventoryError,
-        ambiguousInventoryError: existing.ambiguousInventoryError,
-        identitySnapshot: existing.identitySnapshot,
-        baselineIdentity: existing.baselineIdentity,
-        supportedCategories: existing.supportedCategories,
-        categoriesLoaded: existing.categoriesLoaded,
-        supportsLabels: existing.supportsLabels
+      fleetBridge.multiServerImportProbes[serverID] = Self.replacingAvailableSpace(
+        on: existing,
+        with: .unknown(reason: nil)
       )
     }
     rebuildMultiServerImportPlan()
-    fleetBridge.multiServerImportProbeTask?.cancel()
-    fleetBridge.multiServerImportProbeGeneration &+= 1
-    let probeGen = fleetBridge.multiServerImportProbeGeneration
-    fleetBridge.isMultiServerImportProbing = true
-    fleetBridge.multiServerImportProbeTask = Task { @MainActor [weak self] in
-      await self?.runMultiServerImportProbes(probeGen: probeGen, forceLiveRefresh: false)
+    scheduleMultiServerImportDestinationProbe(for: serverID, immediate: false)
+  }
+
+  /// Normalizes and commits a server's raw Target Path editing draft.
+  func commitMultiServerImportDownloadDir(
+    for serverID: UUID,
+    schedulePendingProbe: Bool = true
+  ) {
+    guard !fleetBridge.isMultiServerImportExecuting else { return }
+    guard let rawDraft = fleetBridge.multiServerImportPathInputDrafts.removeValue(forKey: serverID),
+      let index = fleetBridge.multiServerImportDrafts.firstIndex(where: { $0.serverID == serverID })
+    else {
+      if schedulePendingProbe,
+        fleetBridge.multiServerImportDestinationProbeTasks[serverID] != nil,
+        fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] == nil
+      {
+        scheduleMultiServerImportDestinationProbe(for: serverID, immediate: true)
+      }
+      return
     }
+    let normalized = Self.nonBlankTrimmed(rawDraft)
+    if fleetBridge.multiServerImportDrafts[index].downloadDirOverride != normalized {
+      fleetBridge.multiServerImportDrafts[index].downloadDirOverride = normalized
+      fleetBridge.multiServerImportDrafts[index].acknowledgedWarnings = []
+      if let existing = fleetBridge.multiServerImportProbes[serverID] {
+        fleetBridge.multiServerImportProbes[serverID] = Self.replacingAvailableSpace(
+          on: existing,
+          with: .unknown(reason: nil)
+        )
+      }
+      rebuildMultiServerImportPlan()
+      if schedulePendingProbe {
+        scheduleMultiServerImportDestinationProbe(for: serverID, immediate: true)
+      }
+    } else if schedulePendingProbe,
+      fleetBridge.multiServerImportDestinationProbeTasks[serverID] != nil,
+      fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] == nil
+    {
+      scheduleMultiServerImportDestinationProbe(for: serverID, immediate: true)
+    }
+  }
+
+  private func commitAllMultiServerImportDownloadDirDrafts(scheduleProbes: Bool) {
+    let pendingServerIDs = Array(fleetBridge.multiServerImportPathInputDrafts.keys)
+    for serverID in pendingServerIDs {
+      commitMultiServerImportDownloadDir(for: serverID, schedulePendingProbe: scheduleProbes)
+    }
+  }
+
+  private func updateMultiServerImportProbingState() {
+    fleetBridge.isMultiServerImportProbing =
+      fleetBridge.multiServerImportIsFullProbing
+      || !fleetBridge.multiServerImportActiveDestinationProbeGenerations.isEmpty
+  }
+
+  private func cancelMultiServerImportDestinationProbe(for serverID: UUID) {
+    fleetBridge.multiServerImportDestinationProbeTasks.removeValue(forKey: serverID)?.cancel()
+    fleetBridge.multiServerImportDestinationProbeGenerations[serverID, default: 0] &+= 1
+    if fleetBridge.multiServerImportActiveDestinationProbeGenerations.removeValue(
+      forKey: serverID
+    ) != nil {
+      updateMultiServerImportProbingState()
+    }
+  }
+
+  func cancelAllMultiServerImportProbes() {
+    fleetBridge.multiServerImportProbeTask?.cancel()
+    fleetBridge.multiServerImportProbeTask = nil
+    fleetBridge.multiServerImportProbeGeneration &+= 1
+    fleetBridge.multiServerImportIsFullProbing = false
+    for (serverID, task) in fleetBridge.multiServerImportDestinationProbeTasks {
+      task.cancel()
+      fleetBridge.multiServerImportDestinationProbeGenerations[serverID, default: 0] &+= 1
+    }
+    fleetBridge.multiServerImportDestinationProbeTasks.removeAll()
+    fleetBridge.multiServerImportActiveDestinationProbeGenerations.removeAll()
+    updateMultiServerImportProbingState()
+  }
+
+  private func scheduleMultiServerImportDestinationProbe(for serverID: UUID, immediate: Bool) {
+    cancelMultiServerImportDestinationProbe(for: serverID)
+    let probeGen = fleetBridge.multiServerImportDestinationProbeGenerations[serverID] ?? 1
+    let debounceNanos = immediate ? 0 : fleetBridge.multiServerImportPathDebounceNanoseconds
+    fleetBridge.multiServerImportDestinationProbeTasks[serverID] = Task { @MainActor [weak self] in
+      await self?.runMultiServerImportDestinationProbe(
+        for: serverID,
+        probeGen: probeGen,
+        debounceNanoseconds: debounceNanos
+      )
+    }
+  }
+
+  private func runMultiServerImportDestinationProbe(
+    for serverID: UUID,
+    probeGen: UInt64,
+    debounceNanoseconds: UInt64
+  ) async {
+    defer {
+      if fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] == probeGen {
+        fleetBridge.multiServerImportActiveDestinationProbeGenerations.removeValue(forKey: serverID)
+        updateMultiServerImportProbingState()
+      }
+      if fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen {
+        fleetBridge.multiServerImportDestinationProbeTasks[serverID] = nil
+      }
+    }
+
+    if debounceNanoseconds > 0 {
+      do {
+        try await Task.sleep(nanoseconds: debounceNanoseconds)
+      } catch {
+        return
+      }
+    }
+
+    guard !Task.isCancelled,
+      fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+      let source = fleetBridge.multiServerImportSource,
+      !fleetBridge.isMultiServerImportExecuting,
+      let profile = profilesByID[serverID],
+      let draft = fleetBridge.multiServerImportDrafts.first(where: { $0.serverID == serverID }),
+      draft.isIncluded
+    else {
+      return
+    }
+
+    let existingProbe = fleetBridge.multiServerImportProbes[serverID]
+    let heldIDs = Set(profiles.filter { isServerHeldForRouting($0.id) }.map(\.id))
+    guard !heldIDs.contains(serverID) else { return }
+
+    let configSnapshot = currentMultiServerImportConfig()
+    let profilesSnapshot = profiles
+    let requestedDir = Self.resolvedDownloadDir(
+      for: profile,
+      source: source,
+      draft: draft,
+      config: configSnapshot,
+      profiles: profilesSnapshot,
+      heldIDs: heldIDs
+    )
+
+    syncFleetConnectionGenerations()
+    let generation = fleetConnectionGeneration(for: serverID)
+    let isSelected = serverID == selectedProfileID
+    let effectiveProfile = effectiveConnectionProfile(for: profile)
+    let backend: any TorrentBackend =
+      isSelected ? client : makeBackend(for: effectiveProfile)
+
+    if let existingProbe {
+      guard existingProbe.isAvailable,
+        !existingProbe.isHeld,
+        existingProbe.connectionGeneration == generation
+      else {
+        return
+      }
+      guard existingProbe.isPTSafe != nil else {
+        // Initial full probe has not completed for this server yet.
+        return
+      }
+      let spaceQueryPath = requestedDir ?? existingProbe.sessionDownloadDir
+      let availableSpace: MultiServerImportAvailableSpace
+      if let spaceQueryPath,
+        let safePath = ImportRoutingResolver.validatePathSafety(spaceQueryPath)
+      {
+        fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] = probeGen
+        updateMultiServerImportProbingState()
+        do {
+          let freeSpace = try await backend.getFreeSpace(path: safePath)
+          if freeSpace.sizeBytes >= 0 {
+            availableSpace = .known(bytes: freeSpace.sizeBytes, path: safePath)
+          } else {
+            availableSpace = .unknown(reason: nil)
+          }
+        } catch {
+          availableSpace = .unknown(reason: nil)
+        }
+      } else {
+        availableSpace = .unknown(reason: nil)
+      }
+
+      guard !Task.isCancelled,
+        fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+        fleetBridge.multiServerImportSource != nil,
+        !fleetBridge.isMultiServerImportExecuting,
+        let latestProbe = fleetBridge.multiServerImportProbes[serverID],
+        latestProbe.isAvailable,
+        !latestProbe.isHeld,
+        latestProbe.connectionGeneration == generation
+      else {
+        return
+      }
+      fleetBridge.multiServerImportProbes[serverID] = Self.replacingAvailableSpace(
+        on: latestProbe,
+        with: availableSpace
+      )
+      rebuildMultiServerImportPlan()
+      return
+    }
+
+    guard fleetBridge.multiServerImportProbeTask == nil else {
+      return
+    }
+    fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] = probeGen
+    updateMultiServerImportProbingState()
+    let probe = await Self.probeSingleServer(
+      profile: profile,
+      generation: generation,
+      backend: backend,
+      source: source,
+      requestedDir: requestedDir,
+      baselineIdentity: serverIdentitiesByProfileID[serverID],
+      cachedSelectedSession: (isSelected && connectionState.isConnected) ? sessionConfig : nil,
+      cachedSelectedStats: (isSelected && connectionState.isConnected) ? sessionStats : nil,
+      cachedSelectedTorrents: (isSelected && connectionState.isConnected) ? torrents : nil
+    )
+    guard !Task.isCancelled,
+      fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+      fleetBridge.multiServerImportSource != nil,
+      !fleetBridge.isMultiServerImportExecuting
+    else {
+      return
+    }
+    fleetBridge.multiServerImportProbes[serverID] = probe
+    rebuildMultiServerImportPlan()
   }
 
   /// Updates or explicitly clears the category override for one server in the review plan.
@@ -357,16 +616,19 @@ extension AppState {
   /// Executes all ready targets once without switching the active server profile.
   @discardableResult
   func executeMultiServerImportReview() async -> MultiServerImportExecutionResult? {
-    guard let plan = fleetBridge.multiServerImportPlan,
-      plan.canExecute,
-      !fleetBridge.isMultiServerImportExecuting,
+    guard !fleetBridge.isMultiServerImportExecuting,
       !fleetBridge.isMultiServerImportProbing
     else {
       return nil
     }
+    commitAllMultiServerImportDownloadDirDrafts(scheduleProbes: false)
+    guard let plan = fleetBridge.multiServerImportPlan,
+      plan.canExecute
+    else {
+      return nil
+    }
 
-    fleetBridge.multiServerImportProbeTask?.cancel()
-    fleetBridge.multiServerImportProbeGeneration &+= 1
+    cancelAllMultiServerImportProbes()
     fleetBridge.isMultiServerImportExecuting = true
 
     let watchFolderSourceURL: URL?
@@ -451,8 +713,7 @@ extension AppState {
   /// Opens Operation History directly from the multi-server import results view.
   func openOperationHistoryFromMultiServerImport() {
     guard !fleetBridge.isMultiServerImportExecuting else { return }
-    fleetBridge.multiServerImportProbeTask?.cancel()
-    fleetBridge.multiServerImportProbeGeneration &+= 1
+    cancelAllMultiServerImportProbes()
     pendingMainWindowSheet = .batchHistory
     fleetBridge.isMultiServerImportSheetPresented = false
     clearMultiServerImportState()
@@ -461,22 +722,24 @@ extension AppState {
   /// Dismisses the multi-server import review sheet without changing active server selection.
   func dismissMultiServerImportSheet() {
     guard !fleetBridge.isMultiServerImportExecuting else { return }
-    fleetBridge.multiServerImportProbeTask?.cancel()
-    fleetBridge.multiServerImportProbeGeneration &+= 1
+    cancelAllMultiServerImportProbes()
     fleetBridge.isMultiServerImportSheetPresented = false
     clearMultiServerImportState()
   }
 
   // MARK: - Private Helpers
 
-  private func clearMultiServerImportState() {
+  func clearMultiServerImportState() {
     fleetBridge.multiServerImportSource = nil
     watchFolder.pendingMultiServerWatchFolderSourceURL = nil
     fleetBridge.multiServerImportDrafts = []
+    fleetBridge.multiServerImportPathInputDrafts = [:]
     fleetBridge.multiServerImportProbes = [:]
     fleetBridge.multiServerImportPlan = nil
     fleetBridge.multiServerImportResult = nil
-    fleetBridge.isMultiServerImportProbing = false
+    fleetBridge.multiServerImportIsFullProbing = false
+    fleetBridge.multiServerImportActiveDestinationProbeGenerations = [:]
+    updateMultiServerImportProbingState()
   }
 
   static func watchFolderSourceURL(
@@ -615,6 +878,60 @@ extension AppState {
   private static func nonBlankTrimmed(_ raw: String) -> String? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
+  }
+
+  private static func resolvedDownloadDir(
+    for profile: ServerProfile,
+    source: MultiServerImportSource,
+    draft: MultiServerImportTargetDraft?,
+    config: MultiServerImportConfig,
+    profiles: [ServerProfile],
+    heldIDs: Set<UUID>
+  ) -> String? {
+    let explicitDir =
+      draft?.downloadDirOverride.flatMap(nonBlankTrimmed)
+      ?? config.defaultDownloadDir.flatMap(nonBlankTrimmed)
+    let routedDecision = ImportRoutingResolver.resolve(
+      ImportRoutingRequest(
+        entryPoint: .interactiveSheet,
+        trackerInputs: source.trackerInputs,
+        explicitServerID: profile.id,
+        explicitDownloadDir: explicitDir,
+        enableTrackerProfileRouting: !config.trackerProfilesUnreadable,
+        fallbackServer: profile,
+        servers: profiles,
+        trackerProfiles: config.trackerProfiles,
+        trackerProfilesUnreadable: config.trackerProfilesUnreadable,
+        hitAndRunPolicy: config.hitAndRunPolicy,
+        heldServerIDs: heldIDs
+      )
+    )
+    return routedDecision.plan?.downloadDir ?? explicitDir
+  }
+
+  private static func replacingAvailableSpace(
+    on probe: MultiServerImportServerProbe,
+    with availableSpace: MultiServerImportAvailableSpace
+  ) -> MultiServerImportServerProbe {
+    MultiServerImportServerProbe(
+      profile: probe.profile,
+      connectionGeneration: probe.connectionGeneration,
+      isAvailable: probe.isAvailable,
+      unavailableReason: probe.unavailableReason,
+      isHeld: probe.isHeld,
+      sessionDownloadDir: probe.sessionDownloadDir,
+      isPTSafe: probe.isPTSafe,
+      unsafeProtocols: probe.unsafeProtocols,
+      availableSpace: availableSpace,
+      existingTorrentNamesByHash: probe.existingTorrentNamesByHash,
+      inventoryError: probe.inventoryError,
+      ambiguousInventoryError: probe.ambiguousInventoryError,
+      identitySnapshot: probe.identitySnapshot,
+      baselineIdentity: probe.baselineIdentity,
+      supportedCategories: probe.supportedCategories,
+      categoriesLoaded: probe.categoriesLoaded,
+      supportsLabels: probe.supportsLabels
+    )
   }
 
   private static func probeSingleServer(
