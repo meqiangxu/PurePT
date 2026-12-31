@@ -2503,9 +2503,19 @@ struct AddTorrentSheet: View {
     return true
   }
 
+  static func multiServerPausedHandoff(
+    explicitPausedOverride: Bool?,
+    defaultPaused: Bool
+  ) -> (defaultPaused: Bool, explicitPaused: Bool?) {
+    (defaultPaused: defaultPaused, explicitPaused: explicitPausedOverride)
+  }
+
   private func openMultiServerReview() {
     guard let source = multiServerReviewSource else { return }
-    let initialPaused = explicitPausedOverride ?? currentRoutingDecision.plan?.paused ?? startPaused
+    let pausedHandoff = Self.multiServerPausedHandoff(
+      explicitPausedOverride: explicitPausedOverride,
+      defaultPaused: startPaused
+    )
     let initialLabels = TorrentLabelUtility.parseInput(labelsInput)
     let initialCategory = TorrentCategoryUtility.normalizeName(
       currentCategoryControls.selectedCategory
@@ -2517,7 +2527,8 @@ struct AddTorrentSheet: View {
     )
     appState.openMultiServerImportReview(
       source: source,
-      initialPaused: initialPaused,
+      initialPaused: pausedHandoff.defaultPaused,
+      initialPausedOverride: pausedHandoff.explicitPaused,
       initialDownloadDir: initialDownloadDir,
       initialCategory: initialCategory,
       initialLabels: initialLabels,
