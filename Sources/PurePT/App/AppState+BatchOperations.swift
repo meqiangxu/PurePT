@@ -337,6 +337,16 @@ extension AppState {
     return FreshUndoTorrentFetch(uniqueByID: uniqueByID, unverifiedIDs: unverifiedIDs)
   }
 
+  /// Re-resolve the endpoint and credentials used for the history token at each undo check.
+  private func verifiedLabelUndoProfile(for record: BatchOperationRecord) -> ServerProfile? {
+    guard record.serverID == selectedProfile.id,
+      let profile = profilesByID[record.serverID],
+      let effectiveProfile = resolvedFleetServerBinding(for: profile)?.effectiveProfile,
+      record.matchesServerBinding(effectiveProfile)
+    else { return nil }
+    return effectiveProfile
+  }
+
   private func performSerializedLabelUndo(
     preview: BatchLabelUndoPreview,
     epoch: Int
@@ -346,12 +356,7 @@ extension AppState {
       showNotice(L10n.string("Operation history record not found."), style: .warning)
       return false
     }
-    guard epoch == connectionEpoch,
-      originalRecord.serverID == selectedProfile.id,
-      let rawProfile = profilesByID[originalRecord.serverID],
-      let liveProfile = resolvedFleetServerBinding(for: rawProfile)?.effectiveProfile,
-      originalRecord.matchesServerBinding(liveProfile)
-    else {
+    guard epoch == connectionEpoch, verifiedLabelUndoProfile(for: originalRecord) != nil else {
       showNotice(
         L10n.string("Server endpoint or credentials changed since this edit."),
         style: .warning
@@ -399,9 +404,7 @@ extension AppState {
 
     guard epoch == connectionEpoch,
       let currentRecord = batchOperationRecords.first(where: { $0.id == preview.recordID }),
-      currentRecord.serverID == selectedProfile.id,
-      let currentProfile = profilesByID[currentRecord.serverID],
-      currentRecord.matchesServerBinding(currentProfile),
+      let currentProfile = verifiedLabelUndoProfile(for: currentRecord),
       supportsLabels
     else {
       showNotice(
@@ -536,9 +539,7 @@ extension AppState {
       }
 
       guard let activeRecord = batchOperationRecords.first(where: { $0.id == preview.recordID }),
-        activeRecord.serverID == selectedProfile.id,
-        let activeProfile = profilesByID[activeRecord.serverID],
-        activeRecord.matchesServerBinding(activeProfile),
+        verifiedLabelUndoProfile(for: activeRecord) != nil,
         supportsLabels
       else {
         stoppedEarly = true
@@ -585,9 +586,7 @@ extension AppState {
 
         guard epoch == connectionEpoch,
           let latestRecord = batchOperationRecords.first(where: { $0.id == preview.recordID }),
-          latestRecord.serverID == selectedProfile.id,
-          let latestProfile = profilesByID[latestRecord.serverID],
-          latestRecord.matchesServerBinding(latestProfile),
+          let latestProfile = verifiedLabelUndoProfile(for: latestRecord),
           supportsLabels
         else {
           stoppedEarly = true

@@ -14,6 +14,7 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
   private var nextRemoveError: (any Error)?
   private var nextAddError: (any Error)?
   private var failSetOnIDs: Set<Int> = []
+  private var onGetTorrents: (@MainActor @Sendable () -> Void)?
   private var onSetLabels: (@Sendable ([Int], [String]) -> Void)?
 
   init(torrentsJSON: String = "[]", rpcVersion: Int = 17) {
@@ -37,6 +38,10 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
 
   func setNextGetError(_ error: (any Error)?) {
     lock.withLock { nextGetError = error }
+  }
+
+  func setOnGetTorrents(_ hook: @escaping @MainActor @Sendable () -> Void) {
+    lock.withLock { onGetTorrents = hook }
   }
 
   func setOnSetLabels(_ hook: (@Sendable ([Int], [String]) -> Void)?) {
@@ -89,7 +94,7 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
       }
       return (
         torrentsArrayJSON, sessionRPCVersion, setErr, removeErr, addErr, failSetOnIDs, getErr,
-        onSetLabels
+        onSetLabels, onGetTorrents
       )
     }
 
@@ -120,6 +125,7 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
       return (try JSONSerialization.data(withJSONObject: json), response)
 
     case "torrent-get":
+      await snapshot.8?()
       if let err = snapshot.6 {
         throw err
       }
@@ -753,6 +759,75 @@ struct AppStateBatchOperationsTests {
     #expect(!rawJSON.contains(oldURL))
     #expect(!rawJSON.contains(newURL))
     #expect(!rawJSON.contains("Alpha.Secret"))
+  }
+
+  @Test(
+    "Multi-group label undo revalidates the active VPN endpoint after fetching labels",
+    arguments: [false, true])
+  func labelUndoOnVPNEndpoint(switchToPrimaryDuringFetch: Bool) async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-undo-vpn")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let vpn = ServerEndpoint(label: "VPN", host: "100.64.5.10", isApproved: true)
+    let profile = ServerProfile(
+      name: "NAS", host: "192.168.1.10", port: 9091,
+      alternativeEndpoints: [vpn], activeEndpointID: vpn.id
+    )
+    let a = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["movies"])
+    let b = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["tv"])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(a),\(b)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    await appState.refresh(forceSessionFetch: true)
+    await appState.setLabels(["pt"], for: appState.torrents)
+    let record = try #require(appState.batchOperationRecords.first)
+    #expect(record.matchesServerBinding(profile.profile(using: vpn)))
+    #expect(!record.matchesServerBinding(profile))
+
+    let editedA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: ["pt"])
+    let editedB = Self.torrentJSON(id: 2, hash: Self.hashB, name: "Beta", labels: ["pt"])
+    transport.setTorrentsJSON("[\(editedA),\(editedB)]")
+    await appState.refresh(forceSessionFetch: false)
+    let preview = try #require(appState.prepareLabelUndoPreview(for: record.id))
+    try #require(preview.eligibleItems.count == 2)
+
+    if switchToPrimaryDuringFetch {
+      // Change only the endpoint so the epoch check cannot mask a stale binding.
+      transport.setOnGetTorrents { [weak appState] in
+        appState?.profiles[0].activeEndpointID = nil
+      }
+    }
+    transport.resetCalls()
+    let didUndo = await appState.applyLabelUndo(preview: preview)
+    let calls = transport.calls
+    #expect(calls.contains { $0.method == "torrent-get" })
+    #expect(calls.allSatisfy { $0.host == vpn.host })
+    let writes = calls.filter { $0.method == "torrent-set" }
+    let undo = appState.batchOperationRecords.first { $0.isUndoRecord }
+    if switchToPrimaryDuringFetch {
+      #expect(!didUndo)
+      #expect(writes.isEmpty)
+      #expect(undo == nil)
+      return
+    }
+
+    #expect(didUndo)
+    #expect(writes.count == 2)
+    #expect(
+      writes.contains {
+        $0.arguments["ids"] as? [Int] == [1] && $0.arguments["labels"] as? [String] == ["movies"]
+      })
+    #expect(
+      writes.contains {
+        $0.arguments["ids"] as? [Int] == [2] && $0.arguments["labels"] as? [String] == ["tv"]
+      })
+    #expect(undo?.serverConnectionToken == record.serverConnectionToken)
+    #expect(undo?.statusCounts.confirmed == 2)
   }
 
   @Test("Label undo skips external daemon edit without intervening refresh")
