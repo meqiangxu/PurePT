@@ -1312,6 +1312,634 @@ struct Issue337FleetBrowserAppTests {
     #expect(coordinator.rows.first?.summary.rateDownload == 444)
   }
 
+  @Test(
+    "Issue #544: Active filter preserves surviving row order on hover and resorts on exit")
+  @MainActor
+  func hoverFreezeActivePreservesSurvivingOrderAndResortsOnExit() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.active")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(
+      defaults: defaults,
+      entries: [
+        ("Alpha", 300, 0),
+        ("Beta", 200, 0),
+        ("Gamma", 100, 0),
+        ("Delta", 0, 0),
+      ]
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(
+      activity: .active,
+      sortColumn: .downloadSpeed,
+      sortAscending: false
+    )
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let gammaID = try #require(ds.rows.first { $0.summary.name == "Gamma" }?.id)
+    let deltaID = try #require(ds.rows.first { $0.summary.name == "Delta" }?.id)
+
+    coordinator.setSortOrderFrozen(true, filter: filter)
+
+    // Alpha and Beta swap speeds while still active; Gamma becomes inactive.
+    coordinator.applyRatePatches(
+      [
+        FleetBrowserRatePatch(rowID: alphaID, rateDownload: 50, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: betaID, rateDownload: 400, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: gammaID, rateDownload: 0, rateUpload: 0),
+      ],
+      filter: filter,
+      freezeSortOrder: true
+    )
+
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [50, 400])
+    #expect(coordinator.visibleRow(for: gammaID) == nil)
+
+    // Newly active row appends at the end so surviving rows stay put under the pointer.
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: deltaID, rateDownload: 500, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: true
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Delta"])
+
+    // Exiting hover applies the pending sort order even when no more patches arrive.
+    coordinator.setSortOrderFrozen(false, filter: filter)
+    #expect(coordinator.rows.map(\.summary.name) == ["Delta", "Beta", "Alpha"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [500, 400, 50])
+  }
+
+  @Test("Issue #544: All filter freezes order during hover and resorts on exit without patches")
+  @MainActor
+  func hoverFreezeAllPreservesOrderAndResortsOnExit() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.all")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(
+      defaults: defaults,
+      entries: [
+        ("Alpha", 300, 0),
+        ("Beta", 200, 0),
+        ("Gamma", 100, 0),
+      ]
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(
+      activity: .all,
+      sortColumn: .downloadSpeed,
+      sortAscending: false
+    )
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let gammaID = try #require(ds.rows.first { $0.summary.name == "Gamma" }?.id)
+
+    coordinator.setSortOrderFrozen(true, filter: filter)
+
+    // Alpha and Beta exchange speeds; Gamma becomes inactive (but remains visible under All).
+    coordinator.applyRatePatches(
+      [
+        FleetBrowserRatePatch(rowID: alphaID, rateDownload: 50, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: betaID, rateDownload: 400, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: gammaID, rateDownload: 0, rateUpload: 0),
+      ],
+      filter: filter,
+      freezeSortOrder: true
+    )
+
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [50, 400, 0])
+
+    // Exiting hover applies the pending sort order immediately with no new patches.
+    coordinator.setSortOrderFrozen(false, filter: filter)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Alpha", "Gamma"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [400, 50, 0])
+  }
+
+  @Test(
+    "Issue #544: non-volatile Active name sort appends newly active row during hover and resorts")
+  @MainActor
+  func hoverFreezeActiveNameSortAppendsAndResortsOnExit() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.nameactive")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(
+      defaults: defaults,
+      entries: [
+        ("Alpha", 0, 0),
+        ("Beta", 200, 0),
+        ("Gamma", 100, 0),
+      ]
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(activity: .active, sortColumn: .name, sortAscending: true)
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Gamma"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    coordinator.setSortOrderFrozen(true, filter: filter)
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: alphaID, rateDownload: 150, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: true
+    )
+
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Gamma", "Alpha"])
+
+    coordinator.setSortOrderFrozen(false, filter: filter)
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+  }
+
+  @Test(
+    "Issue #544: gated refilter racing with patch during hover keeps surviving order until exit")
+  @MainActor
+  func hoverFreezeGatedRefilterPreservesOrderUntilExit() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.gatedhover")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(
+      defaults: defaults,
+      entries: [
+        ("Alpha", 300, 0),
+        ("Beta", 200, 0),
+        ("Gamma", 100, 0),
+      ]
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(
+      activity: .active,
+      sortColumn: .downloadSpeed,
+      sortAscending: false
+    )
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let gammaID = try #require(ds.rows.first { $0.summary.name == "Gamma" }?.id)
+
+    coordinator.setSortOrderFrozen(true, filter: filter)
+    let refilterGate = AsyncGate()
+    let refilterTask = Task {
+      await coordinator.refilter(
+        filter: filter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, activeFilter in
+          await refilterGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: activeFilter)
+        }
+      )
+    }
+    await refilterGate.waitUntilEntered()
+
+    coordinator.applyRatePatches(
+      [
+        FleetBrowserRatePatch(rowID: alphaID, rateDownload: 50, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: betaID, rateDownload: 400, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: gammaID, rateDownload: 0, rateUpload: 0),
+      ],
+      filter: filter,
+      freezeSortOrder: true
+    )
+    await refilterGate.open()
+    await refilterTask.value
+
+    // Still hovered: surviving rows remain in frozen order with updated speeds.
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [50, 400])
+
+    coordinator.setSortOrderFrozen(false, filter: filter)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Alpha"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [400, 50])
+  }
+
+  @Test("Issue #544: large dataset hover freeze preserves surviving order and resorts async")
+  @MainActor
+  func hoverFreezeLargeDatasetAsyncResortOnExit() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.large")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    var entries: [(name: String, rateDown: Int64, rateUp: Int64)] = [
+      ("Alpha", 30_000, 0),
+      ("Beta", 20_000, 0),
+      ("Gamma", 10_000, 0),
+      ("Delta", 0, 0),
+    ]
+    entries.reserveCapacity(2_050)
+    for index in 0..<2_046 {
+      entries.append((String(format: "Idle-%04d", index), 0, 0))
+    }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(defaults: defaults, entries: entries)
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(
+      activity: .active,
+      sortColumn: .downloadSpeed,
+      sortAscending: false
+    )
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let gammaID = try #require(ds.rows.first { $0.summary.name == "Gamma" }?.id)
+    let deltaID = try #require(ds.rows.first { $0.summary.name == "Delta" }?.id)
+
+    coordinator.setSortOrderFrozen(true, filter: filter)
+    coordinator.applyRatePatches(
+      [
+        FleetBrowserRatePatch(rowID: alphaID, rateDownload: 5_000, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: betaID, rateDownload: 40_000, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: gammaID, rateDownload: 0, rateUpload: 0),
+      ],
+      filter: filter,
+      freezeSortOrder: true
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [5_000, 40_000])
+
+    // Newly active row triggers async filter and appends without reordering Alpha/Beta.
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: deltaID, rateDownload: 50_000, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: true
+    )
+    let appendDeadline = ContinuousClock.now + .seconds(30)
+    while coordinator.rows.count != 3, ContinuousClock.now < appendDeadline {
+      await Task.yield()
+    }
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Delta"])
+
+    // Exiting hover applies pending sort asynchronously even with no more patches.
+    coordinator.setSortOrderFrozen(false, filter: filter)
+    let resortDeadline = ContinuousClock.now + .seconds(30)
+    while coordinator.rows.map(\.summary.name) != ["Delta", "Beta", "Alpha"],
+      ContinuousClock.now < resortDeadline
+    {
+      await Task.yield()
+    }
+    #expect(coordinator.rows.map(\.summary.name) == ["Delta", "Beta", "Alpha"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [50_000, 40_000, 5_000])
+  }
+
+  @Test(
+    "Issue #544: large unfrozen Active name sort preserves membership across speed-only patch")
+  @MainActor
+  func largeUnfrozenActiveNameSortKeepsMembershipAfterSpeedPatch() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.largename")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    var entries: [(name: String, rateDown: Int64, rateUp: Int64)] = [
+      ("Alpha", 10_000, 0),
+      ("Beta", 20_000, 0),
+      ("Delta", 0, 0),
+    ]
+    entries.reserveCapacity(2_050)
+    for index in 0..<2_047 {
+      entries.append((String(format: "Idle-%04d", index), 0, 0))
+    }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(defaults: defaults, entries: entries)
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(activity: .active, sortColumn: .name, sortAscending: true)
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let deltaID = try #require(ds.rows.first { $0.summary.name == "Delta" }?.id)
+
+    // Back-to-back on MainActor: membership add followed by speed-only patch before task runs.
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: deltaID, rateDownload: 5_000, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: false
+    )
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: alphaID, rateDownload: 15_000, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: false
+    )
+
+    let addDeadline = ContinuousClock.now + .seconds(30)
+    while coordinator.rows.map(\.summary.name) != ["Alpha", "Beta", "Delta"],
+      ContinuousClock.now < addDeadline
+    {
+      await Task.yield()
+    }
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Delta"])
+    #expect(coordinator.rows.first?.summary.rateDownload == 15_000)
+
+    // Mirror case: membership removal followed by speed-only patch before task runs.
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: betaID, rateDownload: 0, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: false
+    )
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: alphaID, rateDownload: 18_000, rateUpload: 0)],
+      filter: filter,
+      freezeSortOrder: false
+    )
+
+    let removeDeadline = ContinuousClock.now + .seconds(30)
+    while coordinator.rows.map(\.summary.name) != ["Alpha", "Delta"],
+      ContinuousClock.now < removeDeadline
+    {
+      await Task.yield()
+    }
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Delta"])
+    #expect(coordinator.rows.first?.summary.rateDownload == 18_000)
+  }
+
+  @Test(
+    "Issue #544: sort change cancelled by hover exit updates lastEvaluatedFilter for next sort")
+  @MainActor
+  func sortChangeCancelledByHoverExitUpdatesLastEvaluatedFilter() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.sortcancel")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, ds) = try makeMultiRowBrowserFixture(
+      defaults: defaults,
+      entries: [
+        ("Alpha", 300, 0),
+        ("Beta", 200, 0),
+      ]
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let speedFilter = FleetBrowserFilter(
+      activity: .all,
+      sortColumn: .downloadSpeed,
+      sortAscending: false
+    )
+    let nameFilter = FleetBrowserFilter(activity: .all, sortColumn: .name, sortAscending: true)
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: speedFilter,
+      runner: { _, activeFilter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: activeFilter) ?? [], nil)
+      }
+    )
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+
+    coordinator.setSortOrderFrozen(true, filter: speedFilter)
+    coordinator.applyRatePatches(
+      [
+        FleetBrowserRatePatch(rowID: alphaID, rateDownload: 50, rateUpload: 0),
+        FleetBrowserRatePatch(rowID: betaID, rateDownload: 400, rateUpload: 0),
+      ],
+      filter: speedFilter,
+      freezeSortOrder: true
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+
+    // Start refilter to Name and pause it; hover exit supersedes it and commits Name ordering.
+    let nameGate = AsyncGate()
+    let nameTask = Task {
+      await coordinator.refilter(
+        filter: nameFilter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, activeFilter in
+          await nameGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: activeFilter)
+        }
+      )
+    }
+    await nameGate.waitUntilEntered()
+    coordinator.setSortOrderFrozen(false, filter: nameFilter)
+    await nameGate.open()
+    await nameTask.value
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+
+    // Re-hover and explicitly switch back to Down Speed while a rate patch races with refilter.
+    coordinator.setSortOrderFrozen(true, filter: nameFilter)
+    let speedGate = AsyncGate()
+    let speedTask = Task {
+      await coordinator.refilter(
+        filter: speedFilter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, activeFilter in
+          await speedGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: activeFilter)
+        }
+      )
+    }
+    await speedGate.waitUntilEntered()
+    coordinator.applyRatePatches(
+      [FleetBrowserRatePatch(rowID: alphaID, rateDownload: 60, rateUpload: 0)],
+      filter: speedFilter,
+      freezeSortOrder: true
+    )
+    await speedGate.open()
+    await speedTask.value
+
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Alpha"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [400, 60])
+  }
+
+  @Test("Issue #544: rebuild during hover preserves surviving row order and resorts on exit")
+  @MainActor
+  func rebuildDuringHoverPreservesOrderAndResortsOnExit() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue544.rebuildhover")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let now = Date()
+    let ds1 = try makeBrowserDataset(
+      server: server,
+      now: now,
+      entries: [
+        ("Alpha", 300, 0),
+        ("Beta", 200, 0),
+        ("Gamma", 100, 0),
+      ]
+    )
+    let ds2 = try makeBrowserDataset(
+      server: server,
+      now: now.addingTimeInterval(20),
+      entries: [
+        ("Alpha", 50, 0),
+        ("Beta", 400, 0),
+        ("Gamma", 0, 0),
+      ]
+    )
+    let key1 = FleetBrowserDatasetKey.current(in: state, now: now)
+    let key2 = FleetBrowserDatasetKey.current(in: state, now: now.addingTimeInterval(20))
+    let coordinator = FleetBrowserCoordinator()
+    let filter = FleetBrowserFilter(
+      activity: .all,
+      sortColumn: .downloadSpeed,
+      sortAscending: false
+    )
+
+    await coordinator.rebuild(
+      key: key1,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds1, FleetBrowserEngine.filterAndSort(dataset: ds1, filter: activeFilter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+
+    coordinator.setSortOrderFrozen(true, filter: filter)
+
+    await coordinator.rebuild(
+      key: key2,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now.addingTimeInterval(20)) },
+      filter: filter,
+      runner: { _, activeFilter in
+        (ds2, FleetBrowserEngine.filterAndSort(dataset: ds2, filter: activeFilter) ?? [], nil)
+      }
+    )
+    // Surviving order stays frozen with refreshed speeds from ds2.
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta", "Gamma"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [50, 400, 0])
+
+    // Exiting hover applies the pending sort order without any additional patch or rebuild.
+    coordinator.setSortOrderFrozen(false, filter: filter)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Alpha", "Gamma"])
+    #expect(coordinator.rows.map(\.summary.rateDownload) == [400, 50, 0])
+  }
+
+  @MainActor
+  private func makeMultiRowBrowserFixture(
+    defaults: UserDefaults,
+    entries: [(name: String, rateDown: Int64, rateUp: Int64)]
+  ) throws -> (AppState, FleetBrowserDataset) {
+    let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
+    let state = AppState(
+      profiles: [server],
+      selectedProfileID: server.id,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let ds = try makeBrowserDataset(server: server, now: Date(), entries: entries)
+    return (state, ds)
+  }
+
+  private func makeBrowserDataset(
+    server: ServerProfile,
+    now: Date,
+    entries: [(name: String, rateDown: Int64, rateUp: Int64)]
+  ) throws -> FleetBrowserDataset {
+    let summaries = entries.enumerated().map { index, entry in
+      let hash = TorrentID(String(format: "%040x", index + 1))
+      return FleetTorrentSummary(
+        id: hash,
+        name: entry.name,
+        status: .seed,
+        percentDone: 1.0,
+        totalSize: 1_000,
+        rateDownload: entry.rateDown,
+        rateUpload: entry.rateUp,
+        hasError: false
+      )
+    }
+    return try #require(
+      FleetBrowserEngine.buildDataset(from: [
+        FleetBrowserServerInput(
+          snapshot: FleetServerSnapshot(
+            id: server.id,
+            profileName: server.name,
+            displayAddress: server.displayAddress,
+            isSelected: true,
+            isMonitoringEnabled: true,
+            health: .healthy,
+            isConnected: true,
+            downloadSpeed: 0,
+            uploadSpeed: 0,
+            activeTorrentCount: 0,
+            totalTorrentCount: summaries.count,
+            errorTorrentCount: 0,
+            isPTSafe: true,
+            lastUpdatedAt: now,
+            connectionGeneration: 1,
+            torrentSummaries: summaries
+          ),
+          connectionToken: server.fleetConnectionToken,
+          connectionGeneration: 1,
+          availability: .live
+        )
+      ])
+    )
+  }
+
   @MainActor
   private func makeTwoRowBrowserFixture(
     defaults: UserDefaults,
