@@ -2,6 +2,14 @@ import Foundation
 import PurePTCore
 import Testing
 
+// These barriers measure simultaneous requests, not latency. A contended simulator
+// can take over two minutes to schedule the gated tasks in the full core suite.
+#if targetEnvironment(simulator)
+  let qBitRequestBarrierTimeout: Duration = .seconds(240)
+#else
+  let qBitRequestBarrierTimeout: Duration = .seconds(60)
+#endif
+
 final class CoreInMemoryUserDefaults: UserDefaults, @unchecked Sendable {
   private let lock = NSLock()
   private var storage: [String: Any] = [:]

@@ -4,7 +4,7 @@ import PurePTCore
 
 extension ServerProfile {
   var redactedDisplayName: String {
-    SensitiveTextRedactor.redactSensitiveText(name)
+    MobileTorrentImporter.displayText(name, secrets: [password])
   }
 }
 
@@ -63,7 +63,20 @@ final class MobileShellModel {
   private(set) var isEnforcingPTSafeMode: Bool = false
   private(set) var lastSessionConfig: SessionConfig?
 
-  private(set) var purchaseState: MobilePurchaseState
+  let proEntitlement: MobileProEntitlementController
+  private let enableAutomaticEntitlementRefresh: Bool
+  private var freeServerID: UUID? {
+    didSet { environment.store.mobileFreeProfileID = freeServerID }
+  }
+
+  var purchaseState: MobilePurchaseState { proEntitlement.snapshot.purchaseState }
+
+  /// After losing Pro, the previous active server remains usable until a Free choice is made.
+  var needsFreeServerSelection: Bool {
+    !hasProAccess && savedServers.count > 1
+      && freeServerID != activeServerID
+  }
+
   /// True when Mobile Pro features (multi-server switching and combined view) are unlocked.
   var hasProAccess: Bool {
     purchaseState.hasProAccess
@@ -162,8 +175,13 @@ final class MobileShellModel {
   }
 
   /// Initializes the shell model against the supplied environment.
-  init(environment: MobileAppEnvironment = .live(), deferServerLoadUntilActive: Bool = false) {
+  init(
+    environment: MobileAppEnvironment = .live(),
+    deferServerLoadUntilActive: Bool = false,
+    enableAutomaticEntitlementRefresh: Bool = true
+  ) {
     self.environment = environment
+    self.enableAutomaticEntitlementRefresh = enableAutomaticEntitlementRefresh
     self.serverController = environment.makeServerController()
     let loadedPTSafe = environment.store.isPTSafeModeEnabled()
     let loadedHRPolicy = environment.store.loadHitAndRunPolicy()
@@ -174,8 +192,11 @@ final class MobileShellModel {
     if environment.syncGlobalLanguageMode {
       L10n.setLanguageMode(loadedLanguage)
     }
-    self.purchaseState =
-      environment.initialPurchaseState ?? environment.store.loadMobileTestEntitlement()
+    self.proEntitlement = MobileProEntitlementController(
+      store: environment.store,
+      storeClient: environment.proStoreClient,
+      sharedMirror: environment.sharedEntitlementMirror
+    )
     self.appearanceMode = loadedAppearance
     self.languageMode = loadedLanguage
     self.ptSafeModeEnabled = loadedPTSafe
@@ -194,6 +215,9 @@ final class MobileShellModel {
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    self.proEntitlement.onEntitlementStatusChange = { [weak self] _ in
+      self?.entitlementDidChange()
+    }
     self.taskController.safetyGuardProvider = { [weak self] in
       self?.makeSafetyGuard() ?? MobileSafetyGuard()
     }
@@ -241,6 +265,11 @@ final class MobileShellModel {
     if activity == .background {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
     }
+    if activity == .active && enableAutomaticEntitlementRefresh {
+      Task {
+        await proEntitlement.refreshEntitlements()
+      }
+    }
     if isCombinedViewActive {
       transferBrowser.setSceneActivity(.inactive)
       fleetCoordinator.setSceneActivity(activity)
@@ -250,15 +279,20 @@ final class MobileShellModel {
     }
   }
 
-  /// Updates the local test entitlement tier without deleting any saved profiles or credentials.
-  func setPurchaseState(_ next: MobilePurchaseState) {
-    guard purchaseState != next else { return }
-    purchaseState = next
-    environment.store.setMobileTestEntitlement(next)
+  /// Starts StoreKit transaction monitoring, loads localized product pricing, and checks status.
+  func startProEntitlementMonitoring() async {
+    proEntitlement.startObservingTransactions()
+    async let productLoad: Void = proEntitlement.loadProduct()
+    async let statusCheck: Void = proEntitlement.refreshEntitlements()
+    _ = await (productLoad, statusCheck)
+  }
+
+  private func entitlementDidChange() {
+    if hasProAccess { freeServerID = nil }
     importServerGeneration &+= 1
     scopeGeneration &+= 1
 
-    if !next.hasProAccess {
+    if !hasProAccess {
       if transferScope == .combined {
         if let activeID = savedServer?.id {
           activeServerID = activeID
@@ -281,8 +315,10 @@ final class MobileShellModel {
   @discardableResult
   func switchToServer(id: UUID) -> Bool {
     guard savedServers.contains(where: { $0.id == id }) else { return false }
+    guard hasProAccess || needsFreeServerSelection || id == activeServerID else { return false }
     do {
       try serverController.selectActiveServer(id: id)
+      if !hasProAccess { freeServerID = id }
     } catch {
       lastActionError = SafetyRedactor.redactError(error)
       return false
@@ -421,6 +457,7 @@ final class MobileShellModel {
     transferBrowser.refreshLocalization()
     fleetCoordinator.refreshLocalization()
     taskController.refreshLocalization()
+    proEntitlement.refreshLocalization()
     for server in savedServers {
       if case .failed(let previous) = serverTestStatesByID[server.id] {
         let localized = ServerConnectionErrorClassifier.relocalized(previous, for: server.profile)
@@ -762,6 +799,7 @@ final class MobileShellModel {
   /// Reloads all persisted server profiles and their isolated Keychain credential statuses.
   func reloadSavedServer() {
     needsInitialServerLoad = false
+    freeServerID = hasProAccess ? nil : environment.store.mobileFreeProfileID
     scopeGeneration &+= 1
     serverTestTokens.removeAll()
     serverTestStatesByID.removeAll()
@@ -909,6 +947,9 @@ final class MobileShellModel {
     mode: SingleServerSaveMode,
     expectedProfile: ServerProfile?
   ) async -> Result<ServerConnectionTestSummary, SingleServerSaveError> {
+    if mode == .add && !savedServers.isEmpty && !hasProAccess {
+      return .failure(.proRequired)
+    }
     let snapshot: ServerProfile?
     do {
       snapshot = try editorProfile(
@@ -993,6 +1034,9 @@ final class MobileShellModel {
           affectedActive = false
         }
       }
+      if !hasProAccess, case .replace(let id) = mode, freeServerID == id {
+        freeServerID = newState.id
+      }
       savedServers = updatedList
       serverTestTokens.removeValue(forKey: newState.id)
 
@@ -1037,8 +1081,10 @@ final class MobileShellModel {
 
   /// Removes only the specified server profile and its associated Keychain credential.
   @discardableResult
-  func removeSavedServer(confirmedID: UUID) -> Bool {
-    guard let current = savedServers.first(where: { $0.id == confirmedID }) else {
+  func removeSavedServer(confirmedID: UUID, expectedActiveID: UUID? = nil) -> Bool {
+    guard expectedActiveID == nil || expectedActiveID == activeServerID,
+      let current = savedServers.first(where: { $0.id == confirmedID })
+    else {
       lastActionError = L10n.string("Server Changed")
       return false
     }
@@ -1054,6 +1100,7 @@ final class MobileShellModel {
       }
       let removedActiveServer = activeServerID == current.id
       if removedActiveServer {
+        freeServerID = nil
         activeServerID = savedServers.first?.id
         if let nextID = activeServerID {
           try? serverController.selectActiveServer(id: nextID)

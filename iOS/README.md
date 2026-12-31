@@ -89,6 +89,25 @@ request without real server credentials:
 - **Launch flag**: Pass `--use-stub-backend` in Xcode's Run scheme arguments or set
   `PUREPT_MOBILE_STUB_BACKEND=1` to boot `MobileAppEnvironment.stub()` as the default backend.
 
+## Local StoreKit 2 Testing (`#352`)
+
+PurePT Mobile Pro uses one non-consumable StoreKit 2 product (`com.purept.ios.pro`) shared across
+iPhone and iPad:
+
+- **Launch StoreKit configuration**: `iOS/PurePTMobile/StoreKit/PurePTMobile.storekit`
+  (linked in `PurePTMobile.xcscheme` `LaunchAction` and test target resources only — never bundled
+  into `PurePTMobile.app`).
+- **Standard-price test fixture**: `iOS/PurePTMobileTests/Resources/PurePTMobileStandardPrice.storekit`
+  (verifies launch purchases remain unlocked after switching from launch to standard pricing).
+- **Pre-launch App Store Connect checklist**:
+  - Product ID: `com.purept.ios.pro` (Non-Consumable, shared iPhone & iPad)
+  - China mainland (`CN` / `CNY`): launch offer **¥18**, standard **¥38**
+  - United States (`US` / `USD`): launch offer **US$2.99**, standard **US$5.99**
+  - Confirm available storefront price points and offer end date in App Store Connect before launch.
+  - UI always displays the localized price returned by StoreKit 2.
+  - Verify sandbox purchase, reinstall, restore on iPad, price change, offline relaunch, refund,
+    and App Group entitlement parity with the Share Extension (`#350`).
+
 ## iOS CI Contract (`#358`)
 
 For `.github/workflows/ci-ios.yml`:

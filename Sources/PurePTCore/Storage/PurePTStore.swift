@@ -63,8 +63,10 @@ public enum AppPersistenceKeys: Sendable {
   public static let updateCheckFrequency = "PurePT.updateCheckFrequency"
   /// Persisted onboarding completion toggle.
   public static let hasCompletedOnboarding = "PurePT.hasCompletedOnboarding"
-  /// Persisted local test entitlement tier used on iOS until StoreKit 2 is integrated.
-  public static let mobileTestEntitlement = "PurePT.mobileTestEntitlement"
+  /// Profile explicitly chosen after losing multi-server access.
+  public static let mobileFreeProfileID = "PurePT.mobileFreeProfileID"
+  /// Persisted credential-free Mobile Pro entitlement snapshot.
+  public static let mobileProEntitlementSnapshot = "PurePT.mobileProEntitlementSnapshot"
 }
 
 /// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
@@ -806,6 +808,7 @@ public struct PurePTStore: Sendable {
       if !profiles.isEmpty && !allowMultipleProfiles {
         throw SingleServerSaveError.proRequired
       }
+      try finishPendingReplacement()
       if !candidate.password.isEmpty {
         try beginMembershipChange(.add(candidate.id))
       }
@@ -1482,20 +1485,54 @@ public struct PurePTStore: Sendable {
     defaultsBox.defaults.set(rawValue, forKey: AppPersistenceKeys.appearanceMode)
   }
 
-  /// Loads the persisted local test entitlement tier, defaulting to `.free`.
-  public func loadMobileTestEntitlement() -> MobilePurchaseState {
-    guard
-      let raw = defaultsBox.defaults.string(forKey: AppPersistenceKeys.mobileTestEntitlement),
-      let state = MobilePurchaseState(rawValue: raw)
-    else {
-      return .free
+  /// The explicit Free choice is distinct from the last server used while on Pro.
+  public var mobileFreeProfileID: UUID? {
+    get {
+      defaultsBox.defaults.string(forKey: AppPersistenceKeys.mobileFreeProfileID)
+        .flatMap(UUID.init(uuidString:))
     }
-    return state
+    nonmutating set {
+      if let newValue {
+        defaultsBox.defaults.set(
+          newValue.uuidString, forKey: AppPersistenceKeys.mobileFreeProfileID)
+      } else {
+        defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.mobileFreeProfileID)
+      }
+    }
   }
 
-  /// Persists the local test entitlement tier used on iOS until StoreKit 2 is integrated.
-  public func setMobileTestEntitlement(_ state: MobilePurchaseState) {
-    defaultsBox.defaults.set(state.rawValue, forKey: AppPersistenceKeys.mobileTestEntitlement)
+  /// Loads the persisted credential-free Mobile Pro entitlement snapshot, if available.
+  public func loadMobileProEntitlementSnapshot() -> MobileProEntitlementSnapshot? {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard
+      let data = defaultsBox.defaults.data(forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
+    else {
+      return nil
+    }
+    return try? JSONDecoder().decode(MobileProEntitlementSnapshot.self, from: data)
+  }
+
+  /// Persists the credential-free Mobile Pro entitlement snapshot.
+  public func saveMobileProEntitlementSnapshot(_ snapshot: MobileProEntitlementSnapshot) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(snapshot)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
+  }
+
+  /// Removes any persisted Mobile Pro entitlement snapshot.
+  public func clearMobileProEntitlementSnapshot() {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
   }
 
   /// Loads all persisted server profiles strictly, throwing if the stored JSON is corrupt.

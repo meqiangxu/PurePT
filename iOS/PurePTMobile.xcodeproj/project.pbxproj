@@ -32,8 +32,12 @@
 		A10000040000000000000023 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000027 /* AppShortcuts.xcstrings */; };
 		A10000040000000000000024 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000028 /* Localizable.xcstrings */; };
 		A10000040000000000000025 /* MobileReadOnlyIntentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */; };
-		A10000040000000000000026 /* CombinedTransferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000030 /* CombinedTransferBrowserView.swift */; };
-		A10000040000000000000027 /* MobileEntitlementSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000031 /* MobileEntitlementSheet.swift */; };
+		A10000040000000000000030 /* StoreKitMobileProClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000030 /* StoreKitMobileProClient.swift */; };
+		A10000040000000000000031 /* MobileProUpgradeSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000031 /* MobileProUpgradeSheet.swift */; };
+		A10000040000000000000026 /* CombinedTransferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000035 /* CombinedTransferBrowserView.swift */; };
+		A10000040000000000000032 /* MobileProStoreKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000032 /* MobileProStoreKitTests.swift */; };
+		A10000040000000000000033 /* PurePTMobile.storekit in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000033 /* PurePTMobile.storekit */; };
+		A10000040000000000000034 /* PurePTMobileStandardPrice.storekit in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000034 /* PurePTMobileStandardPrice.storekit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -76,8 +80,12 @@
 		A10000030000000000000027 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = AppShortcuts.xcstrings; sourceTree = "<group>"; };
 		A10000030000000000000028 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileReadOnlyIntentsTests.swift; sourceTree = "<group>"; };
-		A10000030000000000000030 /* CombinedTransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CombinedTransferBrowserView.swift; sourceTree = "<group>"; };
-		A10000030000000000000031 /* MobileEntitlementSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileEntitlementSheet.swift; sourceTree = "<group>"; };
+		A10000030000000000000030 /* StoreKitMobileProClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreKitMobileProClient.swift; sourceTree = "<group>"; };
+		A10000030000000000000031 /* MobileProUpgradeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileProUpgradeSheet.swift; sourceTree = "<group>"; };
+		A10000030000000000000035 /* CombinedTransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CombinedTransferBrowserView.swift; sourceTree = "<group>"; };
+		A10000030000000000000032 /* MobileProStoreKitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileProStoreKitTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000033 /* PurePTMobile.storekit */ = {isa = PBXFileReference; lastKnownFileType = text.json.storekit; path = PurePTMobile.storekit; sourceTree = "<group>"; };
+		A10000030000000000000034 /* PurePTMobileStandardPrice.storekit */ = {isa = PBXFileReference; lastKnownFileType = text.json.storekit; path = PurePTMobileStandardPrice.storekit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -125,12 +133,29 @@
 			children = (
 				A10000020000000000000004 /* App */,
 				A10000020000000000000008 /* Intents */,
+				A10000020000000000000010 /* StoreKit */,
 				A10000020000000000000005 /* Views */,
 				A10000020000000000000009 /* Resources */,
 				A10000030000000000000004 /* Assets.xcassets */,
 				A10000030000000000000003 /* Info.plist */,
 			);
 			path = PurePTMobile;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000010 /* StoreKit */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000033 /* PurePTMobile.storekit */,
+			);
+			path = StoreKit;
+			sourceTree = "<group>";
+		};
+		A10000020000000000000011 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000034 /* PurePTMobileStandardPrice.storekit */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		A10000020000000000000008 /* Intents */ = {
@@ -160,6 +185,7 @@
 				A10000030000000000000007 /* MobileAppEnvironment.swift */,
 				A10000030000000000000008 /* MobileShellModel.swift */,
 				A10000030000000000000022 /* MobileShellNavigation.swift */,
+				A10000030000000000000030 /* StoreKitMobileProClient.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -168,9 +194,9 @@
 			isa = PBXGroup;
 			children = (
 				A10000030000000000000021 /* AddTorrentSheet.swift */,
-				A10000030000000000000030 /* CombinedTransferBrowserView.swift */,
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
-				A10000030000000000000031 /* MobileEntitlementSheet.swift */,
+				A10000030000000000000031 /* MobileProUpgradeSheet.swift */,
+				A10000030000000000000035 /* CombinedTransferBrowserView.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
 				A10000030000000000000023 /* MobileTheme.swift */,
 				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
@@ -188,6 +214,8 @@
 			children = (
 				A10000030000000000000010 /* PurePTMobileTests.swift */,
 				A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */,
+				A10000030000000000000032 /* MobileProStoreKitTests.swift */,
+				A10000020000000000000011 /* Resources */,
 			);
 			path = PurePTMobileTests;
 			sourceTree = "<group>";
@@ -303,6 +331,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000040000000000000033 /* PurePTMobile.storekit in Resources */,
+				A10000040000000000000034 /* PurePTMobileStandardPrice.storekit in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -331,8 +361,9 @@
 				A10000040000000000000020 /* MobileReadOnlyIntentEntities.swift in Sources */,
 				A10000040000000000000021 /* MobileIntentSnippetViews.swift in Sources */,
 				A10000040000000000000022 /* MobileReadOnlyIntents.swift in Sources */,
+				A10000040000000000000030 /* StoreKitMobileProClient.swift in Sources */,
+				A10000040000000000000031 /* MobileProUpgradeSheet.swift in Sources */,
 				A10000040000000000000026 /* CombinedTransferBrowserView.swift in Sources */,
-				A10000040000000000000027 /* MobileEntitlementSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -342,6 +373,7 @@
 			files = (
 				A10000040000000000000008 /* PurePTMobileTests.swift in Sources */,
 				A10000040000000000000025 /* MobileReadOnlyIntentsTests.swift in Sources */,
+				A10000040000000000000032 /* MobileProStoreKitTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

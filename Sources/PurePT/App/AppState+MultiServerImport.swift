@@ -273,6 +273,7 @@ extension AppState {
         availableSpace: .unknown(reason: nil),
         existingTorrentNamesByHash: existing.existingTorrentNamesByHash,
         inventoryError: existing.inventoryError,
+        ambiguousInventoryError: existing.ambiguousInventoryError,
         identitySnapshot: existing.identitySnapshot,
         baselineIdentity: existing.baselineIdentity,
         supportedCategories: existing.supportedCategories,
@@ -583,56 +584,15 @@ extension AppState {
       availableSpace = .unknown(reason: nil)
     }
 
-    var existingByHash: [String: String] = [:]
-    var inventoryError: String?
-    var identitySnapshot: ServerIdentitySnapshot?
-    let hashesToCheck = Set(source.canonicalInfoHashes)
-    if let cachedSelectedTorrents, let cachedSelectedStats {
-      for torrent in cachedSelectedTorrents {
-        if torrent.id.isCanonicalInfoHash {
-          let key = torrent.id.rawValue.lowercased()
-          if hashesToCheck.contains(key) {
-            existingByHash[key] = torrent.name
-          }
-        }
-      }
-      identitySnapshot = ServerIdentitySnapshot.capture(
-        engine: profile.engine,
-        session: session,
-        stats: cachedSelectedStats,
-        torrents: cachedSelectedTorrents
-      )
-    } else {
-      do {
-        let summaries = try await backend.getFleetTorrentSummaries(
-          timeout: FleetMonitor.defaultRequestTimeout
-        )
-        for summary in summaries {
-          if summary.id.isCanonicalInfoHash {
-            let key = summary.id.rawValue.lowercased()
-            if hashesToCheck.contains(key) {
-              existingByHash[key] = summary.name
-            }
-          }
-        }
-        let stats = SessionStats(
-          activeTorrentCount: summaries.filter(\.isActive).count,
-          downloadSpeed: summaries.reduce(0) { $0 + $1.rateDownload },
-          pausedTorrentCount: summaries.filter { $0.status == .stopped }.count,
-          torrentCount: summaries.count,
-          uploadSpeed: summaries.reduce(0) { $0 + $1.rateUpload }
-        )
-        identitySnapshot = ServerIdentitySnapshot.capture(
-          engine: profile.engine,
-          session: session,
-          stats: stats,
-          summaries: summaries
-        )
-      } catch {
-        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        inventoryError = SensitiveTextRedactor.redactSensitiveText(detail)
-      }
-    }
+    let inventoryProbe = await MultiServerImportCoordinator.probeInventory(
+      profile: profile,
+      backend: backend,
+      source: source,
+      session: session,
+      cachedSelectedStats: cachedSelectedStats,
+      cachedSelectedTorrents: cachedSelectedTorrents,
+      timeout: FleetMonitor.defaultRequestTimeout
+    )
 
     let categories: [TorrentCategory]
     let categoriesLoaded: Bool
@@ -657,9 +617,10 @@ extension AppState {
       isPTSafe: session.isPTSafe,
       unsafeProtocols: session.unsafeProtocols,
       availableSpace: availableSpace,
-      existingTorrentNamesByHash: existingByHash,
-      inventoryError: inventoryError,
-      identitySnapshot: identitySnapshot,
+      existingTorrentNamesByHash: inventoryProbe.existingTorrentNamesByHash,
+      inventoryError: inventoryProbe.inventoryError,
+      ambiguousInventoryError: inventoryProbe.ambiguousInventoryError,
+      identitySnapshot: inventoryProbe.identitySnapshot,
       baselineIdentity: baselineIdentity,
       supportedCategories: categories,
       categoriesLoaded: categoriesLoaded,

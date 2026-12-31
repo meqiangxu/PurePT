@@ -76,6 +76,9 @@
             ReferencedContainer = "container:PurePTMobile.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <StoreKitConfigurationFileReference
+         identifier = "../../PurePTMobile/StoreKit/PurePTMobile.storekit">
+      </StoreKitConfigurationFileReference>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"

@@ -361,6 +361,8 @@ public enum MultiServerImportWarning: Equatable, Hashable, Sendable {
   case unreadableTrackerProfiles
   /// Preflight torrent inventory fetch failed, so duplicate hashes and identity are unverified.
   case duplicateCheckUnverified(detail: String)
+  /// Target inventory contains an ambiguous infohash prefix collision and cannot accept submission.
+  case ambiguousDuplicateHash(detail: String)
 
   /// Enforcement severity for this warning.
   public var severity: MultiServerImportWarningSeverity {
@@ -376,8 +378,9 @@ public enum MultiServerImportWarning: Equatable, Hashable, Sendable {
       .trackerProfileOnHold, .conflictingTrackerProfiles, .targetIdentityUncertain,
       .duplicateCheckUnverified:
       return .requiresReview
-    case .duplicateEndpoint, .duplicateHash, .ptSafeModeUnsafe, .ptSafeModeUnverified,
-      .targetIdentityMismatch, .serverHeldForReview, .serverUnavailable, .unsafeDestination:
+    case .duplicateEndpoint, .duplicateHash, .ambiguousDuplicateHash, .ptSafeModeUnsafe,
+      .ptSafeModeUnverified, .targetIdentityMismatch, .serverHeldForReview, .serverUnavailable,
+      .unsafeDestination:
       return .blocking
     }
   }
@@ -528,7 +531,36 @@ public enum MultiServerImportWarning: Equatable, Hashable, Sendable {
         "Could not verify existing torrents or daemon identity (%@). Review before submitting.",
         SensitiveTextRedactor.redactSensitiveText(detail)
       )
+    case .ambiguousDuplicateHash(let detail):
+      return SensitiveTextRedactor.redactSensitiveText(detail)
     }
+  }
+}
+
+/// Preflight duplicate-inventory and identity snapshot returned by `probeInventory`.
+public struct MultiServerImportInventoryProbeResult: Sendable {
+  /// Existing torrent names keyed by canonical lowercase source infohash.
+  public let existingTorrentNamesByHash: [String: String]
+  /// Redacted error detail when inventory could not be fetched.
+  public let inventoryError: String?
+  /// Redacted error detail when inventory contained an ambiguous wire-ID prefix collision.
+  public let ambiguousInventoryError: String?
+  /// Live daemon identity snapshot captured during inventory probing, if available.
+  public let identitySnapshot: ServerIdentitySnapshot?
+
+  /// Creates an inventory probe result.
+  public init(
+    existingTorrentNamesByHash: [String: String] = [:],
+    inventoryError: String? = nil,
+    ambiguousInventoryError: String? = nil,
+    identitySnapshot: ServerIdentitySnapshot? = nil
+  ) {
+    self.existingTorrentNamesByHash = existingTorrentNamesByHash
+    self.inventoryError = inventoryError.map(SensitiveTextRedactor.redactSensitiveText)
+    self.ambiguousInventoryError = ambiguousInventoryError.map(
+      SensitiveTextRedactor.redactSensitiveText
+    )
+    self.identitySnapshot = identitySnapshot
   }
 }
 
@@ -707,6 +739,8 @@ public struct MultiServerImportServerProbe: Sendable {
   public let existingTorrentNamesByHash: [String: String]
   /// Redacted error detail when existing-torrent inventory could not be fetched during preflight.
   public let inventoryError: String?
+  /// Redacted error detail when inventory contained an ambiguous wire-ID prefix collision.
+  public let ambiguousInventoryError: String?
   /// Live identity snapshot captured from this server, if available.
   public let identitySnapshot: ServerIdentitySnapshot?
   /// Previously verified baseline identity snapshot for this profile, if any.
@@ -731,6 +765,7 @@ public struct MultiServerImportServerProbe: Sendable {
     availableSpace: MultiServerImportAvailableSpace = .unknown(reason: nil),
     existingTorrentNamesByHash: [String: String] = [:],
     inventoryError: String? = nil,
+    ambiguousInventoryError: String? = nil,
     identitySnapshot: ServerIdentitySnapshot? = nil,
     baselineIdentity: ServerIdentitySnapshot? = nil,
     supportedCategories: [TorrentCategory] = [],
@@ -748,6 +783,9 @@ public struct MultiServerImportServerProbe: Sendable {
     self.availableSpace = availableSpace
     self.existingTorrentNamesByHash = existingTorrentNamesByHash
     self.inventoryError = inventoryError.map(SensitiveTextRedactor.redactSensitiveText)
+    self.ambiguousInventoryError = ambiguousInventoryError.map(
+      SensitiveTextRedactor.redactSensitiveText
+    )
     self.identitySnapshot = identitySnapshot
     self.baselineIdentity = baselineIdentity
     self.supportedCategories = supportedCategories

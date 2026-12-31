@@ -821,8 +821,10 @@ struct QBittorrentBackendTests {
       }
       return makeQBitJSONResponse(url: url, json: json)
     }
+    // Exercise the mock inventory under simulator load without racing the 10s UI timeout.
     let result = await MobileReadOnlyQueryService(
-      store: store, backendFactory: { QBittorrentBackend(profile: $0, transport: transport) }
+      store: store, backendFactory: { QBittorrentBackend(profile: $0, transport: transport) },
+      requestTimeout: 120
     ).getTransferStatus()
     #expect(result.availability == .empty)
     #expect(result.isTurtleModeEnabled == false)
@@ -990,8 +992,9 @@ struct QBittorrentBackendTests {
         return makeQBitJSONResponse(url: url, json: json)
       }
       let backend = QBittorrentBackend(profile: profile, transport: transport)
+      // Exercise the mock inventory under simulator load without racing the 10s UI timeout.
       let result = await MobileReadOnlyQueryService(
-        store: store, backendFactory: { _ in backend }
+        store: store, backendFactory: { _ in backend }, requestTimeout: 120
       ).checkErrors()
       #expect(result.availability == (complete ? .live : .unknown))
       #expect(result.affectedTaskCount == (complete ? 9 : nil))

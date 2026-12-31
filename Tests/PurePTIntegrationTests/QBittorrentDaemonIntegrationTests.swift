@@ -598,9 +598,16 @@ struct QBittorrentDaemonIntegrationTests {
       canSubmit: nil
     )
 
-    // Verify category and same-name tag coexist independently
-    let initial = try await backend.getTorrents(ids: [added.id])
-    let t0 = try #require(initial.first)
+    // The add request can finish before the daemon lists the new torrent.
+    // Retry only an empty response. Check the first visible row without retrying assertions.
+    let deadline = ContinuousClock.now + .seconds(10)
+    var initial = try await backend.getTorrents(ids: [added.id])
+    while initial.isEmpty && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(100))
+      initial = try await backend.getTorrents(ids: [added.id])
+    }
+    let t0 = try #require(initial.first, "The daemon did not register the added torrent")
+    #expect(t0.id == added.id)
     #expect(t0.category == categoryName)
     #expect(t0.labels.contains(categoryName))
     #expect(t0.labels.contains("ExtraTag"))
