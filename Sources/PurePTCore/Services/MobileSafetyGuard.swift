@@ -292,6 +292,38 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
     ReviewedScope(payloads: payloads, hardlinks: hardlinks)
   }
 
+  /// Creates a blocked resume report carrying a fresh PT Safe Mode assessment.
+  fileprivate func blockingResume(
+    with assessment: PTSafeModeAssessment
+  ) -> TransferActionSafetyReport {
+    let blockedItems = items.map { item in
+      TransferSafetyItem(
+        id: item.id,
+        redactedName: item.redactedName,
+        primaryTrackerHost: item.primaryTrackerHost,
+        disposition: .blocked,
+        hitAndRunEvaluation: item.hitAndRunEvaluation,
+        restrictions: [.ptSafeModeNotVerified(assessment)],
+        notices: [.ptSafe(assessment.state)]
+      )
+    }
+    return TransferActionSafetyReport(
+      binding: binding,
+      payloads: payloads,
+      hardlinks: hardlinks,
+      entryPoint: entryPoint,
+      action: action,
+      serverID: serverID,
+      serverName: serverName,
+      engine: engine,
+      ptSafeAssessment: assessment,
+      items: blockedItems,
+      collisionReport: collisionReport,
+      collisionProbeDidFail: collisionProbeDidFail,
+      evaluatedAt: assessment.checkedAt ?? evaluatedAt
+    )
+  }
+
   /// Creates a transfer action safety report.
   fileprivate init(
     binding: BackendProfileBinding,
@@ -814,12 +846,45 @@ public struct MobileSafetyGuard: Sendable {
       }
 
       try Task.checkCancellation()
+      // Discovery settings can change during the final inventory fetch without rotating the
+      // profile or session ID. Recheck live flags before validating the session and dispatching.
+      let finalPTSafeAssessment: PTSafeModeAssessment?
+      if case .resume = action, ptSafeModeEnabled {
+        let check = submissionCheck(snapshot)
+        let verification: DaemonSafetyOperations.PTSafeModeVerificationResult
+        if let check {
+          verification = await BackendProfileBinding.withSubmissionCheck(check) {
+            await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+              using: backend,
+              policyEnabled: true,
+              enforceIfUnsafe: false,
+              timeout: timeout,
+              now: now
+            )
+          }
+        } else {
+          verification = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+            using: backend,
+            policyEnabled: true,
+            enforceIfUnsafe: false,
+            timeout: timeout,
+            now: now
+          )
+        }
+        try Task.checkCancellation()
+        finalPTSafeAssessment = verification.assessment
+      } else {
+        finalPTSafeAssessment = nil
+      }
       guard await backend.profileSnapshot == snapshot, await backend.sessionSyncState == session
       else {
         throw TransmissionRPCError.profileChanged
       }
       if let selectionIsCurrent, !(await selectionIsCurrent(snapshot)) {
         throw TransmissionRPCError.profileChanged
+      }
+      if let finalPTSafeAssessment, !finalPTSafeAssessment.isVerified {
+        return .blocked(report: report.blockingResume(with: finalPTSafeAssessment))
       }
       try await BackendProfileBinding.$submissionAllowed.withValue(submissionCheck(snapshot)) {
         try await BackendProfileBinding.$confirmedSession.withValue(session) {
