@@ -2,8 +2,17 @@
 // or override the bundle identifier without modifying tracked project files.
 //
 // Find your Team ID in Xcode -> Settings -> Accounts (or Apple Developer).
-// Base.xcconfig uses $(PUREPT_IOS_BUNDLE_ID) for the app and Tests.xcconfig
-// uses $(PUREPT_IOS_BUNDLE_ID).tests for the unit-test bundle.
+// Base.xcconfig uses $(PUREPT_IOS_BUNDLE_ID) for the app, Tests.xcconfig
+// uses $(PUREPT_IOS_BUNDLE_ID).tests for the unit-test bundle, and
+// ShareExtension.xcconfig uses $(PUREPT_IOS_BUNDLE_ID).share for the Share Extension.
+//
+// Free Personal Teams cannot provision App Groups or shared Keychain Access Groups.
+// Leave the entitlement overrides blank below to run the host app without shared
+// capabilities, or set your own App Group when using a paid Developer account.
 
 DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
 PUREPT_IOS_BUNDLE_ID = com.yourname.purept.ios
+// PUREPT_IOS_APP_GROUP = group.com.yourname.purept.shared
+// PUREPT_IOS_KEYCHAIN_ACCESS_GROUP_SUFFIX = com.yourname.purept.shared
+// PUREPT_IOS_HOST_ENTITLEMENTS =
+// PUREPT_IOS_SHARE_EXT_ENTITLEMENTS =

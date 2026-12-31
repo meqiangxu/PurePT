@@ -122,6 +122,34 @@ For `.github/workflows/ci-ios.yml`:
 - **Isolation**: PR simulator builds must require zero signing certificates or App Store Connect
   credentials, and must leave the existing macOS `ci.yml` and `release.yml` untouched.
 
+### Safari & Files Share Extension (`#350`)
+
+PurePT includes `PurePTShareExtension` (`$(PUREPT_IOS_BUNDLE_ID).share`) embedded in
+`PurePTMobile.app/PlugIns/PurePTShareExtension.appex`:
+
+- **Shared capabilities (paid Apple Developer Program)**:
+  - Host (`iOS/PurePTMobile/PurePTMobile.entitlements`) and Share Extension
+    (`iOS/PurePTShareExtension/PurePTShareExtension.entitlements`) declare matching
+    `com.apple.security.application-groups` (`$(PUREPT_IOS_APP_GROUP)`, default
+    `group.com.purept.shared`) and `keychain-access-groups`
+    (`$(AppIdentifierPrefix)$(PUREPT_IOS_KEYCHAIN_ACCESS_GROUP_SUFFIX)`, default
+    `$(AppIdentifierPrefix)com.purept.shared`).
+  - Only credential-free server metadata, presets, category rules, PT safety/H&R settings,
+    appearance/language settings, and the Mobile Pro entitlement mirror are written to the App
+    Group container. RPC passwords remain strictly in Keychain.
+- **Personal Team overrides**:
+  - Free Personal Teams cannot provision App Groups or shared Keychain Access Groups. Leave
+    `PUREPT_IOS_HOST_ENTITLEMENTS` and `PUREPT_IOS_SHARE_EXT_ENTITLEMENTS` empty in
+    `iOS/Config/Local.xcconfig` when running on a Personal Team device.
+- **Signed-device verification checklist**:
+  - [ ] Share a `.torrent` file from Files and Safari to both Transmission and qBittorrent.
+  - [ ] Share a `magnet:` link and text containing a `magnet:` URI.
+  - [ ] Confirm protected tracker URLs redact passkeys/query strings in the preview and errors.
+  - [ ] Test with a cold host app, no saved directory presets, cancelled submission, offline
+        destination, duplicate taps, and rapid server switching (verifying zero duplicate adds).
+  - [ ] Test Free and refunded/revoked Pro states (confirming Share Extension blocks RPC dispatch
+        and points users to free manual import in PurePT).
+
 ### Siri, App Intents & Shortcuts Release Checklist (`#392`)
 
 Before shipping an iOS/iPadOS release, verify on both **iPhone** and **iPad**:

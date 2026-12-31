@@ -1,0 +1,543 @@
+import Foundation
+import Observation
+
+private final class ShareTempFilesBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var urls: [URL] = []
+
+  func replace(with newURLs: [URL]) {
+    let stale = lock.withLock { () -> [URL] in
+      let old = urls.filter { !newURLs.contains($0) }
+      urls = newURLs
+      return old
+    }
+    MobileImportTempFileCleaner.removeTemporaryFiles(stale)
+  }
+
+  func cleanupAll() {
+    let removed = lock.withLock { () -> [URL] in
+      let snapshot = urls
+      urls.removeAll()
+      return snapshot
+    }
+    MobileImportTempFileCleaner.removeTemporaryFiles(removed)
+  }
+
+  deinit {
+    cleanupAll()
+  }
+}
+
+/// Observable coordinator orchestrating entitlement checks, input parsing, server selection,
+/// and redacted confirmation for the iOS/iPadOS Share Extension.
+@MainActor
+@Observable
+public final class MobileShareExtensionCoordinator {
+  /// Setup errors surfaced before an import preview can be prepared.
+  public enum ConfigurationError: LocalizedError, Equatable, Sendable {
+    /// App Group container is inaccessible (for example an unprovisioned build).
+    case sharedContainerUnavailable
+    /// Host app reported that its saved server store is corrupt or unreadable.
+    case hostStoreUnavailable
+    /// No servers have been saved in PurePT yet.
+    case noServersConfigured
+    /// Saved server metadata exists, but Keychain credentials could not be read.
+    case credentialsUnavailable(String)
+
+    /// Localized, redacted description explaining how to recover in PurePT.
+    public var errorDescription: String? {
+      switch self {
+      case .sharedContainerUnavailable:
+        return L10n.string(
+          "Shared storage between PurePT and the Share Extension is unavailable. Open PurePT to "
+            + "import manually."
+        )
+      case .hostStoreUnavailable:
+        return L10n.string(
+          "PurePT could not read saved server profiles. Open PurePT to review server settings "
+            + "before sharing."
+        )
+      case .noServersConfigured:
+        return L10n.string(
+          "Add a Transmission or qBittorrent server in PurePT before using the Share Extension."
+        )
+      case .credentialsUnavailable(let detail):
+        let safe = SafetyRedactor.redactForLog(detail)
+        if safe.isEmpty {
+          return L10n.string(
+            "Saved server credentials could not be read from Keychain. Open PurePT to unlock or "
+              + "update your server password."
+          )
+        }
+        return L10n.format(
+          "Saved server credentials could not be read from Keychain (%@). Open PurePT to unlock "
+            + "or update your server password.",
+          safe
+        )
+      }
+    }
+  }
+
+  /// High-level lifecycle phase rendered by the Share Extension root view.
+  public enum Phase: Equatable, Sendable {
+    /// Checking Mobile Pro access, loading shared state, and extracting attachments.
+    case loading
+    /// Access blocked because Mobile Pro is absent, pending, revoked, or unverified.
+    case proRequired(MobileShareProGateReason)
+    /// Shared configuration or Keychain credentials are unavailable.
+    case configurationUnavailable(ConfigurationError)
+    /// Shared payload contained no valid `.torrent` file or `magnet:` URI.
+    case invalidInput(MobileShareInputFailure)
+    /// Validated input and server are ready for preview, edits, and confirmed submission.
+    case ready
+  }
+
+  /// Current lifecycle phase of the Share Extension.
+  public private(set) var phase: Phase = .loading
+  /// Servers whose metadata and Keychain credentials loaded cleanly.
+  public private(set) var availableServers: [SavedServerState] = []
+  /// Servers skipped because their Keychain credentials could not be loaded.
+  public private(set) var credentialFailedServers: [SavedServerState] = []
+  /// Currently selected destination server.
+  public private(set) var selectedServer: SavedServerState?
+  /// Common import coordinator reused for preview, safety checks, and submission.
+  public private(set) var importCoordinator: MobileTorrentImportCoordinator?
+  /// UI language mode mirrored from the host app.
+  public private(set) var languageMode: AppLanguageMode = .system
+  /// Raw appearance mode string mirrored from the host app.
+  public private(set) var appearanceModeRawValue: String?
+  /// Last update timestamp recorded in the shared App Group state.
+  public private(set) var sharedStateUpdatedAt: Date?
+  /// True after a terminal outcome (added, duplicate, unconfirmed, or uncertain) is recorded.
+  public private(set) var isCompleted: Bool = false
+  /// True while a submission RPC request is actively executing.
+  public private(set) var isSubmitting: Bool = false
+  /// Monotonic counter incremented each time a preview preparation starts.
+  public private(set) var prepareGeneration: UInt64 = 0
+
+  private let appGroupAccessible: Bool
+  private let sharedStateMirror: MobileShareExtensionSharedStateMirror
+  private let entitlementMirror: MobileProEntitlementMirror
+  private let proStoreClient: any MobileProStoreClient
+  private let credentialStore: any CredentialStoring
+  private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
+  private let inputLoader: @Sendable () async -> MobileShareLoadBatch
+  private let onLanguageModeChanged: (@MainActor (AppLanguageMode) -> Void)?
+  private let maxTorrentBytes: Int
+
+  private let tempFilesBox = ShareTempFilesBox()
+  private var reusableInput: MobileImportInput?
+  private var ptSafeModeEnabled: Bool = true
+  private var hitAndRunPolicy = HitAndRunPolicy()
+  private var autoCategoryRules: [MobileAutoCategoryRule] = []
+  private var currentPurchaseState: MobilePurchaseState = .free
+  private var activeLoadTask: Task<Void, Never>?
+  private var generation: UInt64 = 0
+  private var submitInFlight = false
+
+  /// Creates a Share Extension coordinator with injectable mirrors, Keychain, and backend.
+  public init(
+    appGroupAccessible: Bool,
+    sharedStateMirror: MobileShareExtensionSharedStateMirror,
+    entitlementMirror: MobileProEntitlementMirror,
+    proStoreClient: any MobileProStoreClient,
+    credentialStore: any CredentialStoring,
+    backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
+    inputLoader: @escaping @Sendable () async -> MobileShareLoadBatch,
+    onLanguageModeChanged: (@MainActor (AppLanguageMode) -> Void)? = nil,
+    maxTorrentBytes: Int = TorrentFileParser.maxTorrentFileBytes
+  ) {
+    self.appGroupAccessible = appGroupAccessible
+    self.sharedStateMirror = sharedStateMirror
+    self.entitlementMirror = entitlementMirror
+    self.proStoreClient = proStoreClient
+    self.credentialStore = credentialStore
+    self.backendFactory = backendFactory
+    self.inputLoader = inputLoader
+    self.onLanguageModeChanged = onLanguageModeChanged
+    self.maxTorrentBytes = maxTorrentBytes
+  }
+
+  deinit {
+    tempFilesBox.cleanupAll()
+  }
+
+  /// Runs entitlement verification, shared-state loading, Keychain hydration, and preview setup.
+  public func load() async {
+    activeLoadTask?.cancel()
+    importCoordinator?.cancel()
+    importCoordinator = nil
+    reusableInput = nil
+    availableServers = []
+    credentialFailedServers = []
+    selectedServer = nil
+    isCompleted = false
+    isSubmitting = false
+    submitInFlight = false
+    generation &+= 1
+    let currentGen = generation
+    phase = .loading
+
+    guard appGroupAccessible, sharedStateMirror.isEnabled else {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.sharedContainerUnavailable)
+      return
+    }
+
+    let mirroredSnapshot = entitlementMirror.loadSnapshot()
+    let liveResult: MobileProEntitlementCheckResult?
+    do {
+      liveResult = try await proStoreClient.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID
+      )
+    } catch {
+      liveResult = nil
+    }
+    guard currentGen == generation, !Task.isCancelled else { return }
+
+    if let liveResult {
+      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot)
+    }
+
+    let decision = MobileShareExtensionEntitlementGate.evaluate(
+      liveResult: liveResult,
+      mirroredSnapshot: mirroredSnapshot
+    )
+    if case .blocked(let reason) = decision {
+      currentPurchaseState = Self.purchaseState(for: reason)
+      tempFilesBox.cleanupAll()
+      phase = .proRequired(reason)
+      return
+    }
+    currentPurchaseState = .pro
+
+    let sharedState: MobileShareExtensionSharedState
+    switch sharedStateMirror.loadStateResult() {
+    case .missing:
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.noServersConfigured)
+      return
+    case .corrupt:
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.hostStoreUnavailable)
+      return
+    case .loaded(let decoded):
+      sharedState = decoded
+    }
+    applySharedStateMetadata(sharedState)
+
+    if sharedState.isHostStoreUnavailable {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.hostStoreUnavailable)
+      return
+    }
+    guard !sharedState.servers.isEmpty else {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.noServersConfigured)
+      return
+    }
+
+    var loadedServers: [SavedServerState] = []
+    var failedServers: [SavedServerState] = []
+    var firstCredentialError: String?
+
+    for record in sharedState.servers {
+      do {
+        let loadedPassword = try credentialStore.loadPassword(for: record.id)
+        if record.hasStoredPassword && (loadedPassword == nil || loadedPassword?.isEmpty == true) {
+          let warning = L10n.string(
+            "Saved server credentials could not be read from Keychain. Open PurePT to unlock "
+              + "or update your server password."
+          )
+          if firstCredentialError == nil {
+            firstCredentialError = warning
+          }
+          failedServers.append(
+            SavedServerState(
+              profile: record.toServerProfile(password: ""),
+              hasStoredPassword: true,
+              credentialLoadWarning: warning,
+              redactedEndpoint: record.redactedEndpoint
+            )
+          )
+          continue
+        }
+        let password = loadedPassword ?? ""
+        let profile = record.toServerProfile(password: password)
+        loadedServers.append(
+          SavedServerState(
+            profile: profile,
+            hasStoredPassword: !password.isEmpty,
+            redactedEndpoint: record.redactedEndpoint
+          )
+        )
+      } catch {
+        let classified = KeychainAccessFailure.classify(error)
+        let warning =
+          classified?.redactedMessage
+          ?? SafetyRedactor.redactError(error)
+        if firstCredentialError == nil {
+          firstCredentialError = warning
+        }
+        let profile = record.toServerProfile(password: "")
+        failedServers.append(
+          SavedServerState(
+            profile: profile,
+            hasStoredPassword: true,
+            credentialLoadWarning: warning,
+            redactedEndpoint: record.redactedEndpoint
+          )
+        )
+      }
+    }
+
+    availableServers = loadedServers
+    credentialFailedServers = failedServers
+
+    guard !loadedServers.isEmpty else {
+      tempFilesBox.cleanupAll()
+      phase = .configurationUnavailable(.credentialsUnavailable(firstCredentialError ?? ""))
+      return
+    }
+
+    let batch = await inputLoader()
+    guard currentGen == generation, !Task.isCancelled else {
+      cleanupBatchTempFiles(batch)
+      return
+    }
+
+    switch MobileShareInputExtractor.extract(from: batch, maxTorrentBytes: maxTorrentBytes) {
+    case .unsupported(let failure):
+      tempFilesBox.cleanupAll()
+      phase = .invalidInput(failure)
+      return
+    case .resolved(let input, let ownedTempFiles):
+      tempFilesBox.replace(with: ownedTempFiles)
+      reusableInput = input
+    }
+
+    let initial =
+      sharedState.selectedServerID.flatMap { targetID in
+        loadedServers.first(where: { $0.id == targetID })
+      } ?? loadedServers[0]
+
+    selectedServer = initial
+    phase = .ready
+    await prepareCurrentServer(generation: currentGen)
+  }
+
+  /// Switches the target server and re-prepares the same shared input without deleting temp files.
+  public func selectServer(id: UUID) async {
+    guard !isSubmitting, !submitInFlight, !isCompleted,
+      let next = availableServers.first(where: { $0.id == id }),
+      next.id != selectedServer?.id
+    else {
+      return
+    }
+    importCoordinator?.cancel()
+    importCoordinator = nil
+    generation &+= 1
+    let currentGen = generation
+    selectedServer = next
+    await prepareCurrentServer(generation: currentGen)
+  }
+
+  /// Retries validation, PT Safe Mode check, and preview loading against the selected server.
+  public func retryPrepare() async {
+    guard !isSubmitting, !submitInFlight, !isCompleted,
+      phase == .ready, selectedServer != nil, reusableInput != nil
+    else {
+      return
+    }
+    generation &+= 1
+    let currentGen = generation
+    await prepareCurrentServer(generation: currentGen)
+  }
+
+  /// Submits the active preview with a strict single-flight guard against duplicate taps.
+  @discardableResult
+  public func submit() async -> MobileImportSubmissionOutcome? {
+    guard !submitInFlight, !isCompleted,
+      let coordinator = importCoordinator,
+      let server = selectedServer
+    else {
+      return nil
+    }
+    submitInFlight = true
+    isSubmitting = true
+    defer {
+      submitInFlight = false
+      isSubmitting = false
+    }
+
+    // Re-verify Mobile Pro right before RPC dispatch so mid-sheet refunds fail closed.
+    let currentGen = generation
+    let mirroredSnapshot = entitlementMirror.loadSnapshot()
+    let liveResult: MobileProEntitlementCheckResult?
+    do {
+      liveResult = try await proStoreClient.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID
+      )
+    } catch {
+      liveResult = nil
+    }
+    guard currentGen == generation, !Task.isCancelled else { return nil }
+    if let liveResult {
+      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot)
+    }
+    let decision = MobileShareExtensionEntitlementGate.evaluate(
+      liveResult: liveResult,
+      mirroredSnapshot: mirroredSnapshot
+    )
+    if case .blocked(let reason) = decision {
+      currentPurchaseState = Self.purchaseState(for: reason)
+      importCoordinator?.cancel()
+      importCoordinator = nil
+      reusableInput = nil
+      tempFilesBox.cleanupAll()
+      phase = .proRequired(reason)
+      return nil
+    }
+    currentPurchaseState = .pro
+
+    let outcome = await coordinator.submit(profile: server.profile)
+    guard let outcome else { return nil }
+    switch outcome {
+    case .added, .duplicate, .unconfirmedUpload, .uncertainAfterConnectionLoss:
+      isCompleted = true
+      tempFilesBox.cleanupAll()
+    case .cancelled:
+      break
+    }
+    return outcome
+  }
+
+  /// Cancels any active operation and deletes all owned temporary files.
+  public func cancel() {
+    generation &+= 1
+    activeLoadTask?.cancel()
+    activeLoadTask = nil
+    importCoordinator?.cancel()
+    importCoordinator = nil
+    reusableInput = nil
+    isSubmitting = false
+    submitInFlight = false
+    tempFilesBox.cleanupAll()
+  }
+
+  /// Idempotently cleans up owned temporary files when completing the extension request.
+  public func finish() {
+    activeLoadTask?.cancel()
+    activeLoadTask = nil
+    importCoordinator?.cleanupTrackedFiles()
+    reusableInput = nil
+    tempFilesBox.cleanupAll()
+  }
+
+  private func prepareCurrentServer(generation targetGen: UInt64) async {
+    guard let server = selectedServer, let input = reusableInput else { return }
+    prepareGeneration &+= 1
+    let pinnedID = server.id
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: backendFactory,
+      safetyGuardProvider: { [weak self] in
+        guard let self else {
+          return MobileSafetyGuard(
+            ptSafeModeEnabled: true,
+            hitAndRunPolicy: HitAndRunPolicy(),
+            purchaseState: .free
+          )
+        }
+        return MobileSafetyGuard(
+          ptSafeModeEnabled: self.ptSafeModeEnabled,
+          hitAndRunPolicy: self.hitAndRunPolicy,
+          purchaseState: self.currentPurchaseState
+        )
+      },
+      entryPoint: .shareImport,
+      profileIsCurrent: { [weak self] profile in
+        guard let self else { return false }
+        return self.generation == targetGen && self.selectedServer?.id == pinnedID
+          && profile.id == pinnedID
+      },
+      autoCategoryRulesProvider: { [weak self] in
+        self?.autoCategoryRules ?? []
+      },
+      enableAutoClassificationProvider: { true }
+    )
+    importCoordinator = coordinator
+    await coordinator.prepare(input: input, profile: server.profile)
+  }
+
+  private func applySharedStateMetadata(_ state: MobileShareExtensionSharedState) {
+    ptSafeModeEnabled = state.ptSafeModeEnabled
+    hitAndRunPolicy = state.hitAndRunPolicy
+    autoCategoryRules = state.autoCategoryRules
+    languageMode = state.languageMode
+    appearanceModeRawValue = state.appearanceModeRawValue
+    sharedStateUpdatedAt = state.updatedAt
+    onLanguageModeChanged?(state.languageMode)
+  }
+
+  private static func purchaseState(for reason: MobileShareProGateReason) -> MobilePurchaseState {
+    switch reason {
+    case .revoked:
+      return .revokedPro
+    case .freeTier, .pendingApproval, .verificationFailed:
+      return .free
+    }
+  }
+
+  private func syncEntitlementMirror(
+    liveResult: MobileProEntitlementCheckResult,
+    previous: MobileProEntitlementSnapshot?
+  ) {
+    let now = Date()
+    switch liveResult {
+    case .entitled(let transaction) where transaction.isActiveEntitlement:
+      entitlementMirror.saveSnapshot(
+        MobileProEntitlementSnapshot(
+          productID: MobileProProductCatalog.productID,
+          status: .pro(transaction.unlockRecord),
+          lastVerifiedAt: now
+        )
+      )
+    case .entitled(let transaction):
+      entitlementMirror.saveSnapshot(
+        MobileProEntitlementSnapshot(
+          productID: MobileProProductCatalog.productID,
+          status: .revoked(transaction.revocationRecord(fallbackDate: now)),
+          lastVerifiedAt: now
+        )
+      )
+    case .revoked(let revocation):
+      entitlementMirror.saveSnapshot(
+        MobileProEntitlementSnapshot(
+          productID: MobileProProductCatalog.productID,
+          status: .revoked(revocation),
+          lastVerifiedAt: now
+        )
+      )
+    case .notEntitled:
+      if previous?.isPendingApproval != true {
+        entitlementMirror.saveSnapshot(
+          MobileProEntitlementSnapshot(
+            productID: MobileProProductCatalog.productID,
+            status: .free,
+            lastVerifiedAt: now
+          )
+        )
+      }
+    case .verificationFailed:
+      break
+    }
+  }
+
+  private func cleanupBatchTempFiles(_ batch: MobileShareLoadBatch) {
+    let urls = batch.candidates.compactMap { candidate -> URL? in
+      guard case .torrentFileURL(let url, let cleanup) = candidate, cleanup else { return nil }
+      return url
+    }
+    MobileImportTempFileCleaner.removeTemporaryFiles(urls)
+  }
+}

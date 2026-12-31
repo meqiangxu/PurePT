@@ -158,8 +158,24 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   public static let pushWebhookService = "com.purept.app.push-credentials"
   /// Shared Keychain Access Group suffix for Developer ID signed PurePT binaries.
   public static let sharedAccessGroupSuffix = "com.purept.shared"
+  /// Info.plist key advertising a configured Keychain Access Group suffix.
+  public static let infoPlistAccessGroupSuffixKey = "PurePTKeychainAccessGroupSuffix"
   /// Environment variable overriding the Keychain Access Group used by `KeychainCredentialStore`.
   public static let accessGroupEnvKey = "PUREPT_KEYCHAIN_ACCESS_GROUP"
+
+  /// Resolves the shared Keychain Access Group suffix from Info.plist or the built-in default.
+  public static func resolveSharedAccessGroupSuffix(
+    infoDictionary: [String: Any]? = nil
+  ) -> String {
+    let resolvedInfo = infoDictionary ?? Bundle.main.infoDictionary
+    if let raw = resolvedInfo?[infoPlistAccessGroupSuffixKey] as? String {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty && !trimmed.contains("$(") {
+        return trimmed
+      }
+    }
+    return sharedAccessGroupSuffix
+  }
 
   private let service: String
   private let itemLabel: String
@@ -283,6 +299,15 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
       }
     }
     try saveSecret(data: data, forKey: key, usingAccessGroup: nil, allowACLReset: allowACLReset)
+    #if os(iOS)
+      if accessGroup == nil {
+        cleanupLegacyItems(
+          forKey: key,
+          targetSuffix: Self.resolveSharedAccessGroupSuffix(),
+          requireTargetPresent: true
+        )
+      }
+    #endif
   }
 
   /// Deletes any secret stored under `key`.
@@ -295,6 +320,148 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
       }
     }
     try deleteSecret(forKey: key, usingAccessGroup: nil)
+    #if os(iOS)
+      if accessGroup == nil {
+        cleanupLegacyItems(
+          forKey: key,
+          targetSuffix: Self.resolveSharedAccessGroupSuffix(),
+          requireTargetPresent: false
+        )
+      }
+    #endif
+  }
+
+  /// Migrates a legacy private Keychain password into the shared access group when entitled.
+  @discardableResult
+  public func migratePasswordToSharedAccessGroupIfNeeded(
+    for profileID: UUID,
+    targetSuffix: String = KeychainCredentialStore.resolveSharedAccessGroupSuffix()
+  ) -> Bool {
+    migrateSecretToSharedAccessGroupIfNeeded(
+      forKey: profileID.uuidString, targetSuffix: targetSuffix)
+  }
+
+  /// Migrates a legacy private Keychain secret into the shared access group without overwriting
+  /// newer entries already stored in the target group.
+  @discardableResult
+  public func migrateSecretToSharedAccessGroupIfNeeded(
+    forKey key: String,
+    targetSuffix: String = KeychainCredentialStore.resolveSharedAccessGroupSuffix()
+  ) -> Bool {
+    let trimmedSuffix = targetSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedSuffix = trimmedSuffix.isEmpty ? Self.sharedAccessGroupSuffix : trimmedSuffix
+    let groups = matchingAccessGroups(forKey: key)
+    guard !groups.isEmpty else { return false }
+
+    let resolvedTargetGroup: String?
+    if let accessGroup {
+      resolvedTargetGroup = accessGroup
+    } else if let sample = groups.first(where: { $0.contains(".") }),
+      let dotIndex = sample.firstIndex(of: ".")
+    {
+      let prefix = String(sample[..<dotIndex])
+      resolvedTargetGroup = prefix.isEmpty ? nil : "\(prefix).\(resolvedSuffix)"
+    } else {
+      resolvedTargetGroup = nil
+    }
+    guard let targetGroup = resolvedTargetGroup else { return false }
+
+    // Never overwrite a newer shared entry with a stale legacy copy; remove legacy duplicates.
+    if groups.contains(targetGroup) {
+      for group in groups where group != targetGroup {
+        try? deleteSecret(forKey: key, usingAccessGroup: group)
+      }
+      return false
+    }
+
+    guard let legacyGroup = groups.first(where: { $0 != targetGroup }) else {
+      return false
+    }
+    guard let legacySecret = try? loadSecret(forKey: key, usingAccessGroup: legacyGroup),
+      let data = legacySecret.data(using: .utf8)
+    else {
+      return false
+    }
+
+    do {
+      try saveSecret(
+        data: data,
+        forKey: key,
+        usingAccessGroup: targetGroup,
+        allowACLReset: false
+      )
+    } catch {
+      return false
+    }
+
+    guard (try? loadSecret(forKey: key, usingAccessGroup: targetGroup)) != nil else {
+      return false
+    }
+    for group in groups where group != targetGroup {
+      try? deleteSecret(forKey: key, usingAccessGroup: group)
+    }
+    return true
+  }
+
+  /// Removes stale legacy private items after saving or deleting a secret on shared-group builds.
+  func cleanupLegacyItems(
+    forKey key: String,
+    targetSuffix: String,
+    requireTargetPresent: Bool
+  ) {
+    let trimmedSuffix = targetSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedSuffix = trimmedSuffix.isEmpty ? Self.sharedAccessGroupSuffix : trimmedSuffix
+    let groups = matchingAccessGroups(forKey: key)
+    guard !groups.isEmpty else { return }
+
+    let isTargetGroup: (String) -> Bool = { group in
+      if let accessGroup, group == accessGroup { return true }
+      guard let dotIndex = group.firstIndex(of: ".") else { return false }
+      let suffix = String(group[group.index(after: dotIndex)...])
+      return suffix == resolvedSuffix
+    }
+
+    if requireTargetPresent && !groups.contains(where: isTargetGroup) {
+      return
+    }
+    for group in groups {
+      if requireTargetPresent && isTargetGroup(group) { continue }
+      try? deleteSecret(forKey: key, usingAccessGroup: group)
+    }
+  }
+
+  private func matchingAccessGroups(forKey key: String) -> [String] {
+    var query: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword,
+      kSecAttrService: service,
+      kSecAttrAccount: key,
+      kSecReturnAttributes: true,
+      kSecMatchLimit: kSecMatchLimitAll,
+    ]
+    if CorePlatformAdapter.usesDataProtectionKeychainFlagForAccessGroup {
+      query[kSecUseDataProtectionKeychain] = true
+    }
+    var result: CFTypeRef?
+    let status = operations.copyMatching(query as CFDictionary, &result)
+    guard status == errSecSuccess else { return [] }
+
+    var groups: [String] = []
+    if let list = result as? [[String: Any]] {
+      for entry in list {
+        if let group = entry[kSecAttrAccessGroup as String] as? String,
+          !group.isEmpty,
+          !groups.contains(group)
+        {
+          groups.append(group)
+        }
+      }
+    } else if let single = result as? [String: Any],
+      let group = single[kSecAttrAccessGroup as String] as? String,
+      !group.isEmpty
+    {
+      groups.append(group)
+    }
+    return groups
   }
 
   private func baseQuery(forKey key: String, accessGroup group: String?) -> [CFString: Any] {

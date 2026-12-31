@@ -69,6 +69,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let mobileProEntitlementSnapshot = "PurePT.mobileProEntitlementSnapshot"
   /// Persisted array of `MobileAutoCategoryRule` values for iPhone and iPad imports.
   public static let mobileAutoCategoryRules = "PurePT.mobileAutoCategoryRules"
+  /// Persisted credential-free state mirrored for the iOS/iPadOS Share Extension.
+  public static let mobileShareExtensionState = "PurePT.mobileShareExtensionState"
 }
 
 /// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
@@ -1610,6 +1612,16 @@ public struct PurePTStore: Sendable {
       )
     }
     defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.mobileAutoCategoryRules)
+  }
+
+  /// Best-effort migration of stored credentials into the shared Keychain access group.
+  public func migrateStoredCredentialsToSharedAccessGroupIfNeeded(for profileIDs: [UUID]) {
+    guard let keychainStore = credentialStore as? KeychainCredentialStore else {
+      return
+    }
+    for profileID in profileIDs {
+      _ = keychainStore.migratePasswordToSharedAccessGroupIfNeeded(for: profileID)
+    }
   }
 
   /// Loads all persisted server profiles strictly, throwing if the stored JSON is corrupt.

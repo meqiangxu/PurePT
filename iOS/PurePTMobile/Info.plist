@@ -41,6 +41,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>PurePTAppGroupIdentifier</key>
+	<string>$(PUREPT_IOS_APP_GROUP)</string>
+	<key>PurePTKeychainAccessGroupSuffix</key>
+	<string>$(PUREPT_IOS_KEYCHAIN_ACCESS_GROUP_SUFFIX)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

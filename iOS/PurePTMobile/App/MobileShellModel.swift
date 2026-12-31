@@ -329,6 +329,7 @@ final class MobileShellModel {
     if activity == .active && needsInitialServerLoad { reloadSavedServer() }
     if activity == .background {
       syncPTSafeAssessmentForCurrentServer(resetToUnchecked: true)
+      syncSharedExtensionState()
     }
     if activity == .active && enableAutomaticEntitlementRefresh {
       Task {
@@ -400,6 +401,7 @@ final class MobileShellModel {
     activeServerID = id
     transferScope = .singleServer(id)
     syncTransferBrowserServer(resetPTSafeToUnchecked: true)
+    syncSharedExtensionState()
     return true
   }
 
@@ -500,6 +502,7 @@ final class MobileShellModel {
     guard appearanceMode != mode else { return }
     appearanceMode = mode
     environment.store.setAppearanceModeRawValue(mode.rawValue)
+    syncSharedExtensionState()
   }
 
   /// Persists the preferred language mode and refreshes localized presentations in place.
@@ -515,6 +518,7 @@ final class MobileShellModel {
         applyLocalizedRefresh()
       }
     }
+    syncSharedExtensionState()
   }
 
   private func applyLocalizedRefresh() {
@@ -627,6 +631,7 @@ final class MobileShellModel {
     } else if activeServerID == serverID {
       transferBrowser.updateDirectoryPresets(presets)
     }
+    syncSharedExtensionState()
   }
 
   private static func sortedRules(_ rules: [MobileAutoCategoryRule]) -> [MobileAutoCategoryRule] {
@@ -651,6 +656,7 @@ final class MobileShellModel {
     next = Self.sortedRules(next)
     try environment.store.saveMobileAutoCategoryRules(next)
     autoCategoryRules = next
+    syncSharedExtensionState()
   }
 
   /// Deletes a mobile automatic category/label rule by ID (requires Mobile Pro).
@@ -666,6 +672,7 @@ final class MobileShellModel {
     next.removeAll { ids.contains($0.id) }
     try environment.store.saveMobileAutoCategoryRules(next)
     autoCategoryRules = next
+    syncSharedExtensionState()
   }
 
   /// Toggles whether a mobile automatic category/label rule is enabled (requires Mobile Pro).
@@ -676,6 +683,7 @@ final class MobileShellModel {
     next[index].isEnabled = enabled
     try environment.store.saveMobileAutoCategoryRules(next)
     autoCategoryRules = next
+    syncSharedExtensionState()
   }
 
   /// Reorders automatic category/label rules and updates priorities deterministically.
@@ -698,6 +706,7 @@ final class MobileShellModel {
     }
     try environment.store.saveMobileAutoCategoryRules(next)
     autoCategoryRules = next
+    syncSharedExtensionState()
   }
 
   /// Starts a Pro-gated batch preview if allowed; returns `false` when Pro upgrade is required.
@@ -712,6 +721,26 @@ final class MobileShellModel {
       await batchCoordinator.preparePreview(action: action, targets: targets)
     }
     return true
+  }
+
+  /// Mirrors credential-free configuration to the Share Extension App Group when available.
+  func syncSharedExtensionState() {
+    guard environment.sharedExtensionStateMirror.isEnabled else { return }
+    let records = savedServers.map {
+      MobileShareServerRecord(from: $0.profile, hasStoredPassword: $0.hasStoredPassword)
+    }
+    let snapshot = MobileShareExtensionSharedState(
+      updatedAt: Date(),
+      servers: records,
+      selectedServerID: savedServer?.id,
+      ptSafeModeEnabled: ptSafeModeEnabled,
+      hitAndRunPolicy: hitAndRunPolicy,
+      autoCategoryRules: autoCategoryRules,
+      languageMode: languageMode,
+      appearanceModeRawValue: appearanceMode.rawValue,
+      isHostStoreUnavailable: storeLoadError != nil
+    )
+    environment.sharedExtensionStateMirror.saveState(snapshot)
   }
 
   /// Builds a credential-free cross-process server summary for shared surfaces.
@@ -778,6 +807,7 @@ final class MobileShellModel {
       canEnforce: ptSafeAssessment.canEnforce,
       lastErrorMessage: ptSafeAssessment.lastErrorMessage
     )
+    syncSharedExtensionState()
   }
 
   /// Persists an updated local H&R policy and syncs row evaluations and filters immediately.
@@ -788,6 +818,7 @@ final class MobileShellModel {
       hitAndRunPolicy = policy
       transferBrowser.updateHitAndRunPolicy(policy)
       taskController.refreshPolicyPresentation()
+      syncSharedExtensionState()
       return true
     } catch {
       lastActionError = SafetyRedactor.redactError(error)
@@ -1026,6 +1057,11 @@ final class MobileShellModel {
       savedServers = snapshot.servers
       activeServerID = snapshot.activeServerID
       storeLoadError = nil
+      if environment.sharedExtensionStateMirror.isEnabled {
+        environment.store.migrateStoredCredentialsToSharedAccessGroupIfNeeded(
+          for: snapshot.servers.filter(\.hasStoredPassword).map(\.id)
+        )
+      }
       if transferScope == .combined && hasProAccess {
         transferBrowser.configureServer(nil)
         transferBrowser.setSceneActivity(.inactive)
@@ -1044,6 +1080,7 @@ final class MobileShellModel {
       fleetCoordinator.deactivate()
       syncTransferBrowserServer()
     }
+    syncSharedExtensionState()
   }
 
   /// Re-evaluates `PurePTCore` localization and tracker error dictionary lookup.
@@ -1276,6 +1313,12 @@ final class MobileShellModel {
       } else if affectedActive {
         syncTransferBrowserServer(resetPTSafeToUnchecked: currentSummary == nil)
       }
+      if environment.sharedExtensionStateMirror.isEnabled && newState.hasStoredPassword {
+        environment.store.migrateStoredCredentialsToSharedAccessGroupIfNeeded(
+          for: [newState.id]
+        )
+      }
+      syncSharedExtensionState()
     }
     return result
   }
@@ -1320,6 +1363,7 @@ final class MobileShellModel {
         transferScope = activeServerID.map(MobileTransferScope.singleServer)
         syncTransferBrowserServer()
       }
+      syncSharedExtensionState()
       return true
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

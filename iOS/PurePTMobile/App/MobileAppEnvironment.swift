@@ -36,6 +36,7 @@ struct MobileAppEnvironment: Sendable {
   let resourceChecker: @Sendable () -> MobileCoreResourceStatus
   let proStoreClient: any MobileProStoreClient
   let sharedEntitlementMirror: MobileProEntitlementMirror
+  let sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror
   let usesStubBackendByDefault: Bool
   let syncGlobalLanguageMode: Bool
 
@@ -48,6 +49,7 @@ struct MobileAppEnvironment: Sendable {
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus,
     proStoreClient: any MobileProStoreClient = StoreKitMobileProClient(),
     sharedEntitlementMirror: MobileProEntitlementMirror = .disabled,
+    sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror = .disabled,
     usesStubBackendByDefault: Bool,
     syncGlobalLanguageMode: Bool = false
   ) {
@@ -58,6 +60,7 @@ struct MobileAppEnvironment: Sendable {
     self.resourceChecker = resourceChecker
     self.proStoreClient = proStoreClient
     self.sharedEntitlementMirror = sharedEntitlementMirror
+    self.sharedExtensionStateMirror = sharedExtensionStateMirror
     self.usesStubBackendByDefault = usesStubBackendByDefault
     self.syncGlobalLanguageMode = syncGlobalLanguageMode
   }
@@ -104,7 +107,9 @@ struct MobileAppEnvironment: Sendable {
     groupContainer: (String) -> URL? = {
       FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
     },
-    makeMirror: (String) -> MobileProEntitlementMirror = MobileProEntitlementMirror.suite
+    makeMirror: (String) -> MobileProEntitlementMirror = MobileProEntitlementMirror.suite,
+    makeShareStateMirror: (String) -> MobileShareExtensionSharedStateMirror =
+      MobileShareExtensionSharedStateMirror.suite
   ) -> MobileAppEnvironment {
     if processArguments.contains(stubBackendLaunchArgument)
       || environment[stubBackendEnvKey] == "1"
@@ -113,8 +118,10 @@ struct MobileAppEnvironment: Sendable {
     }
     // iOS cannot enumerate signing entitlements. Only use a suite the host can access.
     let group = PurePTStore.resolveAppGroupIdentifier(environment: environment)
-    let mirror: MobileProEntitlementMirror =
-      groupContainer(group) == nil ? .disabled : makeMirror(group)
+    let hasGroupContainer = groupContainer(group) != nil
+    let mirror: MobileProEntitlementMirror = hasGroupContainer ? makeMirror(group) : .disabled
+    let shareStateMirror: MobileShareExtensionSharedStateMirror =
+      hasGroupContainer ? makeShareStateMirror(group) : .disabled
     return MobileAppEnvironment(
       store: PurePTStore(userDefaults: .standard, credentialStore: KeychainCredentialStore()),
       backendFactory: { profile in TorrentBackendFactory.makeBackend(profile: profile) },
@@ -123,6 +130,7 @@ struct MobileAppEnvironment: Sendable {
       resourceChecker: MobileCoreResourceStatus.checkLive,
       proStoreClient: StoreKitMobileProClient(),
       sharedEntitlementMirror: mirror,
+      sharedExtensionStateMirror: shareStateMirror,
       usesStubBackendByDefault: false,
       syncGlobalLanguageMode: true
     )
@@ -139,7 +147,8 @@ struct MobileAppEnvironment: Sendable {
     resourceChecker: @escaping @Sendable () -> MobileCoreResourceStatus =
       MobileCoreResourceStatus.checkLive,
     proStoreClient: any MobileProStoreClient = StubMobileProStoreClient(),
-    sharedEntitlementMirror: MobileProEntitlementMirror = .disabled
+    sharedEntitlementMirror: MobileProEntitlementMirror = .disabled,
+    sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror = .disabled
   ) -> MobileAppEnvironment {
     MobileAppEnvironment(
       store: store,
@@ -149,6 +158,7 @@ struct MobileAppEnvironment: Sendable {
       resourceChecker: resourceChecker,
       proStoreClient: proStoreClient,
       sharedEntitlementMirror: sharedEntitlementMirror,
+      sharedExtensionStateMirror: sharedExtensionStateMirror,
       usesStubBackendByDefault: true,
       syncGlobalLanguageMode: false
     )
