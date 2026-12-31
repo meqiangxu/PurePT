@@ -625,6 +625,7 @@ public enum MultiServerImportCoordinator: Sendable {
           ptSafeStatus: ptSafeStatus,
           identityStatus: identityStatus,
           baselineIdentity: probe.baselineIdentity,
+          reviewedIdentity: probe.identitySnapshot,
           warnings: [],
           disposition: .excludedByUser,
           requiresReviewAcknowledgement: false,
@@ -799,6 +800,7 @@ public enum MultiServerImportCoordinator: Sendable {
         ptSafeStatus: ptSafeStatus,
         identityStatus: identityStatus,
         baselineIdentity: probe.baselineIdentity,
+        reviewedIdentity: probe.identitySnapshot,
         warnings: warnings,
         disposition: disposition,
         requiresReviewAcknowledgement: requiresReview,
@@ -1044,6 +1046,21 @@ public enum MultiServerImportCoordinator: Sendable {
     )
 
     // Independent live identity verification and qBittorrent v2 duplicate check (fail closed).
+    let expectedIdentities = expectedIdentities(for: target)
+    let wasVerified = targetWasVerified(target)
+    if wasVerified && expectedIdentities.isEmpty {
+      return MultiServerImportTargetOutcome(
+        serverID: target.serverID,
+        serverName: live.profile.name,
+        displayAddress: live.profile.activeDisplayAddress,
+        recordID: nil,
+        status: .failed,
+        failureCategory: .unverifiedTarget,
+        redactedMessage: L10n.string("Could not capture daemon identity during preflight."),
+        submissionAttemptCount: 0
+      )
+    }
+    let needsIdentityVerification = !expectedIdentities.isEmpty
     var verifiedSession: SessionConfig?
     let canonicalHashes = source.canonicalInfoHashes
     if let qbBackend = backend as? QBittorrentBackend,
@@ -1051,7 +1068,7 @@ public enum MultiServerImportCoordinator: Sendable {
       canonicalHashes.contains(where: { $0.count == 64 })
     {
       let alternateHash = canonicalHashes.dropFirst().first
-      let needsIdentityFetch = target.baselineIdentity != nil && live.identitySnapshot == nil
+      let needsIdentityFetch = needsIdentityVerification && live.identitySnapshot == nil
       let inventoryResult: QBittorrentBackend.ImportInventoryResult
       do {
         if needsIdentityFetch {
@@ -1104,7 +1121,7 @@ public enum MultiServerImportCoordinator: Sendable {
         duplicateMatch = match
       }
 
-      if let baseline = target.baselineIdentity {
+      if needsIdentityVerification {
         let liveIdentity: ServerIdentitySnapshot
         if let provided = live.identitySnapshot {
           liveIdentity = provided
@@ -1126,9 +1143,10 @@ public enum MultiServerImportCoordinator: Sendable {
             submissionAttemptCount: 0
           )
         }
-        if case .mismatch(let reason, _) = ServerIdentityVerifier.compare(
-          baseline: baseline,
-          candidate: liveIdentity
+        if let failure = verifyLiveIdentity(
+          target: target,
+          expectedIdentities: expectedIdentities,
+          liveIdentity: liveIdentity
         ) {
           return MultiServerImportTargetOutcome(
             serverID: target.serverID,
@@ -1136,8 +1154,8 @@ public enum MultiServerImportCoordinator: Sendable {
             displayAddress: live.profile.activeDisplayAddress,
             recordID: nil,
             status: .failed,
-            failureCategory: .staleTarget,
-            redactedMessage: L10n.format("Target identity mismatch: %@", reason),
+            failureCategory: failure.category,
+            redactedMessage: failure.message,
             submissionAttemptCount: 0
           )
         }
@@ -1161,7 +1179,7 @@ public enum MultiServerImportCoordinator: Sendable {
           submissionAttemptCount: 0
         )
       }
-    } else if let baseline = target.baselineIdentity {
+    } else if needsIdentityVerification {
       do {
         let liveIdentity: ServerIdentitySnapshot
         if let provided = live.identitySnapshot {
@@ -1188,9 +1206,10 @@ public enum MultiServerImportCoordinator: Sendable {
             summaries: summaries
           )
         }
-        if case .mismatch(let reason, _) = ServerIdentityVerifier.compare(
-          baseline: baseline,
-          candidate: liveIdentity
+        if let failure = verifyLiveIdentity(
+          target: target,
+          expectedIdentities: expectedIdentities,
+          liveIdentity: liveIdentity
         ) {
           return MultiServerImportTargetOutcome(
             serverID: target.serverID,
@@ -1198,8 +1217,8 @@ public enum MultiServerImportCoordinator: Sendable {
             displayAddress: live.profile.activeDisplayAddress,
             recordID: nil,
             status: .failed,
-            failureCategory: .staleTarget,
-            redactedMessage: L10n.format("Target identity mismatch: %@", reason),
+            failureCategory: failure.category,
+            redactedMessage: failure.message,
             submissionAttemptCount: 0
           )
         }
@@ -1629,6 +1648,78 @@ public enum MultiServerImportCoordinator: Sendable {
       wasDuplicate: false,
       submissionAttemptCount: 1
     )
+  }
+
+  private static func expectedIdentities(
+    for target: MultiServerImportTargetReview
+  ) -> [ServerIdentitySnapshot] {
+    var result: [ServerIdentitySnapshot] = []
+    if let baseline = target.baselineIdentity {
+      result.append(baseline)
+    }
+    if let reviewed = target.reviewedIdentity, reviewed != target.baselineIdentity {
+      result.append(reviewed)
+    }
+    return result
+  }
+
+  private static func targetWasVerified(_ target: MultiServerImportTargetReview) -> Bool {
+    if case .verified = target.identityStatus {
+      return true
+    }
+    return false
+  }
+
+  private static func verifyLiveIdentity(
+    target: MultiServerImportTargetReview,
+    expectedIdentities: [ServerIdentitySnapshot],
+    liveIdentity: ServerIdentitySnapshot
+  ) -> (category: BatchFailureCategory, message: String)? {
+    let wasVerified = targetWasVerified(target)
+    if expectedIdentities.isEmpty {
+      if wasVerified {
+        return (
+          .unverifiedTarget,
+          L10n.string("Could not capture daemon identity during preflight.")
+        )
+      }
+      return nil
+    }
+    for expected in expectedIdentities {
+      switch ServerIdentityVerifier.compare(baseline: expected, candidate: liveIdentity) {
+      case .match:
+        continue
+      case .mismatch(let reason, _):
+        return (.staleTarget, L10n.format("Target identity mismatch: %@", reason))
+      case .uncertain(let reason):
+        if wasVerified {
+          return (.unverifiedTarget, L10n.format("Target identity unverified: %@", reason))
+        }
+        // Reject new uncertainty introduced between review and execution (such as an empty
+        // daemon reporting torrents or changing directory/version), while preserving unchanged
+        // empty servers and already-acknowledged baseline uncertainties when a distinct
+        // reviewed snapshot was captured.
+        let matchesReviewedUncertainty: Bool
+        if expected == target.baselineIdentity,
+          expected != target.reviewedIdentity,
+          case .uncertain(let reviewedReason) = target.identityStatus,
+          reviewedReason == reason
+        {
+          matchesReviewedUncertainty = true
+        } else {
+          matchesReviewedUncertainty = false
+        }
+        let driftedFromEmpty =
+          expected.torrentCount == 0
+          && (liveIdentity.torrentCount > 0
+            || expected.downloadDir != liveIdentity.downloadDir
+            || expected.daemonVersion != liveIdentity.daemonVersion)
+        if !matchesReviewedUncertainty && driftedFromEmpty {
+          return (.staleTarget, L10n.format("Target identity unverified: %@", reason))
+        }
+      }
+    }
+    return nil
   }
 
   private static func ptSafeBlockedMessage(unsafeProtocols: [String]) -> String {
