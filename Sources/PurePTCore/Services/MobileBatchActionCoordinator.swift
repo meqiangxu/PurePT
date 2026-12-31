@@ -29,7 +29,7 @@ public struct MobileBatchTarget: Identifiable, Hashable, Equatable, Sendable {
     self.torrentID = torrentID
     let safe = SensitiveTextRedactor.redactTorrentSourceName(name, isTransferTitle: true)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    self.redactedName = safe.isEmpty ? torrentID.rawValue : safe
+    self.redactedName = safe.isEmpty ? L10n.string("Untitled Torrent") : safe
     self.observedStatus = observedStatus
   }
 }
@@ -118,6 +118,8 @@ public enum MobileBatchBlockReason: Equatable, Hashable, Sendable {
   case taskMissing
   /// Task identity is noncanonical or no longer matches the reviewed transfer.
   case unverifiedTarget
+  /// Live task title no longer matches the transfer selected by the user.
+  case targetChanged(previousName: String)
   /// Required server inventory could not be retrieved.
   case inventoryUnavailable(message: String)
 
@@ -128,7 +130,8 @@ public enum MobileBatchBlockReason: Equatable, Hashable, Sendable {
       return true
     case .hitAndRunProtected, .hitAndRunRemovalWarning, .crossSeedCollision,
       .siblingHitAndRunProtected, .incompleteCollisionCheck, .ptSafeModeBlocked,
-      .serverMissing, .serverChanged, .credentialUnavailable, .taskMissing, .unverifiedTarget:
+      .serverMissing, .serverChanged, .credentialUnavailable, .taskMissing, .unverifiedTarget,
+      .targetChanged:
       return false
     }
   }
@@ -182,6 +185,12 @@ public enum MobileBatchBlockReason: Equatable, Hashable, Sendable {
       return L10n.string("Task is no longer on the server.")
     case .unverifiedTarget:
       return L10n.string("Task identifier could not be verified safely.")
+    case .targetChanged(let previousName):
+      let safePrevious = SensitiveTextRedactor.redactSensitiveText(previousName)
+      return L10n.format(
+        "Task changed since selection (was \"%@\"). Refresh and select it again before confirming.",
+        safePrevious
+      )
     case .inventoryUnavailable(let message):
       return message.isEmpty
         ? L10n.string("Could not read server inventory.")
@@ -266,6 +275,7 @@ public struct MobileBatchServerPreview: Identifiable, Equatable, Sendable {
   public let items: [MobileBatchPreviewItem]
 
   fileprivate var reviewedScope: TransferActionSafetyReport.ReviewedScope?
+  fileprivate var selectionTargets: [ScopedTorrentID: MobileBatchTarget] = [:]
 
   /// Eligible items scheduled for live re-verification and dispatch.
   public var eligibleItems: [MobileBatchPreviewItem] {
@@ -912,12 +922,18 @@ public final class MobileBatchActionCoordinator {
       return lhs.serverID.uuidString < rhs.serverID.uuidString
     }
 
-    // Preserve selection order while retaining only the server-redacted display names.
-    let reviewedTargets = Dictionary(
-      uniqueKeysWithValues: orderedGroups.flatMap { $0.items.map { ($0.id, $0.target) } })
+    // Preserve selection order and original redacted selection titles so switching modes
+    // or rechecking cannot silently rebase a changed target onto a replacement title.
+    let redactedSelectionTargets = Dictionary(
+      uniqueKeysWithValues: orderedGroups.flatMap { group in
+        group.items.map { item in
+          (item.id, group.selectionTargets[item.id] ?? item.target)
+        }
+      }
+    )
     return MobileBatchPreview(
       action: action,
-      originalTargets: targets.compactMap { reviewedTargets[$0.id] },
+      originalTargets: targets.compactMap { redactedSelectionTargets[$0.id] },
       isRetryPreview: isRetryPreview,
       serverGroups: orderedGroups,
       evaluatedAt: clock()
@@ -1027,25 +1043,68 @@ public final class MobileBatchActionCoordinator {
     )
 
     // Probes exclude the selected IDs from sibling checks. Each pass removes at least
-    // one blocked task, so the final probe covers precisely the eligible deletion set.
+    // one blocked or changed task, so the final probe covers precisely the eligible deletion set.
+    let targetsByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.torrentID, $0) })
     var reviewed = report
     var reportItemsByID = Dictionary(uniqueKeysWithValues: report.items.map { ($0.id, $0) })
     var siblingNamesByID = makeSiblingNamesByID(from: report)
+    var liveTargetsByID: [TorrentID: MobileBatchTarget] = [:]
+    var changedTargetPreviousNames: [TorrentID: String] = [:]
+
+    func inspectReviewedItems(
+      _ currentReport: TransferActionSafetyReport,
+      baseline: TransferActionSafetyReport?
+    ) {
+      for item in currentReport.items where !nonCanonicalSet.contains(item.id) {
+        guard let target = targetsByID[item.id] else { continue }
+        let isMissingOrUnavailable =
+          item.restrictions.contains(.taskMissing)
+          || item.restrictions.contains(.inventoryUnavailable)
+        guard !isMissingOrUnavailable,
+          let liveRedactedName = currentReport.batchDisplayName(for: item.id, secrets: secrets)
+        else { continue }
+        let liveTarget = MobileBatchTarget(
+          serverID: target.serverID,
+          torrentID: target.torrentID,
+          name: liveRedactedName,
+          observedStatus: target.observedStatus
+        )
+        liveTargetsByID[item.id] = liveTarget
+        let payloadChanged =
+          baseline.map { !$0.reviewedScope.matches(item.id, in: currentReport) } ?? false
+        if liveTarget.redactedName != target.redactedName || payloadChanged {
+          changedTargetPreviousNames[item.id] = target.redactedName
+        }
+      }
+    }
+
+    inspectReviewedItems(report, baseline: nil)
+
     while action.deletesLocalData, !Task.isCancelled {
-      let eligible = reviewed.eligibleItems.map(\.id)
+      let eligible = reviewed.eligibleItems.map(\.id).filter {
+        changedTargetPreviousNames[$0] == nil
+      }
       guard !eligible.isEmpty, eligible.count < reviewed.items.count else { break }
-      reviewed = await safetyGuard.prepareTransferAction(
+      let nextReviewed = await safetyGuard.prepareTransferAction(
         targetIDs: eligible, action: action.protectedTransferAction,
         entryPoint: .batchAction, using: backend, timeout: timeout, now: now())
+      inspectReviewedItems(nextReviewed, baseline: reviewed)
+      reviewed = nextReviewed
       for item in reviewed.items { reportItemsByID[item.id] = item }
       siblingNamesByID.merge(makeSiblingNamesByID(from: reviewed)) { _, new in new }
     }
-    let allInventoryUnavailable = report.items.allSatisfy {
-      $0.restrictions.contains(.inventoryUnavailable)
-    }
+    let initialInventoryUnavailable =
+      !report.items.isEmpty
+      && report.items.allSatisfy { $0.restrictions.contains(.inventoryUnavailable) }
+    let latestInventoryUnavailable =
+      !reviewed.items.isEmpty
+      && reviewed.items.allSatisfy { $0.restrictions.contains(.inventoryUnavailable) }
+    let allInventoryUnavailable = initialInventoryUnavailable || latestInventoryUnavailable
     let serverMessage: String?
-    if allInventoryUnavailable {
+    if initialInventoryUnavailable {
       serverMessage = report.items.first?.explanation
+    } else if latestInventoryUnavailable {
+      serverMessage = reviewed.items.first?.explanation
     } else if reviewed.collisionProbeDidFail {
       serverMessage = L10n.string(
         "Cross-seed collision verification was incomplete. Deleting remote data is blocked."
@@ -1061,14 +1120,23 @@ public final class MobileBatchActionCoordinator {
       guard let item = reportItemsByID[target.torrentID] else {
         return MobileBatchPreviewItem(target: target, disposition: .blocked(.taskMissing))
       }
+      let displayTarget = liveTargetsByID[target.torrentID] ?? target
       let (disposition, reasons) = mapDispositionAndReasons(
         from: item,
         siblingNamesByID: siblingNamesByID,
         secrets: secrets,
         allInventoryUnavailable: allInventoryUnavailable
       )
+      if let previousName = changedTargetPreviousNames[target.torrentID] {
+        let changedReason = MobileBatchBlockReason.targetChanged(previousName: previousName)
+        return MobileBatchPreviewItem(
+          target: displayTarget,
+          disposition: .blocked(changedReason),
+          blockReasons: [changedReason] + reasons
+        )
+      }
       return MobileBatchPreviewItem(
-        target: target,
+        target: displayTarget,
         disposition: disposition,
         blockReasons: reasons
       )
@@ -1086,6 +1154,9 @@ public final class MobileBatchActionCoordinator {
       items: previewItems
     )
     preview.reviewedScope = reviewed.reviewedScope
+    preview.selectionTargets = Dictionary(
+      uniqueKeysWithValues: targets.map { ($0.scopedID, $0) }
+    )
     return preview
   }
 
@@ -1206,7 +1277,11 @@ public final class MobileBatchActionCoordinator {
         )
       case .blocked(let reason):
         let allReasons = item.blockReasons.isEmpty ? [reason] : item.blockReasons
-        if allReasons.contains(where: \.isRetryableOutage) {
+        let hasTargetChanged = allReasons.contains {
+          if case .targetChanged = $0 { return true }
+          return false
+        }
+        if !hasTargetChanged && allReasons.contains(where: \.isRetryableOutage) {
           let combined = allReasons.map(\.localizedDescription).joined(separator: " ")
           outcomesByID[item.id] = MobileBatchItemOutcome(
             target: item.target,
