@@ -675,6 +675,34 @@ public enum MultiServerImportTargetDisposition: Equatable, Sendable {
   }
 }
 
+/// Controls how a target server resolves its category in multi-server import review.
+public enum MultiServerImportCategoryOverride: Equatable, Sendable {
+  /// Inherit the default category from the review configuration.
+  case inherit
+  /// Explicitly clear any inherited category for this target.
+  case clear
+  /// Override with an explicit category name for this target.
+  case set(String)
+
+  /// Resolves the requested category against an optional inherited default category.
+  public func resolvedCategory(defaultCategory: String?) -> String? {
+    switch self {
+    case .inherit:
+      return Self.nonBlank(defaultCategory)
+    case .clear:
+      return nil
+    case .set(let rawCategory):
+      return Self.nonBlank(rawCategory)
+    }
+  }
+
+  private static func nonBlank(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+}
+
 /// Editable per-server choices maintained while reviewing a multi-server import.
 public struct MultiServerImportTargetDraft: Identifiable, Equatable, Sendable {
   /// Owning server profile ID.
@@ -683,8 +711,8 @@ public struct MultiServerImportTargetDraft: Identifiable, Equatable, Sendable {
   public var isIncluded: Bool
   /// Optional explicit download directory override for this server.
   public var downloadDirOverride: String?
-  /// Optional explicit category override for this server.
-  public var categoryOverride: String?
+  /// Explicit category resolution mode for this server.
+  public var categoryOverride: MultiServerImportCategoryOverride
   /// Optional explicit label list override for this server (`nil` inherits source/profile labels).
   public var labelsOverride: [String]?
   /// Proposed paused state override (`nil` applies default: first target inherits, extras paused).
@@ -700,7 +728,7 @@ public struct MultiServerImportTargetDraft: Identifiable, Equatable, Sendable {
     serverID: UUID,
     isIncluded: Bool = true,
     downloadDirOverride: String? = nil,
-    categoryOverride: String? = nil,
+    categoryOverride: MultiServerImportCategoryOverride = .inherit,
     labelsOverride: [String]? = nil,
     pausedOverride: Bool? = nil,
     acknowledgedWarnings: Set<MultiServerImportWarning> = []

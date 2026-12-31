@@ -438,7 +438,7 @@ public enum MultiServerImportCoordinator: Sendable {
         rawNonBlank(draft.downloadDirOverride) ?? rawNonBlank(config.defaultDownloadDir)
       let requestedCategory =
         profile.capabilities.supportsCategories
-        ? (rawNonBlank(draft.categoryOverride) ?? rawNonBlank(config.defaultCategory))
+        ? draft.categoryOverride.resolvedCategory(defaultCategory: config.defaultCategory)
         : nil
       let requestedLabels = draft.labelsOverride ?? config.defaultLabels
 
@@ -556,8 +556,9 @@ public enum MultiServerImportCoordinator: Sendable {
       let plan = decision?.plan
 
       let supportsCategories = profile.capabilities.supportsCategories
-      let requestedCategory =
-        rawNonBlank(draft.categoryOverride) ?? rawNonBlank(config.defaultCategory)
+      let requestedCategory = draft.categoryOverride.resolvedCategory(
+        defaultCategory: config.defaultCategory
+      )
       let effectiveCategory = supportsCategories ? (plan?.category ?? requestedCategory) : nil
       let effectiveLabels =
         probe.supportsLabels
