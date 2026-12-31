@@ -829,6 +829,7 @@ public enum MultiServerImportCoordinator: Sendable {
 
     var attemptedServerIDs = Set<UUID>()
     var attemptedEndpointKeys = Set<String>()
+    var loggingFailed = false
 
     for target in plan.targets {
       switch target.disposition {
@@ -902,6 +903,22 @@ public enum MultiServerImportCoordinator: Sendable {
         break
       }
 
+      if loggingFailed {
+        outcomes.append(
+          MultiServerImportTargetOutcome(
+            serverID: target.serverID,
+            serverName: target.serverName,
+            displayAddress: target.displayAddress,
+            recordID: nil,
+            status: .failed,
+            failureCategory: .loggingFailed,
+            redactedMessage: L10n.string("Could not record outcome locally"),
+            submissionAttemptCount: 0
+          )
+        )
+        continue
+      }
+
       if Task.isCancelled {
         outcomes.append(
           MultiServerImportTargetOutcome(
@@ -945,6 +962,9 @@ public enum MultiServerImportCoordinator: Sendable {
         dependencies: dependencies
       )
       outcomes.append(outcome)
+      if outcome.failureCategory == .loggingFailed {
+        loggingFailed = true
+      }
     }
 
     let finishedAt = dependencies.nowProvider()
@@ -1375,12 +1395,24 @@ public enum MultiServerImportCoordinator: Sendable {
         resolvedTorrentID: nil,
         now: dependencies.nowProvider()
       )
+      if !logged {
+        // Best-effort secondary write so transient failures do not strand unsent rows in requested.
+        _ = updateLogItem(
+          store: dependencies.logStore,
+          recordID: record.id,
+          itemID: intentItem.id,
+          status: .failed,
+          failureCategory: .loggingFailed,
+          resolvedTorrentID: nil,
+          now: dependencies.nowProvider()
+        )
+      }
       return MultiServerImportTargetOutcome(
         serverID: target.serverID,
         serverName: live.profile.name,
         displayAddress: live.profile.activeDisplayAddress,
         recordID: record.id,
-        status: logged ? status : .unknown,
+        status: logged ? status : .failed,
         failureCategory: logged ? category : .loggingFailed,
         redactedMessage: detail,
         submissionAttemptCount: 0
@@ -1469,12 +1501,23 @@ public enum MultiServerImportCoordinator: Sendable {
           resolvedTorrentID: nil,
           now: dependencies.nowProvider()
         )
+        if !logged {
+          _ = updateLogItem(
+            store: dependencies.logStore,
+            recordID: record.id,
+            itemID: intentItem.id,
+            status: .failed,
+            failureCategory: .loggingFailed,
+            resolvedTorrentID: nil,
+            now: dependencies.nowProvider()
+          )
+        }
         return MultiServerImportTargetOutcome(
           serverID: target.serverID,
           serverName: live.profile.name,
           displayAddress: live.profile.activeDisplayAddress,
           recordID: record.id,
-          status: logged ? .failed : .unknown,
+          status: .failed,
           failureCategory: logged ? .ptSafeBlocked : .loggingFailed,
           redactedMessage: ptSafeBlockedMessage(unsafeProtocols: unsafeProtocols),
           submissionAttemptCount: 0
