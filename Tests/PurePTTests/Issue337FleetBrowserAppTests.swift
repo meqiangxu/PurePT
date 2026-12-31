@@ -996,12 +996,334 @@ struct Issue337FleetBrowserAppTests {
     #expect(coordinator.rows.map(\.summary.name) == ["Beta-Final"])
   }
 
+  @Test(
+    "Issue #543: gated name-sorted refilter reconciles rate patch values without losing query")
+  @MainActor
+  func gatedNameRefilterPreservesRatePatchAndQuery() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue543.namepatch")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Alpha",
+      betaName: "Beta",
+      alphaRateDown: 10,
+      alphaRateUp: 5,
+      betaRateDown: 20,
+      betaRateUp: 10,
+      betaPercentDone: 0.5,
+      betaPeersConnected: 3
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: .defaultFilter,
+      runner: { _, filter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+      }
+    )
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let filter = FleetBrowserFilter(query: "Beta", sortColumn: .name, sortAscending: true)
+    let refilterGate = AsyncGate()
+
+    let refilterTask = Task {
+      await coordinator.refilter(
+        filter: filter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, activeFilter in
+          await refilterGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: activeFilter)
+        }
+      )
+    }
+    await refilterGate.waitUntilEntered()
+
+    let patch = [
+      FleetBrowserRatePatch(
+        rowID: betaID,
+        rateDownload: 900,
+        rateUpload: 400,
+        percentDone: 0.75,
+        peersConnected: 12
+      )
+    ]
+    coordinator.applyRatePatches(patch, filter: filter, freezeSortOrder: false)
+    let patchCountAfterFirst = coordinator.ratePatchCountForTesting
+    #expect(patchCountAfterFirst == 1)
+
+    await refilterGate.open()
+    await refilterTask.value
+
+    // Query membership must apply AND fresh patched values must survive the delayed refilter.
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta"])
+    let betaRow = try #require(coordinator.rows.first)
+    #expect(betaRow.summary.rateDownload == 900)
+    #expect(betaRow.summary.rateUpload == 400)
+    #expect(betaRow.summary.percentDone == 0.75)
+    #expect(betaRow.summary.peersConnected == 12)
+    #expect(coordinator.filterCountForTesting == 1)
+
+    // Repeating the identical patch is a no-op and preserves fresh row values.
+    coordinator.applyRatePatches(patch, filter: filter, freezeSortOrder: false)
+    #expect(coordinator.ratePatchCountForTesting == patchCountAfterFirst)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta"])
+    let betaAfterRepeat = try #require(coordinator.rows.first)
+    #expect(betaAfterRepeat.summary.rateDownload == 900)
+    #expect(betaAfterRepeat.summary.rateUpload == 400)
+    #expect(betaAfterRepeat.summary.percentDone == 0.75)
+    #expect(betaAfterRepeat.summary.peersConnected == 12)
+  }
+
+  @Test(
+    "Issue #543: gated Active-filter refilter keeps patched membership and values on small table")
+  @MainActor
+  func gatedActiveRefilterDoesNotRestoreStaleMembership() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue543.activepatch")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Alpha",
+      betaName: "Beta",
+      alphaRateDown: 0,
+      alphaRateUp: 0,
+      betaRateDown: 100,
+      betaRateUp: 50,
+      betaPercentDone: 0.4,
+      betaPeersConnected: 5
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let activeFilter = FleetBrowserFilter(activity: .active, sortColumn: .name)
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: activeFilter,
+      runner: { _, filter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let refilterGate = AsyncGate()
+
+    let refilterTask = Task {
+      await coordinator.refilter(
+        filter: activeFilter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, filter in
+          await refilterGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: filter)
+        }
+      )
+    }
+    await refilterGate.waitUntilEntered()
+
+    // Swap active membership: Alpha becomes active, Beta becomes idle.
+    let swapPatches = [
+      FleetBrowserRatePatch(
+        rowID: alphaID,
+        rateDownload: 500,
+        rateUpload: 250,
+        percentDone: 0.25,
+        peersConnected: 8
+      ),
+      FleetBrowserRatePatch(
+        rowID: betaID,
+        rateDownload: 0,
+        rateUpload: 0,
+        percentDone: 0.4,
+        peersConnected: 1
+      ),
+    ]
+    coordinator.applyRatePatches(swapPatches, filter: activeFilter, freezeSortOrder: false)
+    let patchCountAfterSwap = coordinator.ratePatchCountForTesting
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha"])
+
+    await refilterGate.open()
+    await refilterTask.value
+
+    // Obsolete membership ("Beta") must NOT be restored; Alpha retains its patched values.
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha"])
+    let alphaRow = try #require(coordinator.rows.first)
+    #expect(alphaRow.summary.rateDownload == 500)
+    #expect(alphaRow.summary.rateUpload == 250)
+    #expect(alphaRow.summary.percentDone == 0.25)
+    #expect(alphaRow.summary.peersConnected == 8)
+    #expect(coordinator.visibleRow(for: betaID) == nil)
+    #expect(coordinator.visibleRow(for: alphaID)?.summary.rateDownload == 500)
+
+    // Repeating the same patches is a no-op and preserves membership and values.
+    coordinator.applyRatePatches(swapPatches, filter: activeFilter, freezeSortOrder: false)
+    #expect(coordinator.ratePatchCountForTesting == patchCountAfterSwap)
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha"])
+    let alphaAfterRepeat = try #require(coordinator.rows.first)
+    #expect(alphaAfterRepeat.summary.rateDownload == 500)
+    #expect(alphaAfterRepeat.summary.rateUpload == 250)
+    #expect(alphaAfterRepeat.summary.percentDone == 0.25)
+    #expect(alphaAfterRepeat.summary.peersConnected == 8)
+  }
+
+  @Test("Issue #543: gated speed-sorted refilter keeps patched sort order and values")
+  @MainActor
+  func gatedVolatileSortRefilterKeepsPatchedOrder() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue543.sortpatch")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Alpha",
+      betaName: "Beta",
+      alphaRateDown: 100,
+      betaRateDown: 200
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let sortFilter = FleetBrowserFilter(sortColumn: .downloadSpeed, sortAscending: false)
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: sortFilter,
+      runner: { _, filter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+      }
+    )
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta", "Alpha"])
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let refilterGate = AsyncGate()
+
+    let refilterTask = Task {
+      await coordinator.refilter(
+        filter: sortFilter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, filter in
+          await refilterGate.wait()
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: filter)
+        }
+      )
+    }
+    await refilterGate.waitUntilEntered()
+
+    let patch = [FleetBrowserRatePatch(rowID: alphaID, rateDownload: 800, rateUpload: 100)]
+    coordinator.applyRatePatches(patch, filter: sortFilter, freezeSortOrder: false)
+    let patchCount = coordinator.ratePatchCountForTesting
+    await refilterGate.open()
+    await refilterTask.value
+
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+    #expect(coordinator.rows.first?.summary.rateDownload == 800)
+    #expect(coordinator.rows.first?.summary.rateUpload == 100)
+
+    coordinator.applyRatePatches(patch, filter: sortFilter, freezeSortOrder: false)
+    #expect(coordinator.ratePatchCountForTesting == patchCount)
+    #expect(coordinator.rows.map(\.summary.name) == ["Alpha", "Beta"])
+    #expect(coordinator.rows.first?.summary.rateDownload == 800)
+  }
+
+  @Test(
+    "Issue #543: rapid rate patches exceeding rerun cap still converge for small Active filter")
+  @MainActor
+  func rapidRatePatchesConvergeAfterCap() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(scope: "issue543.rapidcap")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let (state, _, ds) = try makeTwoRowBrowserFixture(
+      defaults: defaults,
+      alphaName: "Alpha",
+      betaName: "Beta",
+      alphaRateDown: 100,
+      betaRateDown: 0
+    )
+    let now = Date()
+    let key = FleetBrowserDatasetKey.current(in: state, now: now)
+    let coordinator = FleetBrowserCoordinator()
+    let activeFilter = FleetBrowserFilter(activity: .active, sortColumn: .name)
+
+    await coordinator.rebuild(
+      key: key,
+      makeInput: { state.makeFleetBrowserBuildInput(now: now) },
+      filter: activeFilter,
+      runner: { _, filter in
+        (ds, FleetBrowserEngine.filterAndSort(dataset: ds, filter: filter) ?? [], nil)
+      }
+    )
+
+    let alphaID = try #require(ds.rows.first { $0.summary.name == "Alpha" }?.id)
+    let betaID = try #require(ds.rows.first { $0.summary.name == "Beta" }?.id)
+    let stepGates = (0..<4).map { _ in AsyncGate() }
+    let recorder = FilterCallRecorder()
+
+    let refilterTask = Task {
+      await coordinator.refilter(
+        filter: activeFilter,
+        debounceNanoseconds: 0,
+        runner: { capturedDataset, filter in
+          let attempt = await recorder.record(filter)
+          if attempt <= stepGates.count {
+            await stepGates[attempt - 1].wait()
+          }
+          return FleetBrowserEngine.filterAndSort(dataset: capturedDataset, filter: filter)
+        }
+      )
+    }
+
+    // Apply four alternating patches (initial attempt + 3 reruns) to exhaust the cap.
+    let finalPatches = [
+      FleetBrowserRatePatch(rowID: alphaID, rateDownload: 0, rateUpload: 0),
+      FleetBrowserRatePatch(rowID: betaID, rateDownload: 444, rateUpload: 222),
+    ]
+    for step in 0..<4 {
+      await stepGates[step].waitUntilEntered()
+      let alphaActive = step % 2 == 1
+      let patches =
+        step == 3
+        ? finalPatches
+        : [
+          FleetBrowserRatePatch(
+            rowID: alphaID, rateDownload: alphaActive ? 101 + Int64(step) : 0, rateUpload: 0),
+          FleetBrowserRatePatch(
+            rowID: betaID, rateDownload: alphaActive ? 0 : 200 + Int64(step), rateUpload: 0),
+        ]
+      coordinator.applyRatePatches(patches, filter: activeFilter, freezeSortOrder: false)
+      await stepGates[step].open()
+    }
+    await refilterTask.value
+
+    #expect(await recorder.queries().count == 4)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta"])
+    #expect(coordinator.rows.first?.summary.rateDownload == 444)
+    #expect(coordinator.rows.first?.summary.rateUpload == 222)
+
+    let patchCount = coordinator.ratePatchCountForTesting
+    coordinator.applyRatePatches(finalPatches, filter: activeFilter, freezeSortOrder: false)
+    #expect(coordinator.ratePatchCountForTesting == patchCount)
+    #expect(coordinator.rows.map(\.summary.name) == ["Beta"])
+    #expect(coordinator.rows.first?.summary.rateDownload == 444)
+  }
+
   @MainActor
   private func makeTwoRowBrowserFixture(
     defaults: UserDefaults,
     alphaName: String,
     betaName: String,
-    betaHasError: Bool = false
+    betaHasError: Bool = false,
+    alphaRateDown: Int64 = 0,
+    alphaRateUp: Int64 = 0,
+    betaRateDown: Int64 = 0,
+    betaRateUp: Int64 = 0,
+    betaPercentDone: Double = 1.0,
+    betaPeersConnected: Int? = nil
   ) throws -> (AppState, ServerProfile, FleetBrowserDataset) {
     let server = ServerProfile(name: "Main", host: "127.0.0.1", port: 9091)
     let state = AppState(
@@ -1039,19 +1361,20 @@ struct Issue337FleetBrowserAppTests {
                 status: .seed,
                 percentDone: 1.0,
                 totalSize: 100,
-                rateDownload: 0,
-                rateUpload: 0,
+                rateDownload: alphaRateDown,
+                rateUpload: alphaRateUp,
                 hasError: false
               ),
               FleetTorrentSummary(
                 id: hashB,
                 name: betaName,
                 status: .seed,
-                percentDone: 1.0,
+                percentDone: betaPercentDone,
                 totalSize: 200,
-                rateDownload: 0,
-                rateUpload: 0,
-                hasError: betaHasError
+                rateDownload: betaRateDown,
+                rateUpload: betaRateUp,
+                hasError: betaHasError,
+                peersConnected: betaPeersConnected
               ),
             ]
           ),
