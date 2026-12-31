@@ -25873,6 +25873,28 @@
         }
       }
     },
+    "Loading transfers from %@...": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading transfers from %@..."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando transferencias de %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在从 %@ 加载传输…"
+          }
+        }
+      }
+    },
     "Loading transfers...": {
       "localizations": {
         "en": {
@@ -60633,6 +60655,28 @@
         }
       }
     },
+    "%@ is currently offline.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is currently offline."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ está desconectado en este momento."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 当前处于离线状态。"
+          }
+        }
+      }
+    },
     "%@ is offline": {
       "localizations": {
         "en": {
@@ -61093,6 +61137,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有符合当前筛选或搜索条件的传输任务（所有服务器共 %lld 个）。"
+          }
+        }
+      }
+    },
+    "No transfers match the active filter or search (%lld total on %@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No transfers match the active filter or search (%lld total on %@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguna transferencia coincide con el filtro o la búsqueda actual (%lld en total en %@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有符合当前筛选或搜索条件的传输任务（%2$@ 共 %1$lld 个）。"
+          }
+        }
+      }
+    },
+    "No transfers were reported by %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No transfers were reported by %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no informó transferencias."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 当前没有传输任务。"
           }
         }
       }
