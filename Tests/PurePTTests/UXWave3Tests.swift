@@ -787,5 +787,119 @@ struct UXWave3Tests {
         didRequestClearStoredPassword: false
       )
     )
+
+    #expect(
+      ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: saved,
+        saved: saved,
+        portText: "9091",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: false,
+        didRequestClearStoredPassword: false,
+        hasPendingRestoredPasswordConfirmation: true
+      )
+    )
+  }
+
+  @Test("ServerProfilePasswordDraftState tracks explicit same-value reentry safely")
+  func serverProfilePasswordDraftStateHelpers() {
+    var passwordDraft = ServerProfilePasswordDraftState()
+    passwordDraft.load(password: "pw")
+
+    #expect(!passwordDraft.hasPasswordEdit(draftPassword: "pw"))
+    #expect(
+      !passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: "pw",
+        hasPendingRestoredPasswordReentry: true
+      )
+    )
+
+    // Non-pending same-value edit does not latch confirmation or block external updates.
+    passwordDraft.recordEdit(newValue: "pw", hasPendingRestoredPasswordReentry: false)
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
+    #expect(!passwordDraft.hasPasswordEdit(draftPassword: "pw"))
+
+    let draft = ServerProfile(name: "NAS", host: "nas.example", port: 9091, password: "pw")
+    var saved = draft
+    saved.password = "concurrent-pw"
+    #expect(
+      ServerProfileDraftPolicy.syncExternalPaths(
+        into: draft,
+        from: saved,
+        originalPassword: passwordDraft.originalPassword,
+        clearRequested: passwordDraft.didRequestClearStoredPassword,
+        passwordEdited: passwordDraft.hasPasswordEdit(draftPassword: draft.password)
+      ).password == "concurrent-pw"
+    )
+
+    // Pending same-value edit confirms reentry and preserves the draft password.
+    passwordDraft.recordEdit(newValue: "pw", hasPendingRestoredPasswordReentry: true)
+    #expect(passwordDraft.didConfirmPendingReentryEdit)
+    #expect(passwordDraft.hasPasswordEdit(draftPassword: "pw"))
+    #expect(
+      passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: "pw",
+        hasPendingRestoredPasswordReentry: true
+      )
+    )
+    #expect(
+      !passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: "pw",
+        hasPendingRestoredPasswordReentry: false
+      )
+    )
+    #expect(
+      ServerProfileDraftPolicy.syncExternalPaths(
+        into: draft,
+        from: saved,
+        originalPassword: passwordDraft.originalPassword,
+        clearRequested: passwordDraft.didRequestClearStoredPassword,
+        passwordEdited: passwordDraft.hasPasswordEdit(draftPassword: draft.password)
+      ).password == "pw"
+    )
+
+    // Pending reentry transition resets the edit latch in both directions.
+    passwordDraft.handlePendingReentryChange()
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
+
+    // Failed or skipped saves keep the latch until .saved.
+    passwordDraft.recordEdit(newValue: "pw", hasPendingRestoredPasswordReentry: true)
+    passwordDraft.recordSaveResult(.failed("denied"), installedPassword: nil)
+    #expect(passwordDraft.didConfirmPendingReentryEdit)
+    passwordDraft.recordSaveResult(.skippedUnchangedDueToLoadFailure, installedPassword: nil)
+    #expect(passwordDraft.didConfirmPendingReentryEdit)
+    passwordDraft.recordSaveResult(.saved, installedPassword: "pw")
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
+
+    // Empty password never counts as reentry confirmation or empty-to-empty edit.
+    passwordDraft.load(password: "")
+    passwordDraft.didRequestClearStoredPassword = true
+    passwordDraft.recordEdit(newValue: "", hasPendingRestoredPasswordReentry: true)
+    #expect(passwordDraft.didRequestClearStoredPassword)
+    #expect(!passwordDraft.hasPasswordEdit(draftPassword: ""))
+    #expect(
+      !passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: "",
+        hasPendingRestoredPasswordReentry: true
+      )
+    )
+
+    // Typing a non-empty password clears a prior clear-stored-password request.
+    passwordDraft.recordEdit(newValue: "new-pw", hasPendingRestoredPasswordReentry: true)
+    #expect(!passwordDraft.didRequestClearStoredPassword)
+    #expect(passwordDraft.hasPasswordEdit(draftPassword: "new-pw"))
+    #expect(
+      passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: "new-pw",
+        hasPendingRestoredPasswordReentry: true
+      )
+    )
+
+    // Recovery refresh updates originalPassword and clears any prior edit latch.
+    passwordDraft.applyRecoveredPassword("recovered-pw")
+    #expect(passwordDraft.originalPassword == "recovered-pw")
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
   }
 }

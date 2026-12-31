@@ -3028,6 +3028,334 @@ struct SettingsBackupAppStateTests {
     try await rpc.waitForTorrentGets(host: "same.example", atLeast: 1)
   }
 
+  @Test("Settings draft recognizes explicit same-password reentry after Keychain retry")
+  func settingsDraftRecognizesExplicitSamePasswordReentryAfterRetry() async throws {
+    let tempDir = try makeTempDir("settings-reentry-same-password")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "settings-reentry-same-password"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let serverA = ServerProfile(
+      id: UUID(),
+      name: "Server A",
+      host: "settings-same.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "",
+      downloadDirPresets: ["/downloads"]
+    )
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let creds = InMemoryCredentialStore(
+      initialPasswords: [serverA.id: "working-same-pw"],
+      forcedLoadErrorsByProfileID: [serverA.id: denied]
+    )
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([serverA])
+    store.setSelectedProfileID(serverA.id)
+    defaults.set(false, forKey: AppState.Keys.hasCompletedOnboarding)
+    RestoreSafetyHoldState(
+      heldProfileIDs: [serverA.id],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: serverA.id, displayName: serverA.name
+        )
+      ]
+    ).save(to: defaults)
+
+    let rpc = HostRoutingRPCTransport()
+    let state = AppState(
+      transport: rpc,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: BackupTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader()
+    )
+    defer { state.stopPolling() }
+
+    // Retry loads the existing password while keeping the restore re-entry requirement.
+    creds.setForcedLoadError(nil, for: serverA.id)
+    #expect(state.retryServerCredentialAccess(for: serverA.id))
+    let loaded = state.selectedProfile
+    var passwordDraft = ServerProfilePasswordDraftState()
+    passwordDraft.load(password: "")
+    passwordDraft.applyRecoveredPassword(loaded.password)
+    #expect(passwordDraft.originalPassword == "working-same-pw")
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    // 1. Untouched prefill keeps Save disabled and never confirms re-entry.
+    var draft = loaded
+    let untouchedConfirms = passwordDraft.confirmsRestoredPasswordReentry(
+      draftPassword: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(!untouchedConfirms)
+    #expect(
+      !ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: draft,
+        saved: loaded,
+        portText: "\(draft.port)",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: state.hasPendingCredentialSave(for: serverA.id),
+        didRequestClearStoredPassword: passwordDraft.didRequestClearStoredPassword,
+        hasPendingRestoredPasswordConfirmation: untouchedConfirms
+      )
+    )
+
+    // 2. Metadata-only change (rename) enables Save but still passes false for confirmation.
+    draft.name = "Renamed Server A"
+    let renameConfirms = passwordDraft.confirmsRestoredPasswordReentry(
+      draftPassword: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(!renameConfirms)
+    #expect(
+      ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: draft,
+        saved: loaded,
+        portText: "\(draft.port)",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: state.hasPendingCredentialSave(for: serverA.id),
+        didRequestClearStoredPassword: passwordDraft.didRequestClearStoredPassword,
+        hasPendingRestoredPasswordConfirmation: renameConfirms
+      )
+    )
+    let renameStatus = state.updateProfile(draft, confirmRestoredPasswordReentry: renameConfirms)
+    #expect(renameStatus == .saved)
+    passwordDraft.recordSaveResult(renameStatus, installedPassword: draft.password)
+    #expect(state.selectedProfile.name == "Renamed Server A")
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    // 3. Clearing and retyping the same valid password enables Save even with draft == saved.
+    let savedAfterRename = state.selectedProfile
+    draft = savedAfterRename
+    draft.password = ""
+    passwordDraft.recordEdit(
+      newValue: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(
+      !passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: draft.password,
+        hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+      )
+    )
+    draft.password = "working-same-pw"
+    passwordDraft.recordEdit(
+      newValue: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(draft == savedAfterRename)
+    let reentryEdited = passwordDraft.hasPasswordEdit(draftPassword: draft.password)
+    let reentryConfirms = passwordDraft.confirmsRestoredPasswordReentry(
+      draftPassword: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(reentryEdited)
+    #expect(reentryConfirms)
+    #expect(
+      ServerProfileDraftPolicy.hasUnsavedChanges(
+        draft: draft,
+        saved: savedAfterRename,
+        portText: "\(draft.port)",
+        pendingPresetPath: "",
+        pendingRemotePrefix: "",
+        pendingLocalMountPrefix: "",
+        hasPendingCredentialSave: state.hasPendingCredentialSave(for: serverA.id),
+        didRequestClearStoredPassword: passwordDraft.didRequestClearStoredPassword,
+        hasPendingRestoredPasswordConfirmation: reentryConfirms
+      )
+    )
+
+    // Explicit same-value re-entry is preserved if saved.password changes concurrently.
+    var concurrentlyUpdated = savedAfterRename
+    concurrentlyUpdated.password = "other-concurrent-pw"
+    let merged = ServerProfileDraftPolicy.syncExternalPaths(
+      into: draft,
+      from: concurrentlyUpdated,
+      originalPassword: passwordDraft.originalPassword,
+      clearRequested: passwordDraft.didRequestClearStoredPassword,
+      passwordEdited: reentryEdited
+    )
+    #expect(merged.password == "working-same-pw")
+
+    // 4. Failed Keychain save keeps confirmation state, re-entry requirement, and server hold.
+    creds.setForcedSaveError(denied)
+    let failedStatus = state.updateProfile(
+      draft, confirmRestoredPasswordReentry: reentryConfirms
+    )
+    guard case .failed = failedStatus else {
+      Issue.record("Expected retryable .failed status when confirming same password")
+      return
+    }
+    let installedAfterFailure = state.selectedProfile == draft ? draft.password : nil
+    passwordDraft.recordSaveResult(failedStatus, installedPassword: installedAfterFailure)
+    #expect(passwordDraft.didConfirmPendingReentryEdit)
+    #expect(state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+
+    // 5. Retrying after Keychain recovers clears re-entry but keeps server approval separate.
+    creds.setForcedSaveError(nil)
+    let retryConfirms = passwordDraft.confirmsRestoredPasswordReentry(
+      draftPassword: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(retryConfirms)
+    let savedStatus = state.updateProfile(draft, confirmRestoredPasswordReentry: retryConfirms)
+    #expect(savedStatus == .saved)
+    passwordDraft.recordSaveResult(savedStatus, installedPassword: draft.password)
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
+    #expect(!state.hasPendingServerCredentialReentry(for: serverA.id))
+    #expect(state.restoreSafetyHold.isProfileHeld(serverA.id))
+    #expect(await rpc.totalRequests(for: "settings-same.example") == 0)
+
+    // After re-entry clears, same-value edits do not set pending confirmation or block adoption.
+    passwordDraft.recordEdit(
+      newValue: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+    )
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
+    #expect(
+      !passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: draft.password,
+        hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: serverA.id)
+      )
+    )
+    #expect(
+      ServerProfileDraftPolicy.syncExternalPaths(
+        into: draft,
+        from: concurrentlyUpdated,
+        originalPassword: passwordDraft.originalPassword,
+        clearRequested: passwordDraft.didRequestClearStoredPassword,
+        passwordEdited: passwordDraft.hasPasswordEdit(draftPassword: draft.password)
+      ).password == "other-concurrent-pw"
+    )
+
+    // Server approval remains a separate step.
+    let approved = await state.applyOnboardingStep2(
+      ptSafeMode: true, downloadDir: "/downloads", launchAtLogin: false
+    )
+    #expect(approved)
+    #expect(!state.restoreSafetyHold.isProfileHeld(serverA.id))
+    try await rpc.waitForTorrentGets(host: "settings-same.example", atLeast: 1)
+  }
+
+  @Test("Background retry clearing pending reentry resets draft flag so external rotation wins")
+  func backgroundRetryClearingReentryAllowsExternalPasswordRotation() async throws {
+    let tempDir = try makeTempDir("settings-reentry-bg-retry")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(
+      scope: "settings-reentry-bg-retry"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let server = ServerProfile(
+      id: UUID(),
+      name: "NAS",
+      host: "bg-retry.example",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "",
+      downloadDirPresets: ["/downloads"]
+    )
+    let denied = KeychainCredentialStoreError.unexpectedStatus(errSecAuthFailed)
+    let creds = InMemoryCredentialStore(initialPasswords: [server.id: "old-pw"])
+    creds.setForcedSaveError(denied)
+    let store = PurePTStore(userDefaults: defaults, credentialStore: creds)
+    try store.saveProfiles([server])
+    store.setSelectedProfileID(server.id)
+    RestoreSafetyHoldState(
+      heldProfileIDs: [server.id],
+      credentialsRequiringReentry: [
+        CredentialReentryItem(
+          kind: .serverPassword, targetID: server.id, displayName: server.name
+        )
+      ]
+    ).save(to: defaults)
+
+    let state = AppState(
+      transport: HostRoutingRPCTransport(),
+      userDefaults: defaults,
+      autoStartPolling: false,
+      deferInteractiveStartup: true,
+      notificationDeliverer: CountingNotificationDeliverer(),
+      credentialStore: creds,
+      rssFileURL: tempDir.appendingPathComponent("rss.json"),
+      pushSecretStore: InMemoryCredentialStore()
+    )
+    defer { state.stopPolling() }
+
+    var passwordDraft = ServerProfilePasswordDraftState()
+    passwordDraft.load(password: state.selectedProfile.password)
+    var draft = state.selectedProfile
+    draft.password = "old-pw"
+    passwordDraft.recordEdit(
+      newValue: draft.password,
+      hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: server.id)
+    )
+    let failedStatus = state.updateProfile(
+      draft,
+      confirmRestoredPasswordReentry: passwordDraft.confirmsRestoredPasswordReentry(
+        draftPassword: draft.password,
+        hasPendingRestoredPasswordReentry: state.hasPendingServerCredentialReentry(for: server.id)
+      )
+    )
+    guard case .failed = failedStatus else {
+      Issue.record("Expected retryable .failed status")
+      return
+    }
+    passwordDraft.recordSaveResult(failedStatus, installedPassword: draft.password)
+    #expect(passwordDraft.didConfirmPendingReentryEdit)
+    #expect(state.hasPendingServerCredentialReentry(for: server.id))
+
+    // Background retry via updateProfilePaths clears re-entry (true -> false).
+    creds.setForcedSaveError(nil)
+    state.updateProfilePaths(
+      id: server.id,
+      downloadDirPresets: ["/downloads", "/movies"],
+      remotePathMappings: []
+    )
+    #expect(!state.hasPendingServerCredentialReentry(for: server.id))
+    passwordDraft.handlePendingReentryChange()
+    #expect(!passwordDraft.didConfirmPendingReentryEdit)
+
+    // A subsequent external password rotation must be adopted instead of reverted.
+    #expect(state.replaceServerPassword("rotated-pw", for: server.id) == .saved)
+    let merged = ServerProfileDraftPolicy.syncExternalPaths(
+      into: draft,
+      from: state.selectedProfile,
+      originalPassword: passwordDraft.originalPassword,
+      clearRequested: passwordDraft.didRequestClearStoredPassword,
+      passwordEdited: passwordDraft.hasPasswordEdit(draftPassword: draft.password)
+    )
+    #expect(merged.password == "rotated-pw")
+  }
+
   @Test("Pre-restore failed password save cannot clear post-restore reentry record")
   func preRestoreFailedPasswordSaveCannotClearPostRestoreReentry() async throws {
     let tempDir = try makeTempDir("prerestore-pending-reentry")

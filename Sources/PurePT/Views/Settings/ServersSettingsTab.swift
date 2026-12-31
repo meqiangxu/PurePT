@@ -31,6 +31,68 @@ enum CredentialConfirmationReason: Equatable, Sendable {
   case usernameClearedWithPassword
 }
 
+struct ServerProfilePasswordDraftState: Equatable, Sendable {
+  private(set) var originalPassword: String = ""
+  private(set) var didConfirmPendingReentryEdit: Bool = false
+  var didRequestClearStoredPassword: Bool = false
+
+  mutating func load(password: String) {
+    originalPassword = password
+    didConfirmPendingReentryEdit = false
+    didRequestClearStoredPassword = false
+  }
+
+  mutating func applyRecoveredPassword(_ password: String) {
+    originalPassword = password
+    didConfirmPendingReentryEdit = false
+  }
+
+  mutating func recordEdit(
+    newValue: String,
+    hasPendingRestoredPasswordReentry: Bool
+  ) {
+    if hasPendingRestoredPasswordReentry {
+      didConfirmPendingReentryEdit = true
+    }
+    if !newValue.isEmpty {
+      didRequestClearStoredPassword = false
+    }
+  }
+
+  mutating func handlePendingReentryChange() {
+    didConfirmPendingReentryEdit = false
+  }
+
+  mutating func recordSaveResult(
+    _ status: CredentialSaveStatus,
+    installedPassword: String?
+  ) {
+    if let installedPassword {
+      originalPassword = installedPassword
+    }
+    if !status.isFailure {
+      didRequestClearStoredPassword = false
+    }
+    if status == .saved {
+      didConfirmPendingReentryEdit = false
+    }
+  }
+
+  func hasPasswordEdit(draftPassword: String) -> Bool {
+    draftPassword != originalPassword
+      || (didConfirmPendingReentryEdit && !draftPassword.isEmpty)
+  }
+
+  func confirmsRestoredPasswordReentry(
+    draftPassword: String,
+    hasPendingRestoredPasswordReentry: Bool
+  ) -> Bool {
+    hasPendingRestoredPasswordReentry
+      && !draftPassword.isEmpty
+      && hasPasswordEdit(draftPassword: draftPassword)
+  }
+}
+
 enum ServerProfileDraftPolicy {
   static func hasUnsavedChanges(draft: ServerProfile, saved: ServerProfile?) -> Bool {
     guard let saved else { return false }
@@ -45,7 +107,8 @@ enum ServerProfileDraftPolicy {
     pendingRemotePrefix: String,
     pendingLocalMountPrefix: String,
     hasPendingCredentialSave: Bool,
-    didRequestClearStoredPassword: Bool
+    didRequestClearStoredPassword: Bool,
+    hasPendingRestoredPasswordConfirmation: Bool = false
   ) -> Bool {
     guard let saved else { return false }
     if draft != saved {
@@ -61,7 +124,9 @@ enum ServerProfileDraftPolicy {
     ) {
       return true
     }
-    return hasPendingCredentialSave || didRequestClearStoredPassword
+    return hasPendingCredentialSave
+      || didRequestClearStoredPassword
+      || hasPendingRestoredPasswordConfirmation
   }
 
   static func hasConnectionFieldChanges(draft: ServerProfile, saved: ServerProfile) -> Bool {
@@ -214,12 +279,13 @@ enum ServerProfileDraftPolicy {
     into draft: ServerProfile,
     from saved: ServerProfile?,
     originalPassword: String = "",
-    clearRequested: Bool = false
+    clearRequested: Bool = false,
+    passwordEdited: Bool = false
   ) -> ServerProfile {
     guard let saved else { return draft }
     var merged = draft
     // Recovery in the main window can replace a blank Settings placeholder.
-    if !clearRequested && draft.password == originalPassword {
+    if !clearRequested && !passwordEdited && draft.password == originalPassword {
       merged.password = saved.password
     }
     merged.downloadDirPresets = saved.downloadDirPresets
@@ -295,8 +361,7 @@ struct ServersSettingsTab: View {
   @State private var editingProfileID: UUID?
   @State private var draftProfile: ServerProfile = .defaultLocal
   @State private var draftPortText: String = "9091"
-  @State private var passwordAtDraftLoad = ""
-  @State private var didRequestClearStoredPassword: Bool = false
+  @State private var passwordDraftState = ServerProfilePasswordDraftState()
   @State private var newPresetPath: String = ""
   @State private var newRemotePrefix: String = ""
   @State private var newLocalMountPrefix: String = ""
@@ -308,7 +373,18 @@ struct ServersSettingsTab: View {
   @State private var isConnectExistingSheetPresented = false
 
   private var passwordEditedInDraft: Bool {
-    draftProfile.password != passwordAtDraftLoad
+    passwordDraftState.hasPasswordEdit(draftPassword: draftProfile.password)
+  }
+
+  private var hasPendingServerCredentialReentry: Bool {
+    appState.hasPendingServerCredentialReentry(for: draftProfile.id)
+  }
+
+  private var hasPendingRestoredPasswordConfirmation: Bool {
+    passwordDraftState.confirmsRestoredPasswordReentry(
+      draftPassword: draftProfile.password,
+      hasPendingRestoredPasswordReentry: hasPendingServerCredentialReentry
+    )
   }
 
   private var savedProfile: ServerProfile? {
@@ -328,7 +404,8 @@ struct ServersSettingsTab: View {
       pendingRemotePrefix: newRemotePrefix,
       pendingLocalMountPrefix: newLocalMountPrefix,
       hasPendingCredentialSave: appState.hasPendingCredentialSave(for: draftProfile.id),
-      didRequestClearStoredPassword: didRequestClearStoredPassword
+      didRequestClearStoredPassword: passwordDraftState.didRequestClearStoredPassword,
+      hasPendingRestoredPasswordConfirmation: hasPendingRestoredPasswordConfirmation
     )
   }
 
@@ -496,7 +573,19 @@ struct ServersSettingsTab: View {
 
           Section("Authentication (Optional)") {
             TextField("Username", text: $draftProfile.username)
-            SecureField("Password", text: $draftProfile.password)
+            SecureField(
+              "Password",
+              text: Binding(
+                get: { draftProfile.password },
+                set: { newValue in
+                  draftProfile.password = newValue
+                  passwordDraftState.recordEdit(
+                    newValue: newValue,
+                    hasPendingRestoredPasswordReentry: hasPendingServerCredentialReentry
+                  )
+                }
+              )
+            )
             Label(
               "Password is stored securely in macOS Keychain, never in UserDefaults.",
               systemImage: "key.fill"
@@ -507,7 +596,7 @@ struct ServersSettingsTab: View {
             if let failure = appState.serverCredentialFailures[draftProfile.id],
               draftProfile.password.isEmpty
             {
-              if didRequestClearStoredPassword {
+              if passwordDraftState.didRequestClearStoredPassword {
                 Text("Stored Keychain password will be cleared when you save.")
                   .font(.caption)
                   .foregroundStyle(.orange)
@@ -532,14 +621,14 @@ struct ServersSettingsTab: View {
                           $0.id == draftProfile.id
                         }) {
                           draftProfile.password = refreshed.password
-                          passwordAtDraftLoad = refreshed.password
+                          passwordDraftState.applyRecoveredPassword(refreshed.password)
                         }
                       }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     Button("Clear Stored Password", role: .destructive) {
-                      didRequestClearStoredPassword = true
+                      passwordDraftState.didRequestClearStoredPassword = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -793,6 +882,9 @@ struct ServersSettingsTab: View {
     .onChange(of: hasUnsavedChanges) { _, _ in
       notifyDirtyState()
     }
+    .onChange(of: hasPendingServerCredentialReentry) { _, _ in
+      passwordDraftState.handlePendingReentryChange()
+    }
     .sheet(isPresented: $isConnectExistingSheetPresented) {
       ConnectExistingServerSheet()
     }
@@ -930,8 +1022,12 @@ struct ServersSettingsTab: View {
       prepared.port = parsedPort
     }
     prepared = ServerProfileDraftPolicy.syncExternalPaths(
-      into: prepared, from: savedProfile, originalPassword: passwordAtDraftLoad,
-      clearRequested: didRequestClearStoredPassword)
+      into: prepared,
+      from: savedProfile,
+      originalPassword: passwordDraftState.originalPassword,
+      clearRequested: passwordDraftState.didRequestClearStoredPassword,
+      passwordEdited: passwordEditedInDraft
+    )
 
     let didConsumePreset: Bool
     let didConsumeMapping: Bool
@@ -961,7 +1057,7 @@ struct ServersSettingsTab: View {
 
     let normalized = ServerProfileDraftPolicy.normalizedForSave(prepared)
     let clearStoredPasswordIfEmpty =
-      didRequestClearStoredPassword
+      passwordDraftState.didRequestClearStoredPassword
       || (passwordEditedInDraft && !appState.hasFailedCredentialLoad(for: normalized.id))
 
     if let reason = ServerProfileDraftPolicy.credentialConfirmationReason(
@@ -999,31 +1095,42 @@ struct ServersSettingsTab: View {
     postSaveAction: (() -> Void)?
   ) -> Bool {
     var profile = profile
+    let passwordEdited = passwordEditedInDraft
     // Recovery may complete in the main window while the confirmation is open.
-    if !clearStoredPasswordIfEmpty && !passwordEditedInDraft, let savedProfile {
+    if !clearStoredPasswordIfEmpty && !passwordEdited, let savedProfile {
       profile.password = savedProfile.password
     }
     let isReplacement =
       appState.hasFailedCredentialLoad(for: profile.id)
-      && passwordEditedInDraft && !profile.password.isEmpty
+      && passwordEdited && !profile.password.isEmpty
+    let confirmsReentry = passwordDraftState.confirmsRestoredPasswordReentry(
+      draftPassword: draftProfile.password,
+      hasPendingRestoredPasswordReentry: appState.hasPendingServerCredentialReentry(
+        for: profile.id
+      )
+    )
     let status = appState.updateProfile(
       profile,
       clearStoredPasswordIfEmpty: clearStoredPasswordIfEmpty,
       explicitlyReplacePassword: isReplacement,
-      confirmRestoredPasswordReentry: passwordEditedInDraft && !profile.password.isEmpty
+      confirmRestoredPasswordReentry: confirmsReentry && !profile.password.isEmpty
     )
     // A failed recovery leaves the saved profile untouched. Keep the path inputs
     // until the next attempt has actually installed their metadata.
-    if !status.isFailure || savedProfile == profile {
+    let didInstallDraft = !status.isFailure || savedProfile == profile
+    if didInstallDraft {
       if didConsumePreset { newPresetPath = "" }
       if didConsumeMapping {
         newRemotePrefix = ""
         newLocalMountPrefix = ""
       }
       draftProfile = profile
-      passwordAtDraftLoad = profile.password
       draftPortText = "\(profile.port)"
     }
+    passwordDraftState.recordSaveResult(
+      status,
+      installedPassword: didInstallDraft ? profile.password : nil
+    )
 
     if status.isFailure {
       notifyDirtyState()
@@ -1035,7 +1142,6 @@ struct ServersSettingsTab: View {
       return false
     }
 
-    didRequestClearStoredPassword = false
     notifyDirtyState()
 
     testSucceeded = true
@@ -1109,8 +1215,7 @@ struct ServersSettingsTab: View {
     if let profile = appState.profiles.first(where: { $0.id == id }) {
       draftProfile = profile
       draftPortText = "\(profile.port)"
-      passwordAtDraftLoad = profile.password
-      didRequestClearStoredPassword = false
+      passwordDraftState.load(password: profile.password)
       pendingCredentialConfirmation = nil
       newPresetPath = ""
       newRemotePrefix = ""
