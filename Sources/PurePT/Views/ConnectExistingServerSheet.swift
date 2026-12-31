@@ -138,13 +138,9 @@ struct ConnectExistingServerSheet: View {
           SingleServerEditorFields(
             draft: $singleDraft,
             newPresetPath: $singlePresetInput,
-            downloadDirPresets: $singlePresets
+            downloadDirPresets: $singlePresets,
+            presetError: $singlePresetError
           )
-          if let singlePresetError {
-            Label(singlePresetError, systemImage: "exclamationmark.triangle.fill")
-              .font(.caption2)
-              .foregroundStyle(.red)
-          }
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor))
@@ -665,29 +661,48 @@ struct ConnectExistingServerSheet: View {
     )
   }
 
-  private func saveSingleServer() {
-    let trimmedPending = singlePresetInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmedPending.isEmpty {
-      guard !trimmedPending.contains("://"),
-        let normalized = DownloadDirectoryCatalog.normalizePath(trimmedPending),
-        normalized.hasPrefix("/"),
-        !normalized.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
-      else {
-        singlePresetError = L10n.string(
-          "Directory preset must be an absolute path without '..' or URLs."
-        )
-        return
+  static func preparePresetsForSave(
+    pendingInput: String,
+    existingPresets: [String]
+  ) -> Result<[String], ServerConnectionListImporter.DirectoryPresetValidationError> {
+    var validated: [String] = []
+    for rawPreset in existingPresets {
+      switch SingleServerEditorFields.appendValidatedPreset(rawPreset, to: &validated) {
+      case .success:
+        continue
+      case .failure(let error):
+        return .failure(error)
       }
-      if !singlePresets.contains(normalized) {
-        singlePresets.append(normalized)
-      }
-      singlePresetInput = ""
     }
-    singlePresetError = nil
-    singleResult = appState.connectSingleExistingServer(
-      draft: singleDraft,
-      downloadDirPresets: singlePresets
-    )
+    let trimmedPending = pendingInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedPending.isEmpty {
+      switch SingleServerEditorFields.appendValidatedPreset(pendingInput, to: &validated) {
+      case .success:
+        break
+      case .failure(let error):
+        return .failure(error)
+      }
+    }
+    return .success(validated)
+  }
+
+  private func saveSingleServer() {
+    switch Self.preparePresetsForSave(
+      pendingInput: singlePresetInput,
+      existingPresets: singlePresets
+    ) {
+    case .success(let validatedPresets):
+      singlePresets = validatedPresets
+      singlePresetInput = ""
+      singlePresetError = nil
+      singleResult = appState.connectSingleExistingServer(
+        draft: singleDraft,
+        downloadDirPresets: validatedPresets
+      )
+    case .failure(let error):
+      singlePresetError =
+        error.errorDescription ?? L10n.string("Directory preset must be an absolute path.")
+    }
   }
 
   private func chooseJSONFile() {

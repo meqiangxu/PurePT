@@ -490,4 +490,175 @@ struct AppStateConnectionImportTests {
     #expect(credentials.storedPasswords.isEmpty)
     #expect(transport.requestCount == 0)
   }
+
+  @Test(
+    "Single-server Add, pending-save, and commit reject invalid presets consistently"
+  )
+  func singleServerPresetFlowsRejectInvalidValuesAndNeverPersist() throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "connection-import-presets-reject")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let credentials = SelectiveCredentialStore()
+    let transport = SpyConnectionImportTransport()
+    let appState = AppState(
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      credentialStore: credentials
+    )
+    let initialCount = appState.profiles.count
+
+    let invalidInputs = [
+      "../outside",
+      "relative/dir",
+      "./movies",
+      "~/Downloads",
+      "/volume1/../outside",
+      "C:\\PT\\..\\outside",
+      "D:\\PT\\..\\\u{0301}x",
+      "\\\\nas\\share\\..\\outside",
+      "https://bad.example.com/movies",
+      "file:///volume1/movies",
+      "/volume1/Movies\n",
+      "/volume1/Movies\0bad",
+      "\\\\server",
+    ]
+
+    for invalid in invalidInputs {
+      // 1. Add / Return path must reject without mutating presets.
+      var presets = ["/volume1/Valid"]
+      let addResult = SingleServerEditorFields.appendValidatedPreset(invalid, to: &presets)
+      if case .success = addResult {
+        Issue.record("Expected Add/Return validator to reject \(invalid)")
+      }
+      #expect(presets == ["/volume1/Valid"])
+
+      // 2. Pending text on Save Connection must reject without mutating presets.
+      let pendingResult = ConnectExistingServerSheet.preparePresetsForSave(
+        pendingInput: invalid,
+        existingPresets: presets
+      )
+      if case .success = pendingResult {
+        Issue.record("Expected pending-save validator to reject \(invalid)")
+      }
+
+      // 3. Already-present invalid preset must also be rejected before commit.
+      let injectedResult = ConnectExistingServerSheet.preparePresetsForSave(
+        pendingInput: "",
+        existingPresets: ["/volume1/Valid", invalid]
+      )
+      if case .success = injectedResult {
+        Issue.record("Expected save validator to reject pre-existing invalid preset \(invalid)")
+      }
+
+      // 4. Final commit must fail closed with zero profile or Keychain writes.
+      let draft = ServerEndpointDraft(
+        name: "Blocked Server",
+        engine: .transmission,
+        host: "https://blocked-\(UUID().uuidString.prefix(8)).example.com/transmission/rpc",
+        username: "admin",
+        password: "secret"
+      )
+      let commitResult = appState.connectSingleExistingServer(
+        draft: draft,
+        downloadDirPresets: ["/volume1/Valid", invalid]
+      )
+      #expect(commitResult.savedProfileID == nil)
+      if case .failed = commitResult.outcome {
+        // Expected fail-closed outcome.
+      } else {
+        Issue.record("Expected commit failure for \(invalid), got \(commitResult.outcome)")
+      }
+    }
+
+    // Empty element passed directly to commit must also fail closed rather than be skipped.
+    let emptyPresetCommit = appState.connectSingleExistingServer(
+      draft: ServerEndpointDraft(
+        name: "Empty Preset Server",
+        engine: .transmission,
+        host: "https://empty-preset.example.com/transmission/rpc",
+        username: "admin",
+        password: "secret"
+      ),
+      downloadDirPresets: ["/volume1/Valid", "   "]
+    )
+    #expect(emptyPresetCommit.savedProfileID == nil)
+    #expect(appState.profiles.count == initialCount)
+    #expect(credentials.storedPasswords.isEmpty)
+    #expect(transport.requestCount == 0)
+  }
+
+  @Test(
+    "Single-server Add, pending-save, and commit accept and normalize supported absolute paths"
+  )
+  func singleServerPresetFlowsAcceptSupportedAbsolutePaths() throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "connection-import-presets-accept")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let credentials = SelectiveCredentialStore()
+    let transport = SpyConnectionImportTransport()
+    let appState = AppState(
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      credentialStore: credentials
+    )
+
+    var presets: [String] = []
+    #expect(
+      SingleServerEditorFields.appendValidatedPreset("  /volume1/Media/Movies/  ", to: &presets)
+        == .success("/volume1/Media/Movies")
+    )
+    #expect(
+      SingleServerEditorFields.appendValidatedPreset("D:\\PT\\Movies\\", to: &presets)
+        == .success("D:\\PT\\Movies")
+    )
+    #expect(
+      SingleServerEditorFields.appendValidatedPreset("/volume1/Media/Movies", to: &presets)
+        == .success("/volume1/Media/Movies")
+    )
+    #expect(presets == ["/volume1/Media/Movies", "D:\\PT\\Movies"])
+
+    let prepared = ConnectExistingServerSheet.preparePresetsForSave(
+      pendingInput: "\\\\nas\\media\\TV\\",
+      existingPresets: presets
+    )
+    guard case .success(let savedPresets) = prepared else {
+      Issue.record("Expected valid pending UNC preset to succeed, got \(prepared)")
+      return
+    }
+    #expect(savedPresets == ["/volume1/Media/Movies", "D:\\PT\\Movies", "\\\\nas\\media\\TV"])
+
+    // Whitespace-only pending input is ignored (no pending preset to add).
+    let withBlankPending = ConnectExistingServerSheet.preparePresetsForSave(
+      pendingInput: "   ",
+      existingPresets: ["C:\\", "//nas/share/Audio/"]
+    )
+    #expect(withBlankPending == .success(["C:\\", "//nas/share/Audio"]))
+
+    let draft = ServerEndpointDraft(
+      name: "Valid Presets Server",
+      engine: .qbittorrent,
+      host: "https://presets.example.com/api/v2"
+    )
+    let commitResult = appState.connectSingleExistingServer(
+      draft: draft,
+      downloadDirPresets: savedPresets + ["D:\\PT\\Movies\\", "//nas/share/Audio/"]
+    )
+    guard let savedID = commitResult.savedProfileID,
+      let savedProfile = appState.profiles.first(where: { $0.id == savedID })
+    else {
+      Issue.record("Expected profile with valid absolute presets to be saved.")
+      return
+    }
+    #expect(
+      savedProfile.downloadDirPresets == [
+        "/volume1/Media/Movies",
+        "D:\\PT\\Movies",
+        "\\\\nas\\media\\TV",
+        "//nas/share/Audio",
+      ]
+    )
+    #expect(transport.requestCount == 0)
+  }
 }
