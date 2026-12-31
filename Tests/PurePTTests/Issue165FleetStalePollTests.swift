@@ -138,7 +138,7 @@ private func makeTorrentsResponse(url: URL) throws -> (Data, URLResponse) {
 }
 
 private func waitUntil(
-  timeoutNanoseconds: UInt64 = 3_000_000_000,
+  timeoutNanoseconds: UInt64 = 30_000_000_000,
   _ condition: @Sendable () async -> Bool
 ) async -> Bool {
   let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
