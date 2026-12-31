@@ -49,6 +49,7 @@
 		A10000040000000000000043 /* Issue575CombinedServerFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000043 /* Issue575CombinedServerFilterTests.swift */; };
 		A10000040000000000000584 /* Issue584ServerEditorPTSafeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000584 /* Issue584ServerEditorPTSafeTests.swift */; };
 		A10000040000000000000581 /* Issue581ShareExtensionLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000581 /* Issue581ShareExtensionLoaderTests.swift */; };
+		A10000040000000000000579 /* Issue579ServerIdentityLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000579 /* Issue579ServerIdentityLayoutTests.swift */; };
 		A10000090000000000000010 /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A10000090000000000000011 /* ShareExtensionRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000003 /* ShareExtensionRootView.swift */; };
@@ -138,6 +139,7 @@
 		A10000030000000000000043 /* Issue575CombinedServerFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue575CombinedServerFilterTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000584 /* Issue584ServerEditorPTSafeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue584ServerEditorPTSafeTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000581 /* Issue581ShareExtensionLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue581ShareExtensionLoaderTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000579 /* Issue579ServerIdentityLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue579ServerIdentityLayoutTests.swift; sourceTree = "<group>"; };
 		A10000090000000000000001 /* ShareExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShareExtension.xcconfig; sourceTree = "<group>"; };
 		A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionAttachmentLoader.swift; sourceTree = "<group>"; };
 		A10000090000000000000003 /* ShareExtensionRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionRootView.swift; sourceTree = "<group>"; };
@@ -309,6 +311,7 @@
 				A10000030000000000000043 /* Issue575CombinedServerFilterTests.swift */,
 				A10000030000000000000584 /* Issue584ServerEditorPTSafeTests.swift */,
 				A10000030000000000000581 /* Issue581ShareExtensionLoaderTests.swift */,
+				A10000030000000000000579 /* Issue579ServerIdentityLayoutTests.swift */,
 				A10000020000000000000011 /* Resources */,
 			);
 			path = PurePTMobileTests;
@@ -513,6 +516,7 @@
 				A10000040000000000000043 /* Issue575CombinedServerFilterTests.swift in Sources */,
 				A10000040000000000000584 /* Issue584ServerEditorPTSafeTests.swift in Sources */,
 				A10000040000000000000581 /* Issue581ShareExtensionLoaderTests.swift in Sources */,
+				A10000040000000000000579 /* Issue579ServerIdentityLayoutTests.swift in Sources */,
 				A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
