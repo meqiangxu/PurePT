@@ -38,6 +38,11 @@
 		A10000040000000000000032 /* MobileProStoreKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000032 /* MobileProStoreKitTests.swift */; };
 		A10000040000000000000033 /* PurePTMobile.storekit in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000033 /* PurePTMobile.storekit */; };
 		A10000040000000000000034 /* PurePTMobileStandardPrice.storekit in Resources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000034 /* PurePTMobileStandardPrice.storekit */; };
+		A10000040000000000000035 /* MobileDirectoryPresetPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000036 /* MobileDirectoryPresetPicker.swift */; };
+		A10000040000000000000036 /* ServerDirectoryPresetsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000037 /* ServerDirectoryPresetsView.swift */; };
+		A10000040000000000000037 /* AutoCategoryRulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000038 /* AutoCategoryRulesView.swift */; };
+		A10000040000000000000038 /* BatchActionConfirmationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000039 /* BatchActionConfirmationSheet.swift */; };
+		A10000040000000000000039 /* Issue351MobilePresetsAndBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -86,6 +91,11 @@
 		A10000030000000000000032 /* MobileProStoreKitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileProStoreKitTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000033 /* PurePTMobile.storekit */ = {isa = PBXFileReference; lastKnownFileType = text.json.storekit; path = PurePTMobile.storekit; sourceTree = "<group>"; };
 		A10000030000000000000034 /* PurePTMobileStandardPrice.storekit */ = {isa = PBXFileReference; lastKnownFileType = text.json.storekit; path = PurePTMobileStandardPrice.storekit; sourceTree = "<group>"; };
+		A10000030000000000000036 /* MobileDirectoryPresetPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDirectoryPresetPicker.swift; sourceTree = "<group>"; };
+		A10000030000000000000037 /* ServerDirectoryPresetsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerDirectoryPresetsView.swift; sourceTree = "<group>"; };
+		A10000030000000000000038 /* AutoCategoryRulesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoCategoryRulesView.swift; sourceTree = "<group>"; };
+		A10000030000000000000039 /* BatchActionConfirmationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchActionConfirmationSheet.swift; sourceTree = "<group>"; };
+		A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue351MobilePresetsAndBatchTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -194,13 +204,17 @@
 			isa = PBXGroup;
 			children = (
 				A10000030000000000000021 /* AddTorrentSheet.swift */,
+				A10000030000000000000038 /* AutoCategoryRulesView.swift */,
+				A10000030000000000000039 /* BatchActionConfirmationSheet.swift */,
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
+				A10000030000000000000036 /* MobileDirectoryPresetPicker.swift */,
 				A10000030000000000000031 /* MobileProUpgradeSheet.swift */,
 				A10000030000000000000035 /* CombinedTransferBrowserView.swift */,
 				A10000030000000000000009 /* MobileShellView.swift */,
 				A10000030000000000000023 /* MobileTheme.swift */,
 				A10000030000000000000018 /* PTSafeModeStatusCard.swift */,
 				A10000030000000000000019 /* SafetySettingsView.swift */,
+				A10000030000000000000037 /* ServerDirectoryPresetsView.swift */,
 				A10000030000000000000015 /* ServerEditorSheet.swift */,
 				A10000030000000000000020 /* TaskDetailView.swift */,
 				A10000030000000000000016 /* TransferBrowserView.swift */,
@@ -215,6 +229,7 @@
 				A10000030000000000000010 /* PurePTMobileTests.swift */,
 				A10000030000000000000029 /* MobileReadOnlyIntentsTests.swift */,
 				A10000030000000000000032 /* MobileProStoreKitTests.swift */,
+				A10000030000000000000040 /* Issue351MobilePresetsAndBatchTests.swift */,
 				A10000020000000000000011 /* Resources */,
 			);
 			path = PurePTMobileTests;
@@ -364,6 +379,10 @@
 				A10000040000000000000030 /* StoreKitMobileProClient.swift in Sources */,
 				A10000040000000000000031 /* MobileProUpgradeSheet.swift in Sources */,
 				A10000040000000000000026 /* CombinedTransferBrowserView.swift in Sources */,
+				A10000040000000000000035 /* MobileDirectoryPresetPicker.swift in Sources */,
+				A10000040000000000000036 /* ServerDirectoryPresetsView.swift in Sources */,
+				A10000040000000000000037 /* AutoCategoryRulesView.swift in Sources */,
+				A10000040000000000000038 /* BatchActionConfirmationSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -374,6 +393,7 @@
 				A10000040000000000000008 /* PurePTMobileTests.swift in Sources */,
 				A10000040000000000000025 /* MobileReadOnlyIntentsTests.swift in Sources */,
 				A10000040000000000000032 /* MobileProStoreKitTests.swift in Sources */,
+				A10000040000000000000039 /* Issue351MobilePresetsAndBatchTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

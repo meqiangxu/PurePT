@@ -205,8 +205,14 @@ struct TransferBrowserView<ScopeMenu: View>: View {
   let onEnforcePTSafeMode: () -> Void
   let canInspectTask: Bool
   let onInspectTask: (TorrentID) -> Void
+  let hasBatchAccess: Bool
+  let onRequestBatchPro: (() -> Void)?
+  let onRequestBatchAction: ((MobileBatchAction, [MobileBatchTarget]) -> Void)?
   let showsScopeMenu: Bool
   @ViewBuilder let scopeMenu: () -> ScopeMenu
+
+  @State private var isSelecting = false
+  @State private var selectedIDs: Set<TorrentID> = []
 
   init(
     browser: RemoteTransferBrowser,
@@ -218,6 +224,9 @@ struct TransferBrowserView<ScopeMenu: View>: View {
     onEnforcePTSafeMode: @escaping () -> Void,
     canInspectTask: Bool,
     onInspectTask: @escaping (TorrentID) -> Void,
+    hasBatchAccess: Bool = false,
+    onRequestBatchPro: (() -> Void)? = nil,
+    onRequestBatchAction: ((MobileBatchAction, [MobileBatchTarget]) -> Void)? = nil,
     showsScopeMenu: Bool = false,
     @ViewBuilder scopeMenu: @escaping () -> ScopeMenu = { EmptyView() }
   ) {
@@ -230,6 +239,9 @@ struct TransferBrowserView<ScopeMenu: View>: View {
     self.onEnforcePTSafeMode = onEnforcePTSafeMode
     self.canInspectTask = canInspectTask
     self.onInspectTask = onInspectTask
+    self.hasBatchAccess = hasBatchAccess
+    self.onRequestBatchPro = onRequestBatchPro
+    self.onRequestBatchAction = onRequestBatchAction
     self.showsScopeMenu = showsScopeMenu
     self.scopeMenu = scopeMenu
   }
@@ -281,8 +293,24 @@ struct TransferBrowserView<ScopeMenu: View>: View {
     .toolbar {
       if browser.serverProfile != nil {
         ToolbarItem(placement: .primaryAction) {
-          Button(action: onAddTransfer) {
-            Label(L10n.string("Add Transfer"), systemImage: "plus")
+          HStack(spacing: 12) {
+            if onRequestBatchAction != nil {
+              Button(isSelecting ? L10n.string("Done") : L10n.string("Select")) {
+                if isSelecting {
+                  isSelecting = false
+                  selectedIDs.removeAll()
+                } else if hasBatchAccess {
+                  isSelecting = true
+                } else {
+                  onRequestBatchPro?()
+                }
+              }
+            }
+            if !isSelecting {
+              Button(action: onAddTransfer) {
+                Label(L10n.string("Add Transfer"), systemImage: "plus")
+              }
+            }
           }
         }
         ToolbarItem(placement: .topBarLeading) {
@@ -301,6 +329,21 @@ struct TransferBrowserView<ScopeMenu: View>: View {
           }
         }
       }
+    }
+    .safeAreaInset(edge: .bottom) {
+      if isSelecting, browser.serverProfile != nil {
+        batchActionBar
+      }
+    }
+    .onChange(of: hasBatchAccess) { _, allowed in
+      if !allowed && isSelecting {
+        isSelecting = false
+        selectedIDs.removeAll()
+      }
+    }
+    .onChange(of: browser.visibleRows) { _, rows in
+      let valid = Set(rows.map(\.id))
+      selectedIDs = selectedIDs.intersection(valid)
     }
   }
 
@@ -497,21 +540,107 @@ struct TransferBrowserView<ScopeMenu: View>: View {
 
     case .populated:
       ForEach(browser.visibleRows) { row in
-        let isSelected = browser.selectedTorrentID == row.id
+        let isRowSelected =
+          isSelecting ? selectedIDs.contains(row.id) : (browser.selectedTorrentID == row.id)
         Button {
-          guard canInspectTask else { return }
-          onInspectTask(row.id)
+          if isSelecting {
+            if selectedIDs.contains(row.id) {
+              selectedIDs.remove(row.id)
+            } else {
+              selectedIDs.insert(row.id)
+            }
+          } else {
+            guard canInspectTask else { return }
+            onInspectTask(row.id)
+          }
         } label: {
-          TransferRowView(row: row, isSelected: isSelected)
+          HStack(spacing: 10) {
+            if isSelecting {
+              Image(systemName: isRowSelected ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(isRowSelected ? Color.accentColor : .secondary)
+                .font(.title3)
+            }
+            TransferRowView(row: row, isSelected: isRowSelected)
+          }
         }
         .buttonStyle(.plain)
-        .disabled(!canInspectTask)
+        .disabled(!isSelecting && !canInspectTask)
         .listRowBackground(
-          isSelected
+          isRowSelected
             ? MobileTheme.selectedRowSurface.color(for: colorScheme)
             : Color.clear
         )
       }
     }
+  }
+
+  private var batchActionBar: some View {
+    VStack(spacing: 8) {
+      HStack {
+        Text(L10n.format("%lld selected", selectedIDs.count))
+          .font(.caption.weight(.semibold))
+        Spacer()
+        Button(
+          selectedIDs.count == browser.visibleRows.count && !browser.visibleRows.isEmpty
+            ? L10n.string("Clear")
+            : L10n.string("Select All")
+        ) {
+          if selectedIDs.count == browser.visibleRows.count {
+            selectedIDs.removeAll()
+          } else {
+            selectedIDs = Set(browser.visibleRows.map(\.id))
+          }
+        }
+        .font(.caption)
+      }
+      HStack(spacing: 8) {
+        Button {
+          triggerBatch(.pause)
+        } label: {
+          Label(L10n.string("Pause"), systemImage: "pause.fill")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button {
+          triggerBatch(.resume)
+        } label: {
+          Label(L10n.string("Resume"), systemImage: "play.fill")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button(role: .destructive) {
+          triggerBatch(.remove(deleteLocalData: false))
+        } label: {
+          Label(L10n.string("Remove"), systemImage: "trash")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+      }
+      .controlSize(.small)
+      .disabled(selectedIDs.isEmpty)
+    }
+    .padding(.horizontal)
+    .padding(.vertical, 10)
+    .background(.bar)
+  }
+
+  private func triggerBatch(_ action: MobileBatchAction) {
+    guard let serverID = browser.serverProfile?.id,
+      let onRequestBatchAction,
+      !selectedIDs.isEmpty
+    else { return }
+    let targets = browser.visibleRows.compactMap { row -> MobileBatchTarget? in
+      guard selectedIDs.contains(row.id) else { return nil }
+      return MobileBatchTarget(
+        serverID: serverID,
+        torrentID: row.id,
+        name: row.name,
+        observedStatus: row.status
+      )
+    }
+    guard !targets.isEmpty else { return }
+    isSelecting = false
+    selectedIDs.removeAll()
+    onRequestBatchAction(action, targets)
   }
 }

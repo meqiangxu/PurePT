@@ -122,10 +122,12 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           test
 
+      # Parallel suites can starve timer-sensitive tests on shared simulator runners.
       - name: Run PurePTCoreTests on iOS Simulator
         run: >-
           xcodebuild
           -scheme PurePTCoreTests
+          -parallel-testing-enabled NO
           -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.iphone_id }}"
           CODE_SIGNING_ALLOWED=NO
           test

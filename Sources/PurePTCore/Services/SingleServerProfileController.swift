@@ -466,10 +466,16 @@ public struct SingleServerProfileController: Sendable {
       return try replaceDraft.buildProfile(id: newID, preservedPassword: nil)
 
     case .edit(let existingID):
+      let resolvedExisting: ServerProfile?
+      if let existing = existingProfile, existing.id == existingID {
+        resolvedExisting = existing
+      } else {
+        resolvedExisting = try? store.resolveProfile(id: existingID)
+      }
       let preservedPassword: String?
       if draft.credentialMode == .keepExisting {
         // Empty is a valid snapshot. Never borrow a later password for an older draft.
-        if let existing = existingProfile, existing.id == existingID {
+        if let existing = resolvedExisting {
           preservedPassword = existing.password
         } else {
           preservedPassword = try store.resolveProfile(id: existingID).password
@@ -477,7 +483,15 @@ public struct SingleServerProfileController: Sendable {
       } else {
         preservedPassword = nil
       }
-      return try draft.buildProfile(id: existingID, preservedPassword: preservedPassword)
+      var candidate = try draft.buildProfile(id: existingID, preservedPassword: preservedPassword)
+      if let existing = resolvedExisting {
+        candidate.downloadDirPresets = existing.downloadDirPresets
+        candidate.remotePathMappings = existing.remotePathMappings
+        candidate.fleetMonitoringEnabled = existing.fleetMonitoringEnabled
+        candidate.alternativeEndpoints = existing.alternativeEndpoints
+        candidate.activeEndpointID = existing.activeEndpointID
+      }
+      return candidate
     }
   }
 }

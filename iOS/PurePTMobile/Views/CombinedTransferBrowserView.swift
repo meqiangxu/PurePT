@@ -12,7 +12,37 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
   let onAddTransfer: () -> Void
   let onAddServer: () -> Void
   let onError: (String) -> Void
+  let hasBatchAccess: Bool
+  let onRequestBatchPro: (() -> Void)?
+  let onRequestBatchAction: ((MobileBatchAction, [MobileBatchTarget]) -> Void)?
   @ViewBuilder let scopeMenu: () -> ScopeMenu
+
+  @State private var isSelecting = false
+  @State private var selectedScopedIDs: Set<ScopedTorrentID> = []
+
+  init(
+    coordinator: MobileFleetTransferCoordinator,
+    canInspectTask: Bool,
+    onInspectTask: @escaping (ScopedTorrentID) -> Void,
+    onAddTransfer: @escaping () -> Void,
+    onAddServer: @escaping () -> Void,
+    onError: @escaping (String) -> Void,
+    hasBatchAccess: Bool = false,
+    onRequestBatchPro: (() -> Void)? = nil,
+    onRequestBatchAction: ((MobileBatchAction, [MobileBatchTarget]) -> Void)? = nil,
+    @ViewBuilder scopeMenu: @escaping () -> ScopeMenu
+  ) {
+    self.coordinator = coordinator
+    self.canInspectTask = canInspectTask
+    self.onInspectTask = onInspectTask
+    self.onAddTransfer = onAddTransfer
+    self.onAddServer = onAddServer
+    self.onError = onError
+    self.hasBatchAccess = hasBatchAccess
+    self.onRequestBatchPro = onRequestBatchPro
+    self.onRequestBatchAction = onRequestBatchAction
+    self.scopeMenu = scopeMenu
+  }
 
   private var searchBinding: Binding<String> {
     Binding(
@@ -65,11 +95,42 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
         }
       }
       ToolbarItem(placement: .primaryAction) {
-        Button(action: onAddTransfer) {
-          Label(L10n.string("Add Transfer"), systemImage: "plus")
+        HStack(spacing: 12) {
+          if onRequestBatchAction != nil {
+            Button(isSelecting ? L10n.string("Done") : L10n.string("Select")) {
+              if isSelecting {
+                isSelecting = false
+                selectedScopedIDs.removeAll()
+              } else if hasBatchAccess {
+                isSelecting = true
+              } else {
+                onRequestBatchPro?()
+              }
+            }
+          }
+          if !isSelecting {
+            Button(action: onAddTransfer) {
+              Label(L10n.string("Add Transfer"), systemImage: "plus")
+            }
+            .disabled(!coordinator.serverStates.contains(where: \.canPoll))
+          }
         }
-        .disabled(!coordinator.serverStates.contains(where: \.canPoll))
       }
+    }
+    .safeAreaInset(edge: .bottom) {
+      if isSelecting {
+        batchActionBar
+      }
+    }
+    .onChange(of: hasBatchAccess) { _, allowed in
+      if !allowed && isSelecting {
+        isSelecting = false
+        selectedScopedIDs.removeAll()
+      }
+    }
+    .onChange(of: coordinator.visibleRows) { _, rows in
+      let valid = Set(rows.map(\.scopedID))
+      selectedScopedIDs = selectedScopedIDs.intersection(valid)
     }
   }
 
@@ -436,15 +497,33 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
 
     case .populated:
       ForEach(coordinator.visibleRows) { row in
-        let isSelected = coordinator.selectedScopedID == row.scopedID
+        let isSelected =
+          isSelecting
+          ? selectedScopedIDs.contains(row.scopedID)
+          : (coordinator.selectedScopedID == row.scopedID)
         Button {
-          guard canInspectTask else { return }
-          onInspectTask(row.scopedID)
+          if isSelecting {
+            if selectedScopedIDs.contains(row.scopedID) {
+              selectedScopedIDs.remove(row.scopedID)
+            } else {
+              selectedScopedIDs.insert(row.scopedID)
+            }
+          } else {
+            guard canInspectTask else { return }
+            onInspectTask(row.scopedID)
+          }
         } label: {
-          CombinedTransferRowView(row: row, isSelected: isSelected)
+          HStack(spacing: 10) {
+            if isSelecting {
+              Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                .font(.title3)
+            }
+            CombinedTransferRowView(row: row, isSelected: isSelected)
+          }
         }
         .buttonStyle(.plain)
-        .disabled(!canInspectTask)
+        .disabled(!isSelecting && !canInspectTask)
         .listRowBackground(
           isSelected
             ? MobileTheme.selectedRowSurface.color(for: colorScheme)
@@ -452,6 +531,74 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
         )
       }
     }
+  }
+
+  private var batchActionBar: some View {
+    VStack(spacing: 8) {
+      HStack {
+        Text(L10n.format("%lld selected", selectedScopedIDs.count))
+          .font(.caption.weight(.semibold))
+        Spacer()
+        Button(
+          selectedScopedIDs.count == coordinator.visibleRows.count
+            && !coordinator.visibleRows.isEmpty
+            ? L10n.string("Clear")
+            : L10n.string("Select All")
+        ) {
+          if selectedScopedIDs.count == coordinator.visibleRows.count {
+            selectedScopedIDs.removeAll()
+          } else {
+            selectedScopedIDs = Set(coordinator.visibleRows.map(\.scopedID))
+          }
+        }
+        .font(.caption)
+      }
+      HStack(spacing: 8) {
+        Button {
+          triggerBatch(.pause)
+        } label: {
+          Label(L10n.string("Pause"), systemImage: "pause.fill")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button {
+          triggerBatch(.resume)
+        } label: {
+          Label(L10n.string("Resume"), systemImage: "play.fill")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        Button(role: .destructive) {
+          triggerBatch(.remove(deleteLocalData: false))
+        } label: {
+          Label(L10n.string("Remove"), systemImage: "trash")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+      }
+      .controlSize(.small)
+      .disabled(selectedScopedIDs.isEmpty)
+    }
+    .padding(.horizontal)
+    .padding(.vertical, 10)
+    .background(.bar)
+  }
+
+  private func triggerBatch(_ action: MobileBatchAction) {
+    guard let onRequestBatchAction, !selectedScopedIDs.isEmpty else { return }
+    let targets = coordinator.visibleRows.compactMap { row -> MobileBatchTarget? in
+      guard selectedScopedIDs.contains(row.scopedID) else { return nil }
+      return MobileBatchTarget(
+        serverID: row.serverID,
+        torrentID: row.torrentID,
+        name: row.name,
+        observedStatus: row.status
+      )
+    }
+    guard !targets.isEmpty else { return }
+    isSelecting = false
+    selectedScopedIDs.removeAll()
+    onRequestBatchAction(action, targets)
   }
 
   private func healthSymbol(for server: CombinedServerState) -> String {

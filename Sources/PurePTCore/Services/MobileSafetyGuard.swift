@@ -277,6 +277,21 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
   fileprivate let binding: BackendProfileBinding
   fileprivate let payloads: [TorrentID: ReviewedPayload]
 
+  /// Structural identity for each action, including the full scope for data deletion.
+  struct ReviewedScope: Equatable, Sendable {
+    fileprivate let payloads: [TorrentID: ReviewedPayload]
+    fileprivate let hardlinks: BatchHardlinkInspectionSummary
+
+    func matches(_ id: TorrentID, in fresh: TransferActionSafetyReport) -> Bool {
+      guard let reviewed = payloads[id] else { return false }
+      return fresh.payloads[id] == reviewed
+    }
+  }
+
+  var reviewedScope: ReviewedScope {
+    ReviewedScope(payloads: payloads, hardlinks: hardlinks)
+  }
+
   /// Creates a transfer action safety report.
   fileprivate init(
     binding: BackendProfileBinding,
