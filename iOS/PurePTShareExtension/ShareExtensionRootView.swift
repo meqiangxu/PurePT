@@ -272,6 +272,7 @@ struct ShareExtensionRootView: View {
           )
           .font(.footnote)
           .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
 
           if case .ptSafeModeBlocked = lastError, preview.startImmediately {
             Button(L10n.string("Switch to Start Paused")) {
@@ -556,10 +557,22 @@ struct ShareExtensionRootView: View {
       } else {
         LabeledContent(
           L10n.string("Category"),
-          value: L10n.string("Not supported (use labels)")
+          value: preview.selectedCategory.map { displayText($0) }
+            ?? L10n.string("Not supported (use labels)")
         )
         .font(.caption)
         .foregroundStyle(.secondary)
+        if preview.selectedCategory != nil {
+          Button(L10n.string("Clear")) {
+            importCoordinator.updateCategory(nil)
+            if case .preview(let updated) = importCoordinator.state,
+              !updated.isDestinationOverridden
+            {
+              showDestination(updated.destinationDir)
+            }
+          }
+          .font(.caption)
+        }
       }
 
       if preview.autoClassification.supportsLabels {
@@ -592,6 +605,20 @@ struct ShareExtensionRootView: View {
       } else {
         Text(L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"))
           .font(.caption)
+        if !preview.selectedLabels.isEmpty {
+          LabeledContent(
+            L10n.string("Labels (comma-separated)"),
+            value: preview.selectedLabels.map(displayText).joined(separator: ", ")
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          Button(L10n.string("Clear")) {
+            maskedLabels = nil
+            labelsText = ""
+            importCoordinator.updateLabels([])
+          }
+          .font(.caption)
+        }
       }
     }
   }

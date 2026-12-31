@@ -57,8 +57,9 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetProfileGenerationByID: [UUID: UInt64] = [:]
   @ObservationIgnored var fleetProfileTokenByID: [UUID: String] = [:]
   @ObservationIgnored var fleetActiveBindingTokenByID: [UUID: String] = [:]
-  @ObservationIgnored var backgroundFleetActiveEndpoints: [UUID: ServerEndpoint] = [:]
+  var backgroundFleetActiveEndpoints: [UUID: ServerEndpoint] = [:]
   @ObservationIgnored var backgroundFleetMonitorGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored var dismissedEndpointConfirmationIDsByProfileID: [UUID: UUID] = [:]
   @ObservationIgnored let fleetUpdateStamps = OSAllocatedUnfairLock<[UUID: UInt64]>(
     initialState: [:]
   )

@@ -1455,6 +1455,135 @@ struct ServerEndpointAndFailoverTests {
         == .match(overlapCount: 1)
     )
   }
+
+  @Test("FleetMonitor emits endpointState across same-host path switch, confirmation, and dismiss")
+  func fleetMonitorEmitsEndpointStateAndTracksSameHostPaths() async throws {
+    let host = "shared.example.local"
+    let pathA = "/rpc-a"
+    let pathB = "/rpc-b"
+    let hashA = String(repeating: "a", count: 40)
+    let hashB = String(repeating: "b", count: 40)
+    let pathAUp = BoolSwitch(true)
+    let pathBMatchesIdentity = BoolSwitch(true)
+
+    let transport = MockEndpointTransport { request in
+      guard request.url?.host == host else {
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      let path = request.url?.path ?? ""
+      if path == pathA {
+        if await pathAUp.value() {
+          return transmissionResponse(for: request, sessionID: "sess-a", hashes: [hashA])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if path == pathB {
+        let hashes = await pathBMatchesIdentity.value() ? [hashA] : [hashB]
+        return transmissionResponse(for: request, sessionID: "sess-b", hashes: hashes)
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let pathBAlt = ServerEndpoint(
+      id: UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-000000000002") ?? UUID(),
+      label: "Path B",
+      host: host,
+      port: 9091,
+      rpcPath: pathB,
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-000000000001") ?? UUID(),
+      name: "Shared Host",
+      host: host,
+      port: 9091,
+      rpcPath: pathA,
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [pathBAlt]
+    )
+    let selectedID = UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-000000000009") ?? UUID()
+    let recorder = FleetUpdateRecorder()
+
+    let monitor = FleetMonitor(transport: transport, requestTimeout: 2.0)
+    await monitor.setOnSnapshotUpdate { update in
+      Task { await recorder.append(update) }
+    }
+    await monitor.reconcile(
+      profiles: [profile],
+      selectedProfileID: selectedID,
+      isRunning: false
+    )
+
+    // Baseline poll on /rpc-a.
+    let baseline = try #require(
+      await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true)
+    )
+    #expect(baseline.activeEndpoint?.id == profile.primaryEndpoint.id)
+    #expect(baseline.activeEndpoint?.rpcPath == pathA)
+    #expect(baseline.endpointState?.pendingConfirmation == nil)
+
+    // Fail /rpc-a -> automatic failover to /rpc-b (same host:port, different path).
+    await pathAUp.set(false)
+    let switched = try #require(
+      await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true)
+    )
+    #expect(switched.activeEndpoint?.id == pathBAlt.id)
+    #expect(switched.activeEndpoint?.rpcPath == pathB)
+    #expect(switched.snapshot.displayAddress == pathBAlt.displayAddress)
+    #expect(switched.endpointState?.records[pathBAlt.id]?.succeeded == true)
+    #expect(switched.endpointState?.pendingConfirmation == nil)
+
+    // Reset back to /rpc-a baseline, then fail /rpc-a with mismatched /rpc-b identity.
+    await pathAUp.set(true)
+    await pathBMatchesIdentity.set(false)
+    await monitor.reconcile(
+      profiles: [profile],
+      selectedProfileID: selectedID,
+      isRunning: false,
+      resetProfileIDs: [profile.id]
+    )
+    _ = try #require(await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true))
+    await pathAUp.set(false)
+    let confirmUpdate = try #require(
+      await monitor.pollProfileUpdateOnce(profile, forceSessionFetch: true)
+    )
+    #expect(confirmUpdate.activeEndpoint?.id == profile.primaryEndpoint.id)
+    let pending = try #require(confirmUpdate.endpointState?.pendingConfirmation)
+    #expect(pending.candidateEndpoint.id == pathBAlt.id)
+    #expect(confirmUpdate.endpointState?.records[pathBAlt.id] != nil)
+
+    // Stale confirmationID must neither dismiss nor confirm the live pending request.
+    let staleID = UUID()
+    await monitor.dismissPendingEndpointSwitch(for: profile.id, confirmationID: staleID)
+    #expect(await monitor.pendingEndpointConfirmation(for: profile.id)?.id == pending.id)
+    #expect(
+      await monitor.confirmPendingEndpointSwitch(for: profile.id, confirmationID: staleID) == nil
+    )
+    #expect(await monitor.pendingEndpointConfirmation(for: profile.id)?.id == pending.id)
+
+    // Dismissing with the matching ID emits a newer update with pendingConfirmation cleared.
+    await monitor.dismissPendingEndpointSwitch(for: profile.id, confirmationID: pending.id)
+    let afterDismiss = try #require(await monitor.cachedSnapshotUpdates()[profile.id])
+    #expect(afterDismiss.sequence > confirmUpdate.sequence)
+    #expect(afterDismiss.endpointState?.pendingConfirmation == nil)
+    #expect(await monitor.pendingEndpointConfirmation(for: profile.id) == nil)
+    await monitor.stopAll()
+  }
+}
+
+private actor FleetUpdateRecorder {
+  private var updates: [FleetSnapshotUpdate] = []
+
+  func append(_ update: FleetSnapshotUpdate) {
+    updates.append(update)
+  }
+
+  func all() -> [FleetSnapshotUpdate] {
+    updates
+  }
 }
 
 private actor LiveProfileBox {

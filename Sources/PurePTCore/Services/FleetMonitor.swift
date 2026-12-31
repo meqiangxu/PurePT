@@ -55,7 +55,11 @@ public actor FleetMonitor {
         connectionGeneration: pollGeneration,
         snapshot: snapshot,
         activeEndpoint: activeEndpoint,
-        safetyUpdatedAt: safetyUpdatedAt
+        safetyUpdatedAt: safetyUpdatedAt,
+        endpointState: FleetEndpointStateUpdate(
+          records: endpointRecords,
+          pendingConfirmation: pendingEndpointConfirmation
+        )
       )
     }
   }
@@ -863,10 +867,16 @@ public actor FleetMonitor {
   }
 
   /// Confirms a pending endpoint identity switch for a background-monitored server profile.
-  public func confirmPendingEndpointSwitch(for profileID: UUID) -> FleetSnapshotUpdate? {
+  public func confirmPendingEndpointSwitch(
+    for profileID: UUID,
+    confirmationID: UUID? = nil
+  ) -> FleetSnapshotUpdate? {
     guard var state = states[profileID],
       let request = state.pendingEndpointConfirmation
     else {
+      return nil
+    }
+    if let confirmationID, request.id != confirmationID {
       return nil
     }
     guard
@@ -909,8 +919,18 @@ public actor FleetMonitor {
   }
 
   /// Dismisses a pending endpoint identity confirmation for a background-monitored server profile.
-  public func dismissPendingEndpointSwitch(for profileID: UUID) {
-    states[profileID]?.pendingEndpointConfirmation = nil
+  public func dismissPendingEndpointSwitch(for profileID: UUID, confirmationID: UUID? = nil) {
+    guard var state = states[profileID],
+      let request = state.pendingEndpointConfirmation
+    else {
+      return
+    }
+    if let confirmationID, request.id != confirmationID {
+      return
+    }
+    state.pendingEndpointConfirmation = nil
+    _ = emitUpdate(for: &state)
+    states[profileID] = state
   }
 
   private func isFailoverCurrent(

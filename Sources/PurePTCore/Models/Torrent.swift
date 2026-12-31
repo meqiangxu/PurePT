@@ -26,14 +26,19 @@ public enum TorrentStatus: Int, Codable, Hashable, Sendable {
 
   /// Localized human-readable label for this status.
   public var label: String {
+    label(locale: L10n.currentLocale)
+  }
+
+  /// Localized human-readable label for this status in the specified locale.
+  public func label(locale: String) -> String {
     switch self {
-    case .stopped: return L10n.string("Paused")
-    case .checkWait: return L10n.string("Queued to Verify")
-    case .check: return L10n.string("Verifying")
-    case .downloadWait: return L10n.string("Queued")
-    case .download: return L10n.string("Downloading")
-    case .seedWait: return L10n.string("Queued to Seed")
-    case .seed: return L10n.string("Seeding")
+    case .stopped: return L10n.string("Paused", locale: locale)
+    case .checkWait: return L10n.string("Queued to Verify", locale: locale)
+    case .check: return L10n.string("Verifying", locale: locale)
+    case .downloadWait: return L10n.string("Queued", locale: locale)
+    case .download: return L10n.string("Downloading", locale: locale)
+    case .seedWait: return L10n.string("Queued to Seed", locale: locale)
+    case .seed: return L10n.string("Seeding", locale: locale)
     }
   }
 
