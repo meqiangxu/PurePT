@@ -443,7 +443,7 @@ struct Issue340MultiServerImportTests {
       MultiServerImportTargetDraft(
         serverID: seedbox.id,
         isIncluded: true,
-        categoryOverride: "movies"
+        categoryOverride: .set("movies")
       ),
     ]
     let plan = MultiServerImportCoordinator.buildReview(
@@ -3015,6 +3015,160 @@ struct Issue340MultiServerImportTests {
       + "7:privatei1ee"
     let root = "d8:announce27:https://tracker.example/ann4:info\(info)12:piece layersdee"
     return Data(root.utf8)
+  }
+
+  @Test("Category override distinguishes inherit, clear, and set (#520)")
+  func categoryOverrideModesDistinguished() async throws {
+    let qbtInherit = ServerProfile(
+      id: UUID(),
+      name: "qBT Inherit",
+      host: "qbt-inherit.example",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbtClear = ServerProfile(
+      id: UUID(),
+      name: "qBT Clear",
+      host: "qbt-clear.example",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbtSet = ServerProfile(
+      id: UUID(),
+      name: "qBT Set",
+      host: "qbt-set.example",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let qbtBlankSet = ServerProfile(
+      id: UUID(),
+      name: "qBT Blank",
+      host: "qbt-blank.example",
+      port: 8080,
+      engine: .qbittorrent
+    )
+    let txCleared = ServerProfile(
+      id: UUID(),
+      name: "TX Clear",
+      host: "tx-clear.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let txInherited = ServerProfile(
+      id: UUID(),
+      name: "TX Inherit",
+      host: "tx-inherit.example",
+      port: 9091,
+      engine: .transmission
+    )
+    let allServers = [qbtInherit, qbtClear, qbtSet, qbtBlankSet, txCleared, txInherited]
+    let categories = [
+      TorrentCategory(name: "Movies", savePath: "/downloads/movies"),
+      TorrentCategory(name: "TV", savePath: "/downloads/tv"),
+    ]
+    var probes: [UUID: MultiServerImportServerProbe] = [:]
+    for (offset, server) in allServers.enumerated() {
+      probes[server.id] = MultiServerImportServerProbe(
+        profile: server,
+        connectionGeneration: UInt64(offset + 1),
+        isAvailable: true,
+        sessionDownloadDir: "/downloads/\(offset)",
+        isPTSafe: true,
+        supportedCategories: server.capabilities.supportsCategories ? categories : [],
+        categoriesLoaded: server.capabilities.supportsCategories
+      )
+    }
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "c", count: 40))&dn=Example"
+      )
+    )
+    let drafts = [
+      MultiServerImportTargetDraft(serverID: qbtInherit.id, categoryOverride: .inherit),
+      MultiServerImportTargetDraft(serverID: qbtClear.id, categoryOverride: .clear),
+      MultiServerImportTargetDraft(serverID: qbtSet.id, categoryOverride: .set("  TV  ")),
+      MultiServerImportTargetDraft(serverID: qbtBlankSet.id, categoryOverride: .set("   ")),
+      MultiServerImportTargetDraft(serverID: txCleared.id, categoryOverride: .clear),
+      MultiServerImportTargetDraft(serverID: txInherited.id, categoryOverride: .inherit),
+    ]
+    let config = MultiServerImportConfig(
+      ptSafeModeEnabled: true,
+      defaultPaused: false,
+      defaultCategory: "Movies"
+    )
+    let plan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: drafts,
+      probesByServerID: probes,
+      allServers: allServers,
+      config: config
+    )
+
+    let byID = Dictionary(uniqueKeysWithValues: plan.targets.map { ($0.serverID, $0) })
+    #expect(byID[qbtInherit.id]?.effectiveCategory == "Movies")
+    #expect(byID[qbtClear.id]?.effectiveCategory == nil)
+    #expect(byID[qbtSet.id]?.effectiveCategory == "TV")
+    #expect(byID[qbtBlankSet.id]?.effectiveCategory == nil)
+    #expect(byID[txCleared.id]?.effectiveCategory == nil)
+    #expect(byID[txInherited.id]?.effectiveCategory == nil)
+    #expect(
+      !(byID[txCleared.id]?.warnings.contains {
+        if case .categoryUnsupported = $0 { return true }
+        return false
+      } ?? true)
+    )
+    #expect(
+      byID[txInherited.id]?.warnings.contains {
+        if case .categoryUnsupported(let category) = $0 { return category == "Movies" }
+        return false
+      } == true
+    )
+
+    let backends: [UUID: ImportMockBackend] = Dictionary(
+      uniqueKeysWithValues: allServers.map { ($0.id, ImportMockBackend(profile: $0)) }
+    )
+    let generations: [UUID: UInt64] = Dictionary(
+      uniqueKeysWithValues: allServers.enumerated().map { ($0.element.id, UInt64($0.offset + 1)) }
+    )
+    let deps = MultiServerImportDependencies(
+      resolveServer: { id in
+        guard let server = allServers.first(where: { $0.id == id }),
+          let backend = backends[id],
+          let generation = generations[id]
+        else {
+          return nil
+        }
+        return MultiServerImportResolvedServer(
+          profile: server,
+          connectionGeneration: generation,
+          isAvailable: true,
+          backend: backend
+        )
+      },
+      logStore: InMemoryBatchOperationLogStore()
+    )
+
+    let executionPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [
+        MultiServerImportTargetDraft(serverID: qbtInherit.id, categoryOverride: .inherit),
+        MultiServerImportTargetDraft(serverID: qbtClear.id, categoryOverride: .clear),
+        MultiServerImportTargetDraft(serverID: qbtSet.id, categoryOverride: .set("TV")),
+      ],
+      probesByServerID: probes,
+      allServers: [qbtInherit, qbtClear, qbtSet],
+      config: config
+    )
+    let result = await MultiServerImportCoordinator.execute(
+      plan: executionPlan,
+      config: config,
+      dependencies: deps
+    )
+    #expect(result.totalCounts.confirmed == 3)
+    #expect(await backends[qbtInherit.id]?.addCalls.first?.category == "Movies")
+    #expect(await backends[qbtClear.id]?.addCalls.first?.category == nil)
+    #expect(await backends[qbtSet.id]?.addCalls.first?.category == "TV")
   }
 }
 

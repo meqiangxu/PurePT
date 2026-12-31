@@ -297,15 +297,21 @@ extension AppState {
     }
   }
 
-  /// Updates an explicit category override for one category-capable server in the review plan.
+  /// Updates or explicitly clears the category override for one server in the review plan.
   func setMultiServerImportCategory(_ rawCategory: String, for serverID: UUID) {
     guard !fleetBridge.isMultiServerImportExecuting,
       let index = fleetBridge.multiServerImportDrafts.firstIndex(where: { $0.serverID == serverID })
     else {
       return
     }
-    let normalized = TorrentCategoryUtility.normalizeName(rawCategory)
-    fleetBridge.multiServerImportDrafts[index].categoryOverride = normalized
+    let trimmed = rawCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      fleetBridge.multiServerImportDrafts[index].categoryOverride = .clear
+    } else if let normalized = TorrentCategoryUtility.normalizeName(trimmed) {
+      fleetBridge.multiServerImportDrafts[index].categoryOverride = .set(normalized)
+    } else {
+      return
+    }
     rebuildMultiServerImportPlan()
   }
 

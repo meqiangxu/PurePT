@@ -856,6 +856,226 @@ struct Issue340MultiServerImportAppTests {
       #expect(await transport.startCount == 0, "\(scenario.label)")
     }
   }
+
+  @MainActor
+  @Test("Selecting None clears inherited category for one qBittorrent target only (#520)")
+  func clearingCategoryRemovesOnlySelectedTargetCategory() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue520-clear-category")
+    defer {
+      TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+    }
+
+    let serverA = ServerProfile(
+      id: UUID(),
+      name: "qBT A",
+      host: "qbt-a.example",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let serverB = ServerProfile(
+      id: UUID(),
+      name: "qBT B",
+      host: "qbt-b.example",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = QBTCategoryReviewMockTransport()
+    let appState = AppState(
+      profiles: [serverA, serverB],
+      selectedProfileID: serverA.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "5.2.2",
+      rpcVersion: 2,
+      downloadDir: "/downloads",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.sessionStats = SessionStats(
+      activeTorrentCount: 0,
+      downloadSpeed: 0,
+      pausedTorrentCount: 0,
+      torrentCount: 0,
+      uploadSpeed: 0
+    )
+    appState.torrents = []
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "d", count: 40))&dn=CategoryTest"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [serverA.id, serverB.id],
+      initialPaused: false,
+      initialCategory: "Movies"
+    )
+    await appState.fleetBridge.multiServerImportProbeTask?.value
+
+    let initialPlan = try #require(appState.multiServerImportPlan)
+    let initialA = try #require(initialPlan.targets.first { $0.serverID == serverA.id })
+    let initialB = try #require(initialPlan.targets.first { $0.serverID == serverB.id })
+    #expect(initialA.effectiveCategory == "Movies")
+    #expect(initialB.effectiveCategory == "Movies")
+    #expect(initialA.categoriesLoaded == true)
+    #expect(initialB.categoriesLoaded == true)
+
+    // Selecting "None" passes "" which must explicitly clear serverA only.
+    appState.setMultiServerImportCategory("", for: serverA.id)
+    let clearedPlan = try #require(appState.multiServerImportPlan)
+    #expect(clearedPlan.targets.first { $0.serverID == serverA.id }?.effectiveCategory == nil)
+    #expect(clearedPlan.targets.first { $0.serverID == serverB.id }?.effectiveCategory == "Movies")
+
+    // Re-probing must preserve the explicit clear for serverA and inheritance for serverB.
+    await appState.refreshMultiServerImportProbes()
+    let refreshedPlan = try #require(appState.multiServerImportPlan)
+    #expect(refreshedPlan.targets.first { $0.serverID == serverA.id }?.effectiveCategory == nil)
+    #expect(
+      refreshedPlan.targets.first { $0.serverID == serverB.id }?.effectiveCategory == "Movies"
+    )
+
+    // Selecting an explicit category overrides, and blank input clears again.
+    appState.setMultiServerImportCategory("TV", for: serverA.id)
+    #expect(
+      appState.multiServerImportPlan?.targets.first { $0.serverID == serverA.id }?.effectiveCategory
+        == "TV"
+    )
+    appState.setMultiServerImportCategory("   ", for: serverA.id)
+    #expect(
+      appState.multiServerImportPlan?.targets.first { $0.serverID == serverA.id }?.effectiveCategory
+        == nil
+    )
+
+    // Invalid non-blank input with a newline must not clear serverB's inherited category.
+    appState.setMultiServerImportCategory("Movies\nHD", for: serverB.id)
+    #expect(
+      appState.multiServerImportPlan?.targets.first { $0.serverID == serverB.id }?.effectiveCategory
+        == "Movies"
+    )
+
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.failed == 0)
+
+    let fieldsA = try #require(await transport.lastAddFields(for: "qbt-a.example"))
+    let fieldsB = try #require(await transport.lastAddFields(for: "qbt-b.example"))
+    #expect(fieldsA["category"] == nil)
+    #expect(fieldsB["category"] == "Movies")
+  }
+}
+
+private actor QBTCategoryReviewMockTransport: RPCTransport {
+  private var capturedAddFieldsByHost: [String: [String: String]] = [:]
+
+  func lastAddFields(for host: String) -> [String: String]? {
+    capturedAddFieldsByHost[host]
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard let url = request.url, let host = url.host else {
+      throw URLError(.badURL)
+    }
+    let path = url.path
+    if path.hasSuffix("/auth/login") {
+      return try Self.httpResponse(
+        url: url,
+        status: 200,
+        body: Data("Ok.".utf8),
+        headers: ["Set-Cookie": "SID=sid-\(host); Path=/; HttpOnly"]
+      )
+    }
+    if path.hasSuffix("/app/version") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("v5.2.2".utf8))
+    }
+    if path.hasSuffix("/app/webapiVersion") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("2.11.4".utf8))
+    }
+    if path.hasSuffix("/app/preferences") {
+      let prefs = """
+        {
+          "dht":false,
+          "pex":false,
+          "lsd":false,
+          "save_path":"/downloads/\(host)",
+          "alt_dl_limit":0,
+          "alt_up_limit":0
+        }
+        """
+      return try Self.httpResponse(url: url, status: 200, body: Data(prefs.utf8))
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("0".utf8))
+    }
+    if path.hasSuffix("/torrents/categories") {
+      let categories = """
+        {
+          "Movies":{"name":"Movies","savePath":"/downloads/movies"},
+          "TV":{"name":"TV","savePath":"/downloads/tv"}
+        }
+        """
+      return try Self.httpResponse(url: url, status: 200, body: Data(categories.utf8))
+    }
+    if path.hasSuffix("/torrents/info") {
+      return try Self.httpResponse(url: url, status: 200, body: Data("[]".utf8))
+    }
+    if path.hasSuffix("/torrents/add") {
+      if let body = request.httpBody, let text = String(data: body, encoding: .utf8) {
+        capturedAddFieldsByHost[host] = Self.parseFormFields(text)
+      }
+      return try Self.httpResponse(url: url, status: 200, body: Data("Ok.".utf8))
+    }
+    return try Self.httpResponse(url: url, status: 200, body: Data("[]".utf8))
+  }
+
+  private static func parseFormFields(_ body: String) -> [String: String] {
+    var result: [String: String] = [:]
+    for pair in body.split(separator: "&") {
+      let parts = pair.split(separator: "=", maxSplits: 1)
+      guard let rawKey = parts.first else { continue }
+      let rawValue = parts.count > 1 ? String(parts[1]) : ""
+      let key =
+        String(rawKey)
+        .replacingOccurrences(of: "+", with: " ")
+        .removingPercentEncoding ?? String(rawKey)
+      let value =
+        rawValue
+        .replacingOccurrences(of: "+", with: " ")
+        .removingPercentEncoding ?? rawValue
+      result[key] = value
+    }
+    return result
+  }
+
+  private static func httpResponse(
+    url: URL,
+    status: Int,
+    body: Data,
+    headers: [String: String] = ["Content-Type": "application/json"]
+  ) throws -> (Data, URLResponse) {
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+      )
+    else {
+      throw URLError(.badServerResponse)
+    }
+    return (body, response)
+  }
 }
 
 private actor QBTMultiImportAppMockTransport: RPCTransport {
