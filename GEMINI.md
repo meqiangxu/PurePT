@@ -223,7 +223,9 @@
 
 ## Required Verification
 
-Before committing or pushing, run:
+See `AGENTS.md` for the concise path-to-verification table matching
+`.github/workflows/ci.yml` and `.github/workflows/ci-ios.yml`. Before
+committing or pushing, run:
 
 1. `./Scripts/lint.sh` (or `./Scripts/lint.sh --fix`)
 2. `./Scripts/run_tests.sh` (pass `--require-integration` and
@@ -240,8 +242,12 @@ Before committing or pushing, run:
    (matches Ubuntu CI; `npm --prefix Extensions/Raycast test` for unit-only
    checks; `Extensions/Browser/scripts/test_extension.sh` for Browser extension
    changes)
-6. When changing `iOS/` or `PurePTCore` platform adapters (with Xcode + iOS
-   SDK): verify simulator builds/tests
-   (`xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS Simulator' build-for-testing`),
-   iOS `PurePTCoreTests`, and unsigned device compilation
+6. When changing any `iOS/**`, `Sources/PurePTCore/**`,
+   `Tests/PurePTCoreTests/**`, `Package.swift`, or `Package.resolved` (all paths
+   that trigger `ci-ios.yml`, with Xcode + iOS SDK): verify simulator
+   build-for-testing
+   (`xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing`),
+   `PurePTMobile` iPhone/iPad simulator tests (`CODE_SIGNING_ALLOWED=NO`),
+   iOS `PurePTCoreTests` (`-parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO`),
+   and unsigned device compilation
    (`-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`)
