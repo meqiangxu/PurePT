@@ -72,13 +72,17 @@ private actor MockAppEndpointTransport: RPCTransport {
   }
 }
 
-private func appSessionJSON(version: String = "4.0.6", safe: Bool = true) -> Data {
+private func appSessionJSON(
+  version: String = "4.0.6",
+  downloadDir: String = "/downloads",
+  safe: Bool = true
+) -> Data {
   let obj: [String: Any] = [
     "result": "success",
     "arguments": [
       "version": version,
       "rpc-version": 17,
-      "download-dir": "/downloads",
+      "download-dir": downloadDir,
       "dht-enabled": !safe,
       "pex-enabled": !safe,
       "lpd-enabled": !safe,
@@ -150,6 +154,8 @@ private func appTransmissionStep(
   for request: URLRequest,
   sessionID: String,
   hashes: [String],
+  version: String = "4.0.6",
+  downloadDir: String = "/downloads",
   safe: Bool = true
 ) -> MockAppEndpointTransport.Step {
   guard let body = request.httpBody,
@@ -161,7 +167,11 @@ private func appTransmissionStep(
   let headers = ["X-Transmission-Session-Id": sessionID]
   switch method {
   case "session-get":
-    return .http(statusCode: 200, headers: headers, body: appSessionJSON(safe: safe))
+    return .http(
+      statusCode: 200,
+      headers: headers,
+      body: appSessionJSON(version: version, downloadDir: downloadDir, safe: safe)
+    )
   case "session-stats":
     return .http(statusCode: 200, headers: headers, body: appStatsJSON(torrentCount: hashes.count))
   case "torrent-get":
@@ -1719,6 +1729,222 @@ struct AppStateEndpointFailoverTests {
       #expect(!appState.activeServerTelemetry.isConnected)
       #expect(await transport.recordedHosts().isEmpty)
     }
+  }
+
+  @Test("Two daemons sharing one of 32 torrents require confirmation before any write or switch")
+  func twoDaemonsWithOneSharedHashRequireConfirmation() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-two-daemons-sparse-overlap"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    func hexHash(prefix: String, index: Int) -> String {
+      String(repeating: prefix, count: 38) + String(format: "%02x", index)
+    }
+
+    let sharedHash = hexHash(prefix: "0", index: 0)
+    let primaryHashes = [sharedHash] + (1...31).map { hexHash(prefix: "a", index: $0) }
+    let secondaryHashes = [sharedHash] + (1...31).map { hexHash(prefix: "b", index: $0) }
+
+    let primaryHost = "daemon-a.example.local"
+    let secondaryHost = "daemon-b.example.local"
+    let primaryUp = AppBoolState(true)
+    let secondarySafe = AppBoolState(false)
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == primaryHost {
+        guard await primaryUp.get() else {
+          return .failure(URLError(.cannotConnectToHost))
+        }
+        return appTransmissionStep(
+          for: request,
+          sessionID: "daemon-a-sid",
+          hashes: primaryHashes,
+          version: "4.0.6",
+          downloadDir: "/downloads-a",
+          safe: true
+        )
+      }
+      if host == secondaryHost {
+        if let body = request.httpBody,
+          let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+          (json["method"] as? String) == "session-set"
+        {
+          await secondarySafe.set(true)
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "daemon-b-sid"],
+            body: Data("{\"result\":\"success\",\"arguments\":{}}".utf8)
+          )
+        }
+        return appTransmissionStep(
+          for: request,
+          sessionID: "daemon-b-sid",
+          hashes: secondaryHashes,
+          version: "4.1.0",
+          downloadDir: "/downloads-b",
+          safe: await secondarySafe.get()
+        )
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in }
+
+    let secondaryAlt = ServerEndpoint(
+      label: "Secondary",
+      host: secondaryHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "f5385385-3853-8538-5385-385385385385") ?? UUID(),
+      name: "Primary Daemon",
+      host: primaryHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [secondaryAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    // Establish verified baseline on Daemon 1.
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.connectionState.isConnected)
+    #expect(appState.serverIdentitiesByProfileID[profile.id]?.torrentCount == 32)
+    #expect(appState.serverIdentitiesByProfileID[profile.id]?.downloadDir == "/downloads-a")
+    #expect(appState.serverIdentitiesByProfileID[profile.id]?.daemonVersion == "4.0.6")
+
+    // Lose Daemon 1; alternative points at Daemon 2 (shares 1/32 hashes, unsafe, different meta).
+    await primaryUp.set(false)
+    let outcome = await appState.runActiveServerFailover(
+      from: profile,
+      currentEndpoint: profile.primaryEndpoint,
+      epoch: appState.connectionEpoch,
+      refreshGen: appState.refreshGeneration
+    )
+
+    #expect(outcome == .needsConfirmation)
+    #expect(appState.selectedProfile.activeEndpointID == nil)
+    let pending = try #require(appState.pendingEndpointConfirmation(for: profile.id))
+    #expect(pending.candidateEndpoint.id == secondaryAlt.id)
+    #expect(pending.overlappingTorrentCount == 1)
+    #expect(pending.candidateVersion == "4.1.0")
+    #expect(pending.candidateTorrentCount == 32)
+    #expect(pending.baselineTorrentCount == 32)
+
+    // No safety-setting writes or mutations may reach Daemon 2 prior to confirmation.
+    let methodsBeforeConfirm = await transport.recordedMethods(for: secondaryHost)
+    #expect(!methodsBeforeConfirm.contains("session-set"))
+    #expect(!methodsBeforeConfirm.contains("torrent-add"))
+    #expect(await secondarySafe.get() == false)
+
+    // Once confirmed, PurePT switches and enforces PT Safe Mode on Daemon 2.
+    appState.confirmPendingEndpointSwitch(for: profile.id)
+    await appState.profileSwitchTask?.value
+
+    #expect(appState.pendingEndpointConfirmation(for: profile.id) == nil)
+    #expect(appState.selectedProfile.activeEndpointID == secondaryAlt.id)
+    let methodsAfterConfirm = await transport.recordedMethods(for: secondaryHost)
+    #expect(methodsAfterConfirm.contains("session-set"))
+    #expect(await secondarySafe.get() == true)
+  }
+
+  @Test("Automatic failover still succeeds for consistent 32-torrent snapshots")
+  func consistentSnapshotFailoverSwitchesAutomatically() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-consistent-auto-failover"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let hashes = (0...31).map {
+      String(repeating: "f", count: 38) + String(format: "%02x", $0)
+    }
+    let primaryHost = "consistent-a.example.local"
+    let altHost = "consistent-b.example.local"
+    let primaryUp = AppBoolState(true)
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == primaryHost {
+        guard await primaryUp.get() else {
+          return .failure(URLError(.cannotConnectToHost))
+        }
+        return appTransmissionStep(
+          for: request,
+          sessionID: "ca-sid",
+          hashes: hashes,
+          version: "4.0.6",
+          downloadDir: "/downloads",
+          safe: true
+        )
+      }
+      if host == altHost {
+        return appTransmissionStep(
+          for: request,
+          sessionID: "cb-sid",
+          hashes: hashes,
+          version: "4.1.0",
+          downloadDir: "/srv/downloads",
+          safe: true
+        )
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in }
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: altHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "f5385385-3853-8538-5385-385385385386") ?? UUID(),
+      name: "Consistent Daemon",
+      host: primaryHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    await appState.refresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    #expect(appState.connectionState.isConnected)
+
+    await primaryUp.set(false)
+    let outcome = await appState.runActiveServerFailover(
+      from: profile,
+      currentEndpoint: profile.primaryEndpoint,
+      epoch: appState.connectionEpoch,
+      refreshGen: appState.refreshGeneration
+    )
+    await appState.profileSwitchTask?.value
+
+    #expect(outcome == .switched)
+    #expect(appState.pendingEndpointConfirmation(for: profile.id) == nil)
+    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
   }
 }
 
