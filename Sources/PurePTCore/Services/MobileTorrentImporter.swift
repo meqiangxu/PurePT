@@ -237,6 +237,10 @@ public enum MobileImportValidationError: LocalizedError, Equatable, Sendable {
   case ptSafeModeBlocked(String)
   /// Another submission for the same transfer is already in progress.
   case duplicateSubmissionInFlight
+  /// Requested category is not supported by the target backend engine.
+  case unsupportedCategory(String)
+  /// Requested category does not exist on the target server.
+  case unavailableCategory(String)
   /// Active server profile or epoch changed while preparing or submitting.
   case serverChanged
   /// Daemon rejected or failed to add the transfer.
@@ -264,6 +268,16 @@ public enum MobileImportValidationError: LocalizedError, Equatable, Sendable {
       return L10n.string("The remote destination path contains invalid characters.")
     case .duplicateSubmissionInFlight:
       return L10n.string("This transfer is already being submitted. Please wait.")
+    case .unsupportedCategory(let category):
+      return L10n.format(
+        "Category \"%@\" cannot be applied because this server does not support categories.",
+        SensitiveTextRedactor.redactSensitiveText(category)
+      )
+    case .unavailableCategory(let category):
+      return L10n.format(
+        "Category \"%@\" is not available on this server. Choose an existing category or clear it.",
+        SensitiveTextRedactor.redactSensitiveText(category)
+      )
     case .serverChanged:
       return L10n.string("The active server changed before the transfer was added. Try again.")
     case .partialPriorityFailure(let name, let detail):
@@ -365,6 +379,20 @@ public struct MobileImportPreview: Equatable, Sendable {
   public let supportedFilePriorities: [TorrentFilePriority]
   /// Explanation of backend or source capability limitations, if any.
   public let capabilitiesNotice: String?
+  /// Automatic rule preview evaluating categories, labels, and presets for this import.
+  public let autoClassification: MobileAutoCategoryPreview
+  /// Selected category override or resolved automatic category (`nil` means uncategorized).
+  public let selectedCategory: String?
+  /// Selected label overrides or resolved automatic labels.
+  public let selectedLabels: [String]
+  /// True when the user explicitly overrode the category before submitting.
+  public let isCategoryOverridden: Bool
+  /// True when the user explicitly overrode the labels before submitting.
+  public let isLabelsOverridden: Bool
+  /// True when the user explicitly overrode the destination directory before submitting.
+  public let isDestinationOverridden: Bool
+  /// True when the destination came from an explicit override or a rule's directory preset.
+  public let isDestinationExplicitOrPreset: Bool
 
   fileprivate let binding: BackendProfileBinding
 
@@ -378,7 +406,14 @@ public struct MobileImportPreview: Equatable, Sendable {
     startImmediately: Bool,
     fileSelection: MobileImportFileSelection,
     supportedFilePriorities: [TorrentFilePriority] = TorrentFilePriority.allCases,
-    capabilitiesNotice: String?
+    capabilitiesNotice: String?,
+    autoClassification: MobileAutoCategoryPreview = .none,
+    selectedCategory: String? = nil,
+    selectedLabels: [String] = [],
+    isCategoryOverridden: Bool = false,
+    isLabelsOverridden: Bool = false,
+    isDestinationOverridden: Bool = false,
+    isDestinationExplicitOrPreset: Bool = false
   ) {
     self.binding = binding
     self.prepared = prepared
@@ -390,6 +425,13 @@ public struct MobileImportPreview: Equatable, Sendable {
     self.fileSelection = fileSelection
     self.supportedFilePriorities = supportedFilePriorities
     self.capabilitiesNotice = capabilitiesNotice
+    self.autoClassification = autoClassification
+    self.selectedCategory = selectedCategory
+    self.selectedLabels = selectedLabels
+    self.isCategoryOverridden = isCategoryOverridden
+    self.isLabelsOverridden = isLabelsOverridden
+    self.isDestinationOverridden = isDestinationOverridden
+    self.isDestinationExplicitOrPreset = isDestinationExplicitOrPreset
   }
 
   /// Returns a copy with an updated remote destination directory.
@@ -406,7 +448,14 @@ public struct MobileImportPreview: Equatable, Sendable {
       startImmediately: startImmediately,
       fileSelection: fileSelection,
       supportedFilePriorities: supportedFilePriorities,
-      capabilitiesNotice: capabilitiesNotice
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: selectedCategory,
+      selectedLabels: selectedLabels,
+      isCategoryOverridden: isCategoryOverridden,
+      isLabelsOverridden: isLabelsOverridden,
+      isDestinationOverridden: true,
+      isDestinationExplicitOrPreset: normalized != nil
     )
   }
 
@@ -422,7 +471,14 @@ public struct MobileImportPreview: Equatable, Sendable {
       startImmediately: start,
       fileSelection: fileSelection,
       supportedFilePriorities: supportedFilePriorities,
-      capabilitiesNotice: capabilitiesNotice
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: selectedCategory,
+      selectedLabels: selectedLabels,
+      isCategoryOverridden: isCategoryOverridden,
+      isLabelsOverridden: isLabelsOverridden,
+      isDestinationOverridden: isDestinationOverridden,
+      isDestinationExplicitOrPreset: isDestinationExplicitOrPreset
     )
   }
 
@@ -438,7 +494,60 @@ public struct MobileImportPreview: Equatable, Sendable {
       startImmediately: startImmediately,
       fileSelection: selection,
       supportedFilePriorities: supportedFilePriorities,
-      capabilitiesNotice: capabilitiesNotice
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: selectedCategory,
+      selectedLabels: selectedLabels,
+      isCategoryOverridden: isCategoryOverridden,
+      isLabelsOverridden: isLabelsOverridden,
+      isDestinationOverridden: isDestinationOverridden,
+      isDestinationExplicitOrPreset: isDestinationExplicitOrPreset
+    )
+  }
+
+  /// Returns a copy with an overridden category choice (`nil` clears to uncategorized).
+  public func withCategory(_ raw: String?) -> MobileImportPreview {
+    MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: destinationDir,
+      directorySuggestions: directorySuggestions,
+      existingTaskMatch: existingTaskMatch,
+      startImmediately: startImmediately,
+      fileSelection: fileSelection,
+      supportedFilePriorities: supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: TorrentCategoryUtility.normalizeName(raw),
+      selectedLabels: selectedLabels,
+      isCategoryOverridden: true,
+      isLabelsOverridden: isLabelsOverridden,
+      isDestinationOverridden: isDestinationOverridden,
+      isDestinationExplicitOrPreset: isDestinationExplicitOrPreset
+    )
+  }
+
+  /// Returns a copy with overridden normalized labels.
+  public func withLabels(_ raw: [String]) -> MobileImportPreview {
+    MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: destinationDir,
+      directorySuggestions: directorySuggestions,
+      existingTaskMatch: existingTaskMatch,
+      startImmediately: startImmediately,
+      fileSelection: fileSelection,
+      supportedFilePriorities: supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: selectedCategory,
+      selectedLabels: TorrentLabelUtility.normalizeList(raw),
+      isCategoryOverridden: isCategoryOverridden,
+      isLabelsOverridden: true,
+      isDestinationOverridden: isDestinationOverridden,
+      isDestinationExplicitOrPreset: isDestinationExplicitOrPreset
     )
   }
 }
@@ -576,7 +685,9 @@ public enum MobileTorrentImporter: Sendable {
     using backend: any TorrentBackend,
     safetyGuard: MobileSafetyGuard,
     timeout: TimeInterval = 10,
-    now: Date = Date()
+    now: Date = Date(),
+    autoCategoryRules: [MobileAutoCategoryRule] = [],
+    enableAutoClassification: Bool = false
   ) async throws -> MobileImportPreview {
     let snapshot = await backend.profileSnapshot
     let profile = snapshot.profile
@@ -604,10 +715,14 @@ public enum MobileTorrentImporter: Sendable {
     var sessionDownloadDir: String?
     var matchedTorrent: Torrent?
     var existingTorrents: [Torrent] = []
+    var availableCategories: [TorrentCategory]?
     do {
       try await BackendProfileBinding.withBinding(binding) {
         if let session = try? await backend.getSession(timeout: timeout) {
           sessionDownloadDir = session.downloadDir
+        }
+        if backend.capabilities.supportsCategories {
+          availableCategories = try? await backend.getCategories()
         }
         (existingTorrents, matchedTorrent) = try await inventory(matching: prepared, using: backend)
       }
@@ -632,8 +747,50 @@ public enum MobileTorrentImporter: Sendable {
       fileSelection = .empty
     }
 
+    let autoClassification: MobileAutoCategoryPreview
+    if enableAutoClassification {
+      let trackerHosts: [String]
+      if let metadata = prepared.metadata {
+        trackerHosts = ImportRoutingResolver.extractTrackerHosts(from: metadata)
+      } else if let magnetURI = prepared.magnetURI {
+        trackerHosts = ImportRoutingResolver.extractTrackerHosts(fromSource: magnetURI)
+      } else {
+        trackerHosts = []
+      }
+      let filePaths = prepared.metadata?.files.map(\.relativePath) ?? []
+      autoClassification = MobileAutoCategoryResolver.resolve(
+        trackerHosts: trackerHosts,
+        torrentName: prepared.displayName,
+        filePaths: filePaths,
+        serverProfile: profile,
+        capabilities: backend.capabilities,
+        sessionDownloadDir: sessionDownloadDir,
+        availableCategories: availableCategories,
+        rules: autoCategoryRules
+      )
+    } else {
+      autoClassification = MobileAutoCategoryPreview(
+        winningRuleID: nil,
+        winningRuleName: nil,
+        shadowedRuleNames: [],
+        resolvedCategory: nil,
+        resolvedLabels: [],
+        resolvedDirectoryPreset: nil,
+        categoryStatus: .noRuleMatched,
+        presetStatus: .serverDefault,
+        availableCategories: (availableCategories ?? []).sorted {
+          $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        },
+        categoriesLoaded: availableCategories != nil,
+        notices: []
+      )
+    }
+
+    let hasExplicitOrPresetDir =
+      normalizedDir != nil || autoClassification.resolvedDirectoryPreset != nil
     let effectiveDestination =
       normalizedDir
+      ?? autoClassification.resolvedDirectoryPreset
       ?? sessionDownloadDir.flatMap {
         DownloadDirectoryCatalog.normalizePath($0)
       }
@@ -653,7 +810,14 @@ public enum MobileTorrentImporter: Sendable {
       startImmediately: startImmediately,
       fileSelection: fileSelection,
       supportedFilePriorities: backend.capabilities.supportedFilePriorities,
-      capabilitiesNotice: capabilitiesNotice
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: autoClassification.resolvedCategory,
+      selectedLabels: autoClassification.resolvedLabels,
+      isCategoryOverridden: false,
+      isLabelsOverridden: false,
+      isDestinationOverridden: normalizedDir != nil,
+      isDestinationExplicitOrPreset: hasExplicitOrPresetDir
     )
   }
 
@@ -673,6 +837,11 @@ public enum MobileTorrentImporter: Sendable {
     }
 
     let normalizedDir = try validateDestinationDir(preview.destinationDir)
+    let selectedCategory = TorrentCategoryUtility.normalizeName(preview.selectedCategory)
+    let selectedLabels = TorrentLabelUtility.normalizeList(preview.selectedLabels)
+    if let selectedCategory, !backend.capabilities.supportsCategories {
+      throw .unsupportedCategory(selectedCategory)
+    }
     if let metadata = preview.prepared.metadata, preview.prepared.supportsFileSelection {
       guard preview.fileSelection.hasSelectedPayloadFile(allFiles: metadata.files) else {
         throw .noFilesSelected
@@ -781,6 +950,56 @@ public enum MobileTorrentImporter: Sendable {
       return .cancelled
     }
 
+    if let selectedCategory {
+      do {
+        let liveCategories = try await BackendProfileBinding.withBinding(binding) {
+          try await backend.getCategories()
+        }
+        if Task.isCancelled { return .cancelled }
+        guard await backend.profileSnapshot == snapshot,
+          await backend.sessionSyncState == confirmedSession
+        else { throw MobileImportValidationError.serverChanged }
+        guard liveCategories.contains(where: { $0.name == selectedCategory }) else {
+          throw MobileImportValidationError.unavailableCategory(selectedCategory)
+        }
+      } catch let validationError as MobileImportValidationError {
+        throw validationError
+      } catch is CancellationError {
+        return .cancelled
+      } catch TransmissionRPCError.profileChanged {
+        throw .serverChanged
+      } catch {
+        throw .submissionFailed(SafetyRedactor.redactError(error, secrets: secrets))
+      }
+    }
+
+    // Check Transmission RPC version before sending labels on add (v16 silently drops them).
+    var addLabels = selectedLabels
+    var pendingLabels: [String] = []
+    if backend.engineKind == .transmission && !selectedLabels.isEmpty {
+      let verifiedSession = try? await BackendProfileBinding.withBinding(binding) {
+        try await backend.getSession(timeout: timeout)
+      }
+      if Task.isCancelled { return .cancelled }
+      guard await backend.profileSnapshot == snapshot,
+        await backend.sessionSyncState == confirmedSession
+      else { throw .serverChanged }
+      let supportsLabels = verifiedSession?.supportsLabels ?? true
+      let supportsLabelsOnAdd = verifiedSession?.supportsLabelsOnAdd ?? true
+      if !supportsLabels {
+        addLabels = []
+        pendingLabels = []
+      } else if !supportsLabelsOnAdd {
+        addLabels = []
+        pendingLabels = selectedLabels
+      }
+    }
+
+    // When a category is chosen without an explicit directory or rule preset, omit savepath so
+    // qBittorrent routes to the category's configured savePath instead of forcing autoTMM=false.
+    let effectiveUploadDir: String? =
+      (selectedCategory != nil && !preview.isDestinationExplicitOrPreset) ? nil : normalizedDir
+
     let safetyMessage = L10n.string(
       "PT Safe Mode could not be verified on the server. Start paused instead or "
         + "enforce PT Safe Mode first."
@@ -815,16 +1034,32 @@ public enum MobileTorrentImporter: Sendable {
             if needsSetup, let qb = backend as? QBittorrentBackend {
               guard
                 let verified = try await qb.addForMobileSetup(
-                  metadata: metadata, downloadDir: normalizedDir, unwanted: unwanted,
-                  canSubmit: canSubmit)
+                  metadata: metadata,
+                  downloadDir: effectiveUploadDir,
+                  labels: addLabels,
+                  category: selectedCategory,
+                  unwanted: unwanted,
+                  canSubmit: canSubmit
+                )
               else { return .unconfirmedUpload }
               rawResult = verified
+            } else if let selectedCategory, backend.capabilities.supportsCategories {
+              rawResult = try await backend.addTorrent(
+                metainfoBase64: metadata.metainfoBase64,
+                downloadDir: effectiveUploadDir,
+                paused: addPaused,
+                labels: addLabels,
+                category: selectedCategory,
+                autoManaged: effectiveUploadDir != nil ? false : nil,
+                filesUnwanted: mapAfterAdd ? [] : unwanted,
+                canSubmit: canSubmit
+              )
             } else {
               rawResult = try await backend.addTorrent(
                 metainfoBase64: metadata.metainfoBase64,
-                downloadDir: normalizedDir,
+                downloadDir: effectiveUploadDir,
                 paused: addPaused,
-                labels: [],
+                labels: addLabels,
                 filesUnwanted: mapAfterAdd ? [] : unwanted,
                 canSubmit: canSubmit
               )
@@ -844,6 +1079,19 @@ public enum MobileTorrentImporter: Sendable {
                   result.name
                 )
               )
+            }
+
+            var labelWarning: String?
+            if !pendingLabels.isEmpty {
+              do {
+                try await backend.setTorrentLabels(ids: [result.id], labels: pendingLabels)
+              } catch {
+                let detail = SafetyRedactor.redactError(error, secrets: secrets)
+                labelWarning = L10n.format(
+                  "Added, but failed to assign labels: %@",
+                  detail
+                )
+              }
             }
 
             if mapAfterAdd {
@@ -960,19 +1208,33 @@ public enum MobileTorrentImporter: Sendable {
             }
 
             let warning: String? =
-              (preview.fileSelection.isPartialSelection(allFiles: metadata.files)
+              labelWarning
+              ?? ((preview.fileSelection.isPartialSelection(allFiles: metadata.files)
                 && !preview.startImmediately)
-              ? L10n.string("Added paused with your selected files and priorities.")
-              : nil
+                ? L10n.string("Added paused with your selected files and priorities.")
+                : nil)
             return .added(result: result, warningMessage: warning)
           } else if let magnetURI = preview.prepared.magnetURI {
-            let rawResult = try await backend.addTorrent(
-              filenameOrMagnet: magnetURI,
-              downloadDir: normalizedDir,
-              paused: !preview.startImmediately,
-              labels: [],
-              canSubmit: canSubmit
-            )
+            let rawResult: AddTorrentResult
+            if let selectedCategory, backend.capabilities.supportsCategories {
+              rawResult = try await backend.addTorrent(
+                filenameOrMagnet: magnetURI,
+                downloadDir: effectiveUploadDir,
+                paused: !preview.startImmediately,
+                labels: addLabels,
+                category: selectedCategory,
+                autoManaged: effectiveUploadDir != nil ? false : nil,
+                canSubmit: canSubmit
+              )
+            } else {
+              rawResult = try await backend.addTorrent(
+                filenameOrMagnet: magnetURI,
+                downloadDir: effectiveUploadDir,
+                paused: !preview.startImmediately,
+                labels: addLabels,
+                canSubmit: canSubmit
+              )
+            }
             let result = sanitizedResult(
               rawResult,
               fallbackTitle: preview.prepared.displayName,
@@ -988,14 +1250,27 @@ public enum MobileTorrentImporter: Sendable {
                 )
               )
             }
+            var labelWarning: String?
+            if !pendingLabels.isEmpty {
+              do {
+                try await backend.setTorrentLabels(ids: [result.id], labels: pendingLabels)
+              } catch {
+                let detail = SafetyRedactor.redactError(error, secrets: secrets)
+                labelWarning = L10n.format(
+                  "Added, but failed to assign labels: %@",
+                  detail
+                )
+              }
+            }
             let warning =
-              !preview.startImmediately
-              ? L10n.string(
-                "Magnet added paused. Metadata will download once you resume the transfer."
-              )
-              : L10n.string(
-                "Magnet added. File list will appear after the server fetches metadata."
-              )
+              labelWarning
+              ?? (!preview.startImmediately
+                ? L10n.string(
+                  "Magnet added paused. Metadata will download once you resume the transfer."
+                )
+                : L10n.string(
+                  "Magnet added. File list will appear after the server fetches metadata."
+                ))
             return .added(result: result, warningMessage: warning)
           } else {
             throw MobileImportValidationError.emptyInput
@@ -1276,6 +1551,8 @@ public final class MobileTorrentImportCoordinator {
   private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   private let safetyGuardProvider: @MainActor () -> MobileSafetyGuard
   private let profileIsCurrent: @MainActor @Sendable (ServerProfile) -> Bool
+  private let autoCategoryRulesProvider: @MainActor () -> [MobileAutoCategoryRule]
+  private let enableAutoClassificationProvider: @MainActor () -> Bool
   private let entryPoint: SafetyEntryPoint
   private var trackedTempFiles: [URL] = []
   // One main-actor reservation spans every window, including paused post-add setup.
@@ -1291,11 +1568,15 @@ public final class MobileTorrentImportCoordinator {
     backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
     safetyGuardProvider: @escaping @MainActor () -> MobileSafetyGuard,
     entryPoint: SafetyEntryPoint = .manualImport,
-    profileIsCurrent: @escaping @MainActor @Sendable (ServerProfile) -> Bool = { _ in true }
+    profileIsCurrent: @escaping @MainActor @Sendable (ServerProfile) -> Bool = { _ in true },
+    autoCategoryRulesProvider: @escaping @MainActor () -> [MobileAutoCategoryRule] = { [] },
+    enableAutoClassificationProvider: @escaping @MainActor () -> Bool = { false }
   ) {
     self.profileIsCurrent = profileIsCurrent
     self.backendFactory = backendFactory
     self.safetyGuardProvider = safetyGuardProvider
+    self.autoCategoryRulesProvider = autoCategoryRulesProvider
+    self.enableAutoClassificationProvider = enableAutoClassificationProvider
     self.entryPoint = entryPoint
   }
 
@@ -1337,6 +1618,8 @@ public final class MobileTorrentImportCoordinator {
 
     let backend = backendFactory(profile)
     let safetyGuard = safetyGuardProvider()
+    let autoRules = autoCategoryRulesProvider()
+    let enableAutoClassification = enableAutoClassificationProvider()
 
     do {
       let preview = try await runOperation(profile: profile) { [entryPoint] in
@@ -1346,7 +1629,9 @@ public final class MobileTorrentImportCoordinator {
           startImmediately: startImmediately,
           entryPoint: entryPoint,
           using: backend,
-          safetyGuard: safetyGuard
+          safetyGuard: safetyGuard,
+          autoCategoryRules: autoRules,
+          enableAutoClassification: enableAutoClassification
         )
       }
       guard currentGen == generation else { return }
@@ -1394,6 +1679,20 @@ public final class MobileTorrentImportCoordinator {
     guard case .preview(let preview) = state else { return }
     lastError = nil
     state = .preview(preview.withFileSelection(selection))
+  }
+
+  /// Overrides the category choice on the active preview before submitting.
+  public func updateCategory(_ rawCategory: String?) {
+    guard case .preview(let preview) = state else { return }
+    lastError = nil
+    state = .preview(preview.withCategory(rawCategory))
+  }
+
+  /// Overrides the normalized labels on the active preview before submitting.
+  public func updateLabels(_ rawLabels: [String]) {
+    guard case .preview(let preview) = state else { return }
+    lastError = nil
+    state = .preview(preview.withLabels(rawLabels))
   }
 
   /// Submits the active preview while guarding against duplicate in-flight submissions.
@@ -1451,7 +1750,8 @@ public final class MobileTorrentImportCoordinator {
       // Keep the preview intact for recoverable validation errors such as empty file selection or
       // PT Safe Mode block so the user can fix the selection or switch to Start Paused.
       switch error {
-      case .noFilesSelected, .invalidDestinationDirectory, .ptSafeModeBlocked:
+      case .noFilesSelected, .invalidDestinationDirectory, .ptSafeModeBlocked,
+        .unsupportedCategory, .unavailableCategory:
         lastError = error
         state = .preview(preview)
       default:

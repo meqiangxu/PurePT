@@ -6,6 +6,16 @@ extension ServerProfile {
   var redactedDisplayName: String {
     MobileTorrentImporter.displayText(name, secrets: [password])
   }
+
+  /// Compares connection and destination identity while ignoring saved directory preset edits.
+  func matchesImportDestination(of other: ServerProfile) -> Bool {
+    id == other.id
+      && name == other.name
+      && remotePathMappings == other.remotePathMappings
+      && fleetMonitoringEnabled == other.fleetMonitoringEnabled
+      && matchesEndpointConfiguration(of: other)
+      && activeEndpointID == other.activeEndpointID
+  }
 }
 
 /// Summary returned by a backend connectivity verification probe.
@@ -44,6 +54,8 @@ final class MobileShellModel {
   let transferBrowser: RemoteTransferBrowser
   let fleetCoordinator: MobileFleetTransferCoordinator
   let taskController: RemoteTaskController
+  let batchCoordinator: MobileBatchActionCoordinator
+  private(set) var autoCategoryRules: [MobileAutoCategoryRule] = []
   // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
   final class InspectorOwner {}
   private(set) weak var inspectorOwner: InspectorOwner?
@@ -93,8 +105,11 @@ final class MobileShellModel {
       let previous = Dictionary(uniqueKeysWithValues: oldValue.map { ($0.id, $0) })
       var revisions: [UUID: UUID] = [:]
       for server in savedServers {
-        if let old = previous[server.id], old == server,
-          old.profile.matchesConnection(of: server.profile)
+        if let old = previous[server.id],
+          old.hasStoredPassword == server.hasStoredPassword,
+          old.credentialLoadWarning == server.credentialLoadWarning,
+          old.redactedEndpoint == server.redactedEndpoint,
+          old.profile.matchesImportDestination(of: server.profile)
         {
           revisions[server.id] = importRevisions[server.id]
         } else {
@@ -211,12 +226,49 @@ final class MobileShellModel {
       fleetMonitor: environment.makeFleetMonitor()
     )
     self.taskController = RemoteTaskController()
+    self.batchCoordinator = MobileBatchActionCoordinator()
+    self.autoCategoryRules = Self.sortedRules(environment.store.loadMobileAutoCategoryRules())
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
     self.proEntitlement.onEntitlementStatusChange = { [weak self] _ in
       self?.entitlementDidChange()
+    }
+    self.batchCoordinator.resolveServer = { [weak self] serverID in
+      await MainActor.run {
+        guard let self,
+          let saved = self.savedServers.first(where: { $0.id == serverID })
+        else {
+          return nil
+        }
+        if let warning = saved.credentialLoadWarning {
+          return MobileBatchResolvedServer(
+            profile: saved.profile,
+            credentialLoadWarning: warning,
+            backend: nil
+          )
+        }
+        let backend = self.environment.backendFactory(saved.profile)
+        return MobileBatchResolvedServer(
+          profile: saved.profile,
+          credentialLoadWarning: nil,
+          backend: backend
+        )
+      }
+    }
+    self.batchCoordinator.safetyGuardProvider = { [weak self] in
+      self?.makeSafetyGuard() ?? MobileSafetyGuard()
+    }
+    self.batchCoordinator.onAfterExecution = { [weak self] affectedServerIDs in
+      guard let self else { return }
+      if self.isCombinedViewActive {
+        for serverID in affectedServerIDs {
+          await self.fleetCoordinator.refreshServer(id: serverID, forceSessionFetch: true)
+        }
+      } else if let activeID = self.activeServerID, affectedServerIDs.contains(activeID) {
+        await self.transferBrowser.refreshNow(forceFullSync: true)
+      }
     }
     self.taskController.safetyGuardProvider = { [weak self] in
       self?.makeSafetyGuard() ?? MobileSafetyGuard()
@@ -293,6 +345,7 @@ final class MobileShellModel {
     scopeGeneration &+= 1
 
     if !hasProAccess {
+      batchCoordinator.cancel()
       if transferScope == .combined {
         if let activeID = savedServer?.id {
           activeServerID = activeID
@@ -509,9 +562,141 @@ final class MobileShellModel {
           let saved = self.savedServers.first(where: { $0.id == profile.id }),
           saved.credentialLoadWarning == nil
         else { return false }
-        return saved.profile == profile && saved.profile.matchesConnection(of: profile)
+        return saved.profile.matchesImportDestination(of: profile)
+      },
+      autoCategoryRulesProvider: { [weak self] in
+        self?.autoCategoryRules ?? []
+      },
+      enableAutoClassificationProvider: { [weak self] in
+        self?.hasProAccess ?? false
       }
     )
+  }
+
+  /// Adds a validated remote directory preset for `serverID` (requires Mobile Pro).
+  func addDirectoryPreset(_ rawPath: String, to serverID: UUID) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    let manager = MobileDirectoryPresetManager(store: environment.store)
+    let updated = try manager.addPreset(rawPath, to: serverID)
+    applyUpdatedPresets(updated, to: serverID)
+  }
+
+  /// Replaces an existing remote directory preset for `serverID` (requires Mobile Pro).
+  func editDirectoryPreset(oldPath: String, to rawNewPath: String, for serverID: UUID) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    let manager = MobileDirectoryPresetManager(store: environment.store)
+    let updated = try manager.editPreset(oldPath: oldPath, to: rawNewPath, for: serverID)
+    applyUpdatedPresets(updated, to: serverID)
+  }
+
+  /// Deletes a remote directory preset from `serverID` (requires Mobile Pro).
+  func deleteDirectoryPreset(_ path: String, from serverID: UUID) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    let manager = MobileDirectoryPresetManager(store: environment.store)
+    let updated = try manager.deletePreset(path, from: serverID)
+    applyUpdatedPresets(updated, to: serverID)
+  }
+
+  private func applyUpdatedPresets(_ presets: [String], to serverID: UUID) {
+    guard let index = savedServers.firstIndex(where: { $0.id == serverID }) else { return }
+    var profile = savedServers[index].profile
+    profile.downloadDirPresets = presets
+    savedServers[index] = SavedServerState(
+      profile: profile,
+      hasStoredPassword: savedServers[index].hasStoredPassword,
+      credentialLoadWarning: savedServers[index].credentialLoadWarning,
+      redactedEndpoint: savedServers[index].redactedEndpoint
+    )
+    if transferScope == .combined && hasProAccess {
+      fleetCoordinator.updateServers(savedServers)
+    } else if activeServerID == serverID {
+      transferBrowser.updateDirectoryPresets(presets)
+    }
+  }
+
+  private static func sortedRules(_ rules: [MobileAutoCategoryRule]) -> [MobileAutoCategoryRule] {
+    rules.enumerated().sorted { lhs, rhs in
+      if lhs.element.priority != rhs.element.priority {
+        return lhs.element.priority < rhs.element.priority
+      }
+      return lhs.offset < rhs.offset
+    }.map(\.element)
+  }
+
+  /// Creates or updates a mobile automatic category/label rule (requires Mobile Pro).
+  func upsertAutoCategoryRule(_ rule: MobileAutoCategoryRule) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    try rule.validate()
+    var next = autoCategoryRules
+    if let index = next.firstIndex(where: { $0.id == rule.id }) {
+      next[index] = rule
+    } else {
+      next.append(rule)
+    }
+    next = Self.sortedRules(next)
+    try environment.store.saveMobileAutoCategoryRules(next)
+    autoCategoryRules = next
+  }
+
+  /// Deletes a mobile automatic category/label rule by ID (requires Mobile Pro).
+  func deleteAutoCategoryRule(id: UUID) throws {
+    try deleteAutoCategoryRules(ids: [id])
+  }
+
+  /// Atomically deletes multiple mobile automatic category/label rules by ID.
+  func deleteAutoCategoryRules(ids: Set<UUID>) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    guard !ids.isEmpty else { return }
+    var next = autoCategoryRules
+    next.removeAll { ids.contains($0.id) }
+    try environment.store.saveMobileAutoCategoryRules(next)
+    autoCategoryRules = next
+  }
+
+  /// Toggles whether a mobile automatic category/label rule is enabled (requires Mobile Pro).
+  func setAutoCategoryRuleEnabled(id: UUID, enabled: Bool) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    var next = autoCategoryRules
+    guard let index = next.firstIndex(where: { $0.id == id }) else { return }
+    next[index].isEnabled = enabled
+    try environment.store.saveMobileAutoCategoryRules(next)
+    autoCategoryRules = next
+  }
+
+  /// Reorders automatic category/label rules and updates priorities deterministically.
+  func moveAutoCategoryRules(fromOffsets source: IndexSet, toOffset destination: Int) throws {
+    guard hasProAccess else { throw MobileDirectoryPresetError.proRequired }
+    var next = autoCategoryRules
+    let moving = source.sorted().compactMap { index -> MobileAutoCategoryRule? in
+      next.indices.contains(index) ? next[index] : nil
+    }
+    for index in source.sorted(by: >) where next.indices.contains(index) {
+      next.remove(at: index)
+    }
+    let adjustedDestination = max(
+      0,
+      min(next.count, destination - source.filter { $0 < destination }.count)
+    )
+    next.insert(contentsOf: moving, at: adjustedDestination)
+    for index in next.indices {
+      next[index].priority = (index + 1) * 10
+    }
+    try environment.store.saveMobileAutoCategoryRules(next)
+    autoCategoryRules = next
+  }
+
+  /// Starts a Pro-gated batch preview if allowed; returns `false` when Pro upgrade is required.
+  @discardableResult
+  func requestBatchAction(
+    _ action: MobileBatchAction,
+    targets: [MobileBatchTarget]
+  ) -> Bool {
+    guard hasProAccess else { return false }
+    guard !targets.isEmpty else { return true }
+    Task {
+      await batchCoordinator.preparePreview(action: action, targets: targets)
+    }
+    return true
   }
 
   /// Builds a credential-free cross-process server summary for shared surfaces.
@@ -799,6 +984,7 @@ final class MobileShellModel {
   /// Reloads all persisted server profiles and their isolated Keychain credential statuses.
   func reloadSavedServer() {
     needsInitialServerLoad = false
+    autoCategoryRules = Self.sortedRules(environment.store.loadMobileAutoCategoryRules())
     freeServerID = hasProAccess ? nil : environment.store.mobileFreeProfileID
     scopeGeneration &+= 1
     serverTestTokens.removeAll()

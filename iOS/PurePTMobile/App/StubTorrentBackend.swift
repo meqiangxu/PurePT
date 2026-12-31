@@ -257,6 +257,21 @@ actor StubTorrentBackend: TorrentBackend {
 
   func setTorrentSeedingLimits(ids: [TorrentID], update: TorrentSeedingLimitsUpdate) async throws {}
   func setTorrentLabels(ids: [TorrentID], labels: [String]) async throws {}
+  func getCategories() async throws -> [TorrentCategory] {
+    if let forcedError {
+      throw forcedError
+    }
+    guard engineKind == .qbittorrent else {
+      throw TransmissionRPCError.invalidArgument(
+        L10n.string("Categories are not supported by this backend.")
+      )
+    }
+    return [
+      TorrentCategory(name: "Movies", savePath: "/downloads/movies"),
+      TorrentCategory(name: "TV", savePath: "/downloads/tv"),
+      TorrentCategory(name: "Music", savePath: "/downloads/music"),
+    ]
+  }
   func setLocation(ids: [TorrentID], location: String, move: Bool) async throws {}
   func setTorrentBandwidth(ids: [TorrentID], update: TorrentBandwidthUpdate) async throws {}
   func moveTorrentQueue(ids: [TorrentID], action: TorrentQueueAction) async throws {}

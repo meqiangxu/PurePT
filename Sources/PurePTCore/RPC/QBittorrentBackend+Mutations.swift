@@ -531,7 +531,11 @@ extension QBittorrentBackend {
   ///
   /// The daemon can acknowledge two overlapping uploads of the same hash.
   func addForMobileSetup(
-    metadata: TorrentFileMetadata, downloadDir: String?, unwanted: [Int],
+    metadata: TorrentFileMetadata,
+    downloadDir: String?,
+    labels: [String] = [],
+    category: String? = nil,
+    unwanted: [Int],
     canSubmit: @escaping TorrentAddCheck
   ) async throws -> AddTorrentResult? {
     let epoch = profileEpoch
@@ -542,17 +546,37 @@ extension QBittorrentBackend {
       .map { $0 < QBittorrentWebAPIVersion(major: 5, minor: 2, patch: 0) }
       ?? (cachedWebAPIVersion.map { $0 < QBittorrentWebAPIVersion(major: 2, minor: 15, patch: 0) }
         ?? false)
+    let normalizedLabels = TorrentLabelUtility.normalizeList(labels)
+    let normalizedCategory = TorrentCategoryUtility.normalizeName(category)
+    let autoManaged: Bool? = downloadDir != nil ? false : nil
     guard let hash = metadata.infoHash else { return nil }
     if legacy && metadata.hybridInfoHashV2 == nil {
       return try await addTorrent(
-        metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
-        labels: [], filesUnwanted: unwanted, canSubmit: canSubmit)
+        metainfoBase64: metadata.metainfoBase64,
+        downloadDir: downloadDir,
+        paused: true,
+        labels: normalizedLabels,
+        category: normalizedCategory,
+        autoManaged: autoManaged,
+        filesUnwanted: unwanted,
+        canSubmit: canSubmit
+      )
     }
 
     let marker = legacy ? nil : "PurePT-" + UUID().uuidString
+    let uploadLabels =
+      marker.map { TorrentLabelUtility.normalizeList(normalizedLabels + [$0]) }
+      ?? normalizedLabels
     let result = try await addTorrent(
-      metainfoBase64: metadata.metainfoBase64, downloadDir: downloadDir, paused: true,
-      labels: marker.map { [$0] } ?? [], filesUnwanted: [], canSubmit: canSubmit)
+      metainfoBase64: metadata.metainfoBase64,
+      downloadDir: downloadDir,
+      paused: true,
+      labels: uploadLabels,
+      category: normalizedCategory,
+      autoManaged: autoManaged,
+      filesUnwanted: [],
+      canSubmit: canSubmit
+    )
     guard !result.isDuplicate else { return result }
 
     var hashes = hash.count == 64 ? [hash, String(hash.prefix(40))] : [hash]

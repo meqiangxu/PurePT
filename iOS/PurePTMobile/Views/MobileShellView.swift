@@ -12,6 +12,8 @@ struct MobileShellView: View {
   @State private var navigation = MobileShellNavigationState()
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var isAddTorrentPresented = false
+  @State private var presetEditorServerID: UUID?
+  @State private var isAutoRulesPresented = false
   @State private var removalActiveID: UUID?
   @State private var removalTarget: SavedServerState?
   @State private var inspectorOwner = MobileShellModel.InspectorOwner()
@@ -97,6 +99,17 @@ struct MobileShellView: View {
           makeCoordinator: { targetProfile in
             model.makeImportCoordinator(for: targetProfile)
           },
+          hasProAccess: model.hasProAccess,
+          liveProAccessProvider: { model.hasProAccess },
+          livePresetsProvider: { serverID in
+            model.savedServers.first { $0.id == serverID }?.profile.downloadDirPresets ?? []
+          },
+          presetSheetContent: { serverID in
+            ServerDirectoryPresetsView(serverID: serverID, model: model)
+          },
+          proSheetContent: { feature in
+            MobileProUpgradeSheet(model: model, triggerFeature: feature)
+          },
           onCompleted: { targetProfile, outcome in
             switch outcome {
             case .added, .uncertainAfterConnectionLoss, .unconfirmedUpload:
@@ -116,6 +129,35 @@ struct MobileShellView: View {
           }
         )
       }
+    }
+    .sheet(
+      isPresented: Binding(
+        get: { presetEditorServerID != nil },
+        set: { presented in
+          if !presented {
+            presetEditorServerID = nil
+          }
+        }
+      )
+    ) {
+      if let serverID = presetEditorServerID {
+        ServerDirectoryPresetsView(serverID: serverID, model: model)
+      }
+    }
+    .sheet(isPresented: $isAutoRulesPresented) {
+      AutoCategoryRulesView(model: model)
+    }
+    .sheet(
+      isPresented: Binding(
+        get: { model.batchCoordinator.state != .idle },
+        set: { presented in
+          if !presented {
+            model.batchCoordinator.cancel()
+          }
+        }
+      )
+    ) {
+      BatchActionConfirmationSheet(coordinator: model.batchCoordinator)
     }
     .confirmationDialog(
       removalTarget.map { L10n.format("Remove %@?", $0.redactedName) }
@@ -305,6 +347,15 @@ struct MobileShellView: View {
         onError: { message in
           model.reportActionError(message)
         },
+        hasBatchAccess: model.hasProAccess,
+        onRequestBatchPro: {
+          navigation.presentProUpgrade(for: .directoryPresetsAndBatchActions)
+        },
+        onRequestBatchAction: { action, targets in
+          if !model.requestBatchAction(action, targets: targets) {
+            navigation.presentProUpgrade(for: .directoryPresetsAndBatchActions)
+          }
+        },
         scopeMenu: {
           serverScopeMenu
         }
@@ -334,6 +385,15 @@ struct MobileShellView: View {
         onInspectTask: { torrentID in
           if let activeID = model.savedServer?.id {
             openTask(serverID: activeID, torrentID: torrentID)
+          }
+        },
+        hasBatchAccess: model.hasProAccess,
+        onRequestBatchPro: {
+          navigation.presentProUpgrade(for: .directoryPresetsAndBatchActions)
+        },
+        onRequestBatchAction: { action, targets in
+          if !model.requestBatchAction(action, targets: targets) {
+            navigation.presentProUpgrade(for: .directoryPresetsAndBatchActions)
           }
         },
         showsScopeMenu: model.savedServers.count > 1 || model.hasProAccess,
@@ -413,6 +473,7 @@ struct MobileShellView: View {
     case .settings:
       List {
         mobileProSection
+        autoRulesSection
         appearanceSection
         languageSection
         foundationSection
@@ -490,6 +551,40 @@ struct MobileShellView: View {
         .fixedSize(horizontal: false, vertical: true)
     } header: {
       Text(L10n.string("Language"))
+    }
+  }
+
+  private var autoRulesSection: some View {
+    Section {
+      Button {
+        if navigation.requestProFeature(
+          .directoryPresetsAndBatchActions,
+          entitlement: model.proEntitlement.snapshot
+        ) {
+          isAutoRulesPresented = true
+        }
+      } label: {
+        LabeledContent {
+          Text(Formatters.count(model.autoCategoryRules.count))
+            .foregroundStyle(.secondary)
+        } label: {
+          Label(
+            model.hasProAccess
+              ? L10n.string("Auto Category & Label Rules")
+              : L10n.string("Auto Category & Label Rules (Pro)"),
+            systemImage: "tag.circle"
+          )
+        }
+      }
+    } header: {
+      Text(L10n.string("Automation"))
+    } footer: {
+      Text(
+        L10n.string(
+          "Configure rules to preview categories, labels, and directory presets before adding "
+            + "transfers."
+        )
+      )
     }
   }
 
@@ -757,6 +852,26 @@ struct MobileShellView: View {
             )
           }
 
+          Button {
+            if navigation.requestProFeature(
+              .directoryPresetsAndBatchActions,
+              entitlement: model.proEntitlement.snapshot
+            ) {
+              presetEditorServerID = server.id
+            }
+          } label: {
+            LabeledContent {
+              Text(Formatters.count(server.profile.downloadDirPresets.count))
+                .foregroundStyle(.secondary)
+            } label: {
+              Label(
+                model.hasProAccess
+                  ? L10n.string("Directory Presets")
+                  : L10n.string("Directory Presets (Pro)"),
+                systemImage: "folder.badge.gearshape"
+              )
+            }
+          }
           Button {
             editorPresentation = .edit(server)
           } label: {

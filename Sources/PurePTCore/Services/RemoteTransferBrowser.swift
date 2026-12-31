@@ -533,6 +533,12 @@ public final class RemoteTransferBrowser {
     recomputeVisibleRows()
   }
 
+  /// Updates saved directory presets on the active profile without resetting polling or rows.
+  public func updateDirectoryPresets(_ presets: [String]) {
+    guard serverProfile != nil else { return }
+    serverProfile?.downloadDirPresets = presets
+  }
+
   /// Configures the active server profile, resetting cached data when the server changes.
   ///
   /// Starts foreground polling automatically when `profile` is non-nil and `sceneActivity` is

@@ -67,6 +67,8 @@ public enum AppPersistenceKeys: Sendable {
   public static let mobileFreeProfileID = "PurePT.mobileFreeProfileID"
   /// Persisted credential-free Mobile Pro entitlement snapshot.
   public static let mobileProEntitlementSnapshot = "PurePT.mobileProEntitlementSnapshot"
+  /// Persisted array of `MobileAutoCategoryRule` values for iPhone and iPad imports.
+  public static let mobileAutoCategoryRules = "PurePT.mobileAutoCategoryRules"
 }
 
 /// Thread-safe `Sendable` wrapper for `UserDefaults` (documented thread-safe by Apple).
@@ -1533,6 +1535,79 @@ public struct PurePTStore: Sendable {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
     defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
+  }
+
+  /// Atomically updates only `downloadDirPresets` for `id` without touching Keychain credentials.
+  public func updateProfileDirectoryPresets(
+    id: UUID,
+    transform: ([String]) throws -> [String]
+  ) throws -> ServerProfile {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    var profiles = try loadPersistedProfilesStrict()
+    guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+      throw PurePTStoreError.profileNotFound(id.uuidString)
+    }
+    let updatedPresets = try transform(profiles[index].downloadDirPresets)
+    let pendingMigrationIDs = migrateOrPreserveLegacyPasswords(in: profiles)
+    profiles[index].downloadDirPresets = updatedPresets
+    try saveProfiles(profiles, pendingMigrationIDs: pendingMigrationIDs)
+    return profiles[index]
+  }
+
+  /// Strictly loads persisted mobile auto-category rules, throwing on corrupt stored data.
+  public func loadMobileAutoCategoryRulesStrict() throws -> [MobileAutoCategoryRule]? {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let raw = defaultsBox.defaults.object(forKey: AppPersistenceKeys.mobileAutoCategoryRules)
+    else {
+      return nil
+    }
+    guard let data = raw as? Data else {
+      throw PurePTStoreError.decodingFailed(
+        L10n.string("Saved auto-category rules could not be read.")
+      )
+    }
+    do {
+      return try JSONDecoder().decode([MobileAutoCategoryRule].self, from: data)
+    } catch {
+      throw PurePTStoreError.decodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+  }
+
+  /// Loads persisted mobile auto-category rules, returning an empty list if absent or unreadable.
+  public func loadMobileAutoCategoryRules() -> [MobileAutoCategoryRule] {
+    do {
+      return try loadMobileAutoCategoryRulesStrict() ?? []
+    } catch {
+      let redacted = SensitiveTextRedactor.redactSensitiveText(
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      )
+      Self.logger.error(
+        "Failed to decode mobile auto-category rules: \(redacted, privacy: .public)")
+      return []
+    }
+  }
+
+  /// Persists mobile auto-category rules while failing closed if existing storage is corrupt.
+  public func saveMobileAutoCategoryRules(_ rules: [MobileAutoCategoryRule]) throws {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    _ = try loadMobileAutoCategoryRulesStrict()
+    for rule in rules {
+      try rule.validate()
+    }
+    let data: Data
+    do {
+      data = try JSONEncoder().encode(rules)
+    } catch {
+      throw PurePTStoreError.encodingFailed(
+        SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+    defaultsBox.defaults.set(data, forKey: AppPersistenceKeys.mobileAutoCategoryRules)
   }
 
   /// Loads all persisted server profiles strictly, throwing if the stored JSON is corrupt.

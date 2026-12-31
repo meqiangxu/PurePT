@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 ///
 /// Designed without any purchase gate so Free users can add remote transfers directly, and
 /// structured around `MobileTorrentImportCoordinator` for reuse in the Pro Share Extension.
-struct AddTorrentSheet: View {
+struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -17,6 +17,7 @@ struct AddTorrentSheet: View {
   @State private var sourceMode: SourceMode = .magnet
   @State private var magnetText: String = ""
   @State private var destinationText: String = ""
+  @State private var labelsText: String = ""
   @State private var maskedDestination: String?
   @State private var isCopyingFile = false
   @State private var isFileImporterPresented = false
@@ -24,14 +25,35 @@ struct AddTorrentSheet: View {
   @State private var didCompleteAdd = false
   @State private var pendingImportTask: Task<Void, Never>?
   @State private var isSheetVisible = false
+  @State private var nestedPresetServerID: UUID?
+  @State private var nestedProFeature: MobileProFeature?
 
   let availableServers: [SavedServerState]
   let makeCoordinator: ((ServerProfile) -> MobileTorrentImportCoordinator)?
   let initialInput: MobileImportInput?
+  let hasProAccess: Bool
+  let liveProAccessProvider: (() -> Bool)?
+  let livePresetsProvider: ((UUID) -> [String])?
+  let onManagePresets: ((UUID) -> Void)?
+  let onRequestPro: ((MobileProFeature) -> Void)?
+  let presetSheetContent: ((UUID) -> PresetSheet)?
+  let proSheetContent: ((MobileProFeature) -> ProSheet)?
   let onCompleted: ((ServerProfile, MobileImportSubmissionOutcome) -> Void)?
 
   private var profile: ServerProfile {
     selectedServer.profile
+  }
+
+  private var effectiveProAccess: Bool {
+    liveProAccessProvider?() ?? hasProAccess
+  }
+
+  private var profileWithLivePresets: ServerProfile {
+    var copy = selectedServer.profile
+    if let livePresets = livePresetsProvider?(selectedServer.id) {
+      copy.downloadDirPresets = livePresets
+    }
+    return copy
   }
 
   private var redactedEndpoint: String {
@@ -52,20 +74,27 @@ struct AddTorrentSheet: View {
     }
   }
 
-  private static let torrentContentTypes: [UTType] = {
+  private static var torrentContentTypes: [UTType] {
     var types: [UTType] = []
     if let torrentType = UTType(filenameExtension: "torrent") {
       types.append(torrentType)
     }
     types.append(.data)
     return types
-  }()
+  }
 
   init(
     profile: ServerProfile,
     redactedEndpoint: String,
     coordinator: MobileTorrentImportCoordinator,
     initialInput: MobileImportInput? = nil,
+    hasProAccess: Bool = false,
+    liveProAccessProvider: (() -> Bool)? = nil,
+    livePresetsProvider: ((UUID) -> [String])? = nil,
+    onManagePresets: ((UUID) -> Void)? = nil,
+    onRequestPro: ((MobileProFeature) -> Void)? = nil,
+    presetSheetContent: ((UUID) -> PresetSheet)? = nil,
+    proSheetContent: ((MobileProFeature) -> ProSheet)? = nil,
     onCompleted: ((MobileImportSubmissionOutcome) -> Void)? = nil
   ) {
     let server = SavedServerState(
@@ -78,6 +107,13 @@ struct AddTorrentSheet: View {
     self._selectedServer = State(initialValue: server)
     self._coordinator = State(initialValue: coordinator)
     self.initialInput = initialInput
+    self.hasProAccess = hasProAccess
+    self.liveProAccessProvider = liveProAccessProvider
+    self.livePresetsProvider = livePresetsProvider
+    self.onManagePresets = onManagePresets
+    self.onRequestPro = onRequestPro
+    self.presetSheetContent = presetSheetContent
+    self.proSheetContent = proSheetContent
     self.onCompleted = onCompleted.map { handler in { _, outcome in handler(outcome) } }
   }
 
@@ -86,6 +122,13 @@ struct AddTorrentSheet: View {
     initialServer: SavedServerState,
     makeCoordinator: @escaping (ServerProfile) -> MobileTorrentImportCoordinator,
     initialInput: MobileImportInput? = nil,
+    hasProAccess: Bool = false,
+    liveProAccessProvider: (() -> Bool)? = nil,
+    livePresetsProvider: ((UUID) -> [String])? = nil,
+    onManagePresets: ((UUID) -> Void)? = nil,
+    onRequestPro: ((MobileProFeature) -> Void)? = nil,
+    presetSheetContent: ((UUID) -> PresetSheet)? = nil,
+    proSheetContent: ((MobileProFeature) -> ProSheet)? = nil,
     onCompleted: ((ServerProfile, MobileImportSubmissionOutcome) -> Void)? = nil
   ) {
     self.availableServers = availableServers
@@ -93,6 +136,13 @@ struct AddTorrentSheet: View {
     self._selectedServer = State(initialValue: initialServer)
     self._coordinator = State(initialValue: makeCoordinator(initialServer.profile))
     self.initialInput = initialInput
+    self.hasProAccess = hasProAccess
+    self.liveProAccessProvider = liveProAccessProvider
+    self.livePresetsProvider = livePresetsProvider
+    self.onManagePresets = onManagePresets
+    self.onRequestPro = onRequestPro
+    self.presetSheetContent = presetSheetContent
+    self.proSheetContent = proSheetContent
     self.onCompleted = onCompleted
   }
 
@@ -169,6 +219,34 @@ struct AddTorrentSheet: View {
           coordinator.cleanupTrackedFiles()
         }
       }
+      .sheet(
+        isPresented: Binding(
+          get: { nestedPresetServerID != nil },
+          set: { presented in
+            if !presented {
+              nestedPresetServerID = nil
+            }
+          }
+        )
+      ) {
+        if let serverID = nestedPresetServerID, let presetSheetContent {
+          presetSheetContent(serverID)
+        }
+      }
+      .sheet(
+        isPresented: Binding(
+          get: { nestedProFeature != nil },
+          set: { presented in
+            if !presented {
+              nestedProFeature = nil
+            }
+          }
+        )
+      ) {
+        if let feature = nestedProFeature, let proSheetContent {
+          proSheetContent(feature)
+        }
+      }
     }
   }
 
@@ -176,7 +254,10 @@ struct AddTorrentSheet: View {
     // Preserve the outcome if a request has already been sent.
     if isSubmitting || didCompleteAdd { return false }
     if case .completed = coordinator.state { return false }
-    return !availableServers.contains(selectedServer) || !coordinator.isDestinationCurrent(profile)
+    let stillAvailable = availableServers.contains {
+      $0.id == selectedServer.id && $0.credentialLoadWarning == nil
+    }
+    return !stillAvailable || !coordinator.isDestinationCurrent(profile)
   }
 
   private var isSubmitting: Bool {
@@ -423,42 +504,70 @@ struct AddTorrentSheet: View {
     }
 
     Section(L10n.string("Remote Destination")) {
-      TextField(
-        maskedDestination ?? L10n.string("Server default directory"),
-        text: Binding(
+      let missingPresetNotice = preview.autoClassification.missingPresetNotice
+      let requestedPreset: String? = {
+        if case .missingPreset(let requested, _) = preview.autoClassification.presetStatus {
+          return requested
+        }
+        return nil
+      }()
+      let currentProfile = profileWithLivePresets
+      let liveSuggestions = DownloadDirectoryCatalog.buildSuggestions(
+        sessionDownloadDir: preview.directorySuggestions.first {
+          $0.source == .daemonDefault
+        }?.path,
+        savedPresets: currentProfile.downloadDirPresets,
+        discovered: preview.directorySuggestions.compactMap { suggestion in
+          suggestion.source == .discovered
+            ? DiscoveredDownloadDirectory(
+              path: suggestion.path,
+              torrentCount: suggestion.torrentCount,
+              latestAddedDate: suggestion.latestAddedDate
+            )
+            : nil
+        }
+      )
+      let pickerModel = MobileDirectoryPresetPickerModel(
+        serverProfile: currentProfile,
+        suggestions: liveSuggestions,
+        hasProAccess: effectiveProAccess,
+        missingPresetNotice: missingPresetNotice
+      )
+      let managePresetsHandler: (() -> Void)? =
+        presetSheetContent != nil
+        ? { nestedPresetServerID = selectedServer.id }
+        : onManagePresets.map { handler in { handler(selectedServer.id) } }
+      let requestProHandler: (() -> Void)? =
+        proSheetContent != nil
+        ? { nestedProFeature = .directoryPresetsAndBatchActions }
+        : onRequestPro.map { handler in { handler(.directoryPresetsAndBatchActions) } }
+      MobileDirectoryPresetPicker(
+        model: pickerModel,
+        destinationText: Binding(
           get: { destinationText },
           set: { newValue in
             maskedDestination = nil
             destinationText = newValue
             coordinator.updateDestinationDir(newValue)
           }
-        )
-      )
-      .textInputAutocapitalization(.never)
-      .autocorrectionDisabled()
-      .font(.callout.monospaced())
-
-      if maskedDestination != nil {
-        Button(L10n.string("Server default directory")) {
+        ),
+        maskedPlaceholder: maskedDestination,
+        ruleRequestedPreset: requestedPreset,
+        secrets: [profile.password],
+        onSelectPath: { path in
+          showDestination(path)
+          coordinator.updateDestinationDir(path)
+        },
+        onResetToDefault: {
           showDestination(nil)
           coordinator.updateDestinationDir(nil)
-        }
-      }
-      if !preview.directorySuggestions.isEmpty {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(preview.directorySuggestions.prefix(6)) { suggestion in
-              Button(displayText(suggestion.path)) {
-                showDestination(suggestion.path)
-                coordinator.updateDestinationDir(suggestion.path)
-              }
-              .buttonStyle(.bordered)
-              .controlSize(.mini)
-            }
-          }
-        }
-      }
+        },
+        onManagePresets: managePresetsHandler,
+        onRequestPro: requestProHandler
+      )
     }
+
+    categoryAndLabelsSection(preview)
 
     Section(L10n.string("Start State")) {
       Toggle(
@@ -767,10 +876,80 @@ struct AddTorrentSheet: View {
     destinationText = safe == path ? path : ""
   }
 
+  private func categoryAndLabelsSection(_ preview: MobileImportPreview) -> some View {
+    Section(L10n.string("Category & Labels")) {
+      if let ruleName = preview.autoClassification.winningRuleName {
+        LabeledContent(L10n.string("Matched Rule"), value: ruleName)
+          .font(.caption)
+      }
+
+      let displayNotices = preview.autoClassification.notices.filter {
+        $0 != preview.autoClassification.missingPresetNotice
+      }
+      ForEach(displayNotices, id: \.self) { notice in
+        Label(notice, systemImage: "info.circle.fill")
+          .font(.caption)
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      if profile.capabilities.supportsCategories {
+        Picker(
+          L10n.string("Category"),
+          selection: Binding(
+            get: { preview.selectedCategory ?? "" },
+            set: { newValue in
+              coordinator.updateCategory(newValue.isEmpty ? nil : newValue)
+            }
+          )
+        ) {
+          Text(L10n.string("Uncategorized")).tag("")
+          ForEach(preview.autoClassification.availableCategories) { category in
+            Text(category.name).tag(category.name)
+          }
+          if let selected = preview.selectedCategory,
+            !preview.autoClassification.availableCategories.contains(where: {
+              $0.name == selected
+            })
+          {
+            Text(selected).tag(selected)
+          }
+        }
+      } else {
+        LabeledContent(
+          L10n.string("Category"),
+          value: L10n.string("Not supported (use labels)")
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+
+      TextField(
+        L10n.string("Labels (comma-separated)"),
+        text: Binding(
+          get: { labelsText },
+          set: { newValue in
+            labelsText = newValue
+            let parsed =
+              newValue
+              .split(separator: ",")
+              .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+              .filter { !$0.isEmpty }
+            coordinator.updateLabels(parsed)
+          }
+        )
+      )
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .font(.callout)
+    }
+  }
+
   private func prepareInput(_ input: MobileImportInput) async {
     await coordinator.prepare(input: input, profile: profile)
     if case .preview(let preview) = coordinator.state {
       showDestination(preview.destinationDir)
+      labelsText = preview.selectedLabels.joined(separator: ", ")
     }
   }
 
@@ -786,6 +965,7 @@ struct AddTorrentSheet: View {
     coordinator.cancel()
     selectedServer = next
     destinationText = ""
+    labelsText = ""
     maskedDestination = nil
     localValidationError = nil
     coordinator = makeCoordinator(next.profile)
