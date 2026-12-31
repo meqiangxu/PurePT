@@ -60,12 +60,15 @@ final class FleetBrowserCoordinator {
   @ObservationIgnored private var latestBuildGeneration: UInt64 = 0
   @ObservationIgnored private var latestFilterGeneration: UInt64 = 0
   @ObservationIgnored private var committedDatasetVersion: UInt64 = 0
+  @ObservationIgnored private var rateDatasetVersion: UInt64 = 0
   @ObservationIgnored private var isApplyingPrunedSelection: Bool = false
   @ObservationIgnored private var lastEvaluatedQuery: String = ""
   @ObservationIgnored private var pendingFilter: FleetBrowserFilter?
 
   private static let defaultSearchDebounceNanoseconds: UInt64 = 90_000_000
   private static let maxRebuildRefilterAttempts = 3
+  private static let maxRateRefilterAttempts = 3
+  private static let syncResortRowThreshold = 2_000
 
   /// Returns selected rows that are currently visible in `rows`, excluding filtered-out IDs.
   var visibleSelectedRows: [FleetBrowserRow] {
@@ -235,6 +238,7 @@ final class FleetBrowserCoordinator {
     if let deferredRefilter {
       let capturedBuildGen = latestBuildGeneration
       let capturedDatasetVersion = committedDatasetVersion
+      let capturedRateVersion = rateDatasetVersion
       latestFilterGeneration &+= 1
       let capturedFilterGen = latestFilterGeneration
       let capturedDataset = result.dataset
@@ -254,8 +258,22 @@ final class FleetBrowserCoordinator {
         else {
           return
         }
+        guard
+          let finalDeferred = await self.reconcileWithLatestRates(
+            initialResult: recomputed,
+            startRateVersion: capturedRateVersion,
+            filter: deferredRefilter,
+            filterGen: capturedFilterGen,
+            buildGen: capturedBuildGen,
+            datasetVersion: capturedDatasetVersion,
+            isCurrent: { true },
+            runner: filterRunner
+          )
+        else {
+          return
+        }
         self.lastEvaluatedQuery = deferredRefilter.query
-        self.setVisibleRows(recomputed)
+        self.setVisibleRows(finalDeferred)
       }
     }
   }
@@ -284,6 +302,7 @@ final class FleetBrowserCoordinator {
       }
     }
     let startDatasetVersion = committedDatasetVersion
+    let startRateVersion = rateDatasetVersion
     let snapshotDataset = dataset
 
     let filtered: [FleetBrowserRow]?
@@ -310,8 +329,23 @@ final class FleetBrowserCoordinator {
       return
     }
 
+    guard
+      let finalRows = await reconcileWithLatestRates(
+        initialResult: filtered,
+        startRateVersion: startRateVersion,
+        filter: filter,
+        filterGen: filterGen,
+        buildGen: startBuildGen,
+        datasetVersion: startDatasetVersion,
+        isCurrent: isCurrent,
+        runner: runner
+      )
+    else {
+      return
+    }
+
     lastEvaluatedQuery = filter.query
-    setVisibleRows(filtered)
+    setVisibleRows(finalRows)
     filterCountForTesting += 1
   }
 
@@ -327,11 +361,12 @@ final class FleetBrowserCoordinator {
     dataset = nextDataset
     availabilityCounts = nextDataset.availabilityCounts
     ratePatchCountForTesting += 1
+    rateDatasetVersion &+= 1
 
     let changedSet = Set(changedIDs)
     let needsResort =
       filter.activity == .active || (filter.sortColumn.isLiveVolatile && !freezeSortOrder)
-    if needsResort && nextDataset.rows.count <= 2_000 {
+    if needsResort && nextDataset.rows.count <= Self.syncResortRowThreshold {
       if let resorted = FleetBrowserEngine.filterAndSort(dataset: nextDataset, filter: filter) {
         setVisibleRows(resorted)
       }
@@ -349,6 +384,8 @@ final class FleetBrowserCoordinator {
 
     if needsResort {
       let capturedBuildGen = latestBuildGeneration
+      let capturedDatasetVersion = committedDatasetVersion
+      let capturedRateVersion = rateDatasetVersion
       latestFilterGeneration &+= 1
       let capturedFilterGen = latestFilterGeneration
       let capturedFilter = filter
@@ -365,12 +402,83 @@ final class FleetBrowserCoordinator {
           !Task.isCancelled,
           capturedBuildGen == self.latestBuildGeneration,
           capturedFilterGen == self.latestFilterGeneration,
+          capturedDatasetVersion == self.committedDatasetVersion,
+          capturedRateVersion == self.rateDatasetVersion,
           let resorted
         else {
           return
         }
         self.setVisibleRows(resorted)
       }
+    }
+  }
+
+  private func reconcileWithLatestRates(
+    initialResult: [FleetBrowserRow],
+    startRateVersion: UInt64,
+    filter: FleetBrowserFilter,
+    filterGen: UInt64,
+    buildGen: UInt64,
+    datasetVersion: UInt64,
+    isCurrent: () -> Bool,
+    runner: FilterRunner?
+  ) async -> [FleetBrowserRow]? {
+    var currentResult = initialResult
+    var observedRateVersion = startRateVersion
+    var attempts = 0
+
+    while observedRateVersion != rateDatasetVersion {
+      if !Self.filterDependsOnLiveRates(filter) {
+        return Self.refreshingRows(currentResult, from: dataset)
+      }
+      if attempts >= Self.maxRateRefilterAttempts {
+        if dataset.rows.count <= Self.syncResortRowThreshold {
+          return FleetBrowserEngine.filterAndSort(
+            dataset: dataset,
+            filter: filter,
+            locale: Locale(identifier: dataset.localeIdentifier)
+          )
+        }
+        if filter.activity != .active {
+          return Self.refreshingRows(currentResult, from: dataset)
+        }
+        return nil
+      }
+      attempts += 1
+      observedRateVersion = rateDatasetVersion
+      let latestDataset = dataset
+      let latestLocale = Locale(identifier: latestDataset.localeIdentifier)
+      let recomputed = await Self.runFilter(
+        dataset: latestDataset,
+        filter: filter,
+        locale: latestLocale,
+        runner: runner
+      )
+      guard !Task.isCancelled,
+        filterGen == latestFilterGeneration,
+        buildGen == latestBuildGeneration,
+        datasetVersion == committedDatasetVersion,
+        isCurrent(),
+        let recomputed
+      else {
+        return nil
+      }
+      currentResult = recomputed
+    }
+    return currentResult
+  }
+
+  private static func filterDependsOnLiveRates(_ filter: FleetBrowserFilter) -> Bool {
+    filter.activity == .active || filter.sortColumn.isLiveVolatile
+  }
+
+  private static func refreshingRows(
+    _ rows: [FleetBrowserRow],
+    from dataset: FleetBrowserDataset
+  ) -> [FleetBrowserRow] {
+    rows.map { row in
+      guard let index = dataset.rowIndexByID[row.id] else { return row }
+      return dataset.rows[index]
     }
   }
 
