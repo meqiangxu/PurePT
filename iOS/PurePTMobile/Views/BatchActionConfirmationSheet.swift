@@ -170,6 +170,15 @@ struct BatchActionConfirmationSheet: View {
         }
       }
 
+      if preview.isRetryPreview && preview.totalBlockedCount > 0 {
+        Button {
+          Task { await coordinator.prepareRetryForFailedItems() }
+        } label: {
+          Label(L10n.string("Recheck"), systemImage: "arrow.clockwise")
+        }
+        .disabled(coordinator.isUpdatingPreview)
+      }
+
       ForEach(preview.serverGroups) { group in
         Section {
           if let message = group.serverMessage {

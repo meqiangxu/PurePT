@@ -1537,13 +1537,15 @@ public struct PurePTStore: Sendable {
     defaultsBox.defaults.removeObject(forKey: AppPersistenceKeys.mobileProEntitlementSnapshot)
   }
 
-  /// Atomically updates only `downloadDirPresets` for `id` without touching Keychain credentials.
+  /// Completes interrupted server edits, then updates only the profile's directory presets.
   public func updateProfileDirectoryPresets(
     id: UUID,
     transform: ([String]) throws -> [String]
   ) throws -> ServerProfile {
     Self.persistenceLock.lock()
     defer { Self.persistenceLock.unlock() }
+    try recoverMembershipChange()
+    try recoverPendingEdit()
     var profiles = try loadPersistedProfilesStrict()
     guard let index = profiles.firstIndex(where: { $0.id == id }) else {
       throw PurePTStoreError.profileNotFound(id.uuidString)

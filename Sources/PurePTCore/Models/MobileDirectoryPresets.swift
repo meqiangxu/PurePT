@@ -127,14 +127,20 @@ public struct MobileDirectoryPresetPickerModel: Equatable, Sendable {
     let allPaths = mergedSuggestions.map(\.path)
     let shortLabels = DownloadDirectoryCatalog.shortDisplayLabels(for: allPaths)
 
+    // The catalog deduplicates the daemon default ahead of saved presets. Users
+    // still need to select that path explicitly to override category routing.
+    let savedPaths = Set(
+      serverProfile.downloadDirPresets.compactMap(DownloadDirectoryCatalog.normalizePath))
     self.savedPresetOptions =
       mergedSuggestions
-      .filter { $0.source == .savedPreset }
+      .filter {
+        $0.source == .savedPreset || ($0.source == .daemonDefault && savedPaths.contains($0.path))
+      }
       .map {
         MobileDirectoryPresetOption(
           path: $0.path,
           shortLabel: shortLabels[$0.path] ?? $0.path,
-          source: $0.source
+          source: .savedPreset
         )
       }
     self.discoveredOptions =

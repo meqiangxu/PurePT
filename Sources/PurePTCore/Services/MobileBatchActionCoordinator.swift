@@ -806,10 +806,18 @@ public final class MobileBatchActionCoordinator {
 
   /// Prepares a fresh safety-checked preview containing ONLY failed, non-uncertain items.
   public func prepareRetryForFailedItems() async {
-    guard case .completed(let result) = state else { return }
-    let retryTargets = result.retryableTargets
-    guard !retryTargets.isEmpty else { return }
-    await preparePreview(action: result.action, targets: retryTargets, isRetryPreview: true)
+    switch state {
+    case .completed(let result):
+      let retryTargets = result.retryableTargets
+      guard !retryTargets.isEmpty else { return }
+      await preparePreview(action: result.action, targets: retryTargets, isRetryPreview: true)
+    case .preview(let preview) where preview.isRetryPreview && !isUpdatingPreview:
+      // Recheck only the previous failure set, even if every server was still offline.
+      await preparePreview(
+        action: preview.action, targets: preview.originalTargets, isRetryPreview: true)
+    default:
+      return
+    }
   }
 
   /// Stop pending dispatches while retaining completed outcomes and refresh callbacks.
@@ -938,10 +946,8 @@ public final class MobileBatchActionCoordinator {
     }
 
     let profile = resolved.profile
-    let safeName = SensitiveTextRedactor.redactSensitiveText(profile.name)
-    let safeEndpoint = SensitiveTextRedactor.redactSensitiveText(
-      profile.rpcURL?.absoluteString ?? profile.displayAddress
-    )
+    let safeName = MobileTorrentImporter.displayText(profile.name, secrets: [profile.password])
+    let safeEndpoint = profile.redactedRPCEndpoint
 
     if let warning = resolved.credentialLoadWarning {
       let reason = MobileBatchBlockReason.credentialUnavailable(message: warning)
@@ -1356,6 +1362,24 @@ public final class MobileBatchActionCoordinator {
 
     let dispatchIDs = dispatchTargets.map(\.torrentID)
     await beforeServerDispatch?(group.serverID, dispatchIDs)
+
+    // Discovery settings can change during inventory without rotating the login.
+    // Recheck without changing settings, then validate the live profile and session below.
+    if action == .resume, safetyGuard.ptSafeModeEnabled, !Task.isCancelled {
+      let verification = await BackendProfileBinding.$current.withValue(binding) {
+        await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
+          using: backend, enforceIfUnsafe: false, timeout: timeout, now: now())
+      }
+      if !verification.assessment.isVerified, !Task.isCancelled {
+        let reason = MobileBatchBlockReason.ptSafeModeBlocked(
+          message: verification.assessment.explanation)
+        for target in dispatchTargets {
+          outcomesByID[target.scopedID] = MobileBatchItemOutcome(
+            target: target, status: .blocked(reason))
+        }
+        return finalize()
+      }
+    }
 
     if Task.isCancelled {
       for target in dispatchTargets {

@@ -473,6 +473,46 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(loadedPassword == "keep-my-password")
   }
 
+  @Test("Pending credential cleanup cannot replay stale presets after a successful change")
+  func testPresetsDuringPendingEdit() throws {
+    let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue351-recovery")
+    defer { CoreTestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+    let credentials = InMemoryCredentialStore()
+    let store = PurePTStore(userDefaults: defaults, credentialStore: credentials)
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission, presets: ["/movies"])
+    try store.upsertProfile(profile, credentialUpdate: .set)
+    // Committed edit with a staged credential still awaiting cleanup.
+    struct Journal: Encodable {
+      let profile: ServerProfile
+      let stagedPasswordID: UUID
+    }
+    let journal = Journal(profile: profile, stagedPasswordID: UUID())
+    try credentials.savePassword(profile.password, for: journal.stagedPasswordID)
+    defaults.set(try JSONEncoder().encode(journal), forKey: "PurePT.pendingServerEdit")
+    let manager = MobileDirectoryPresetManager(store: store)
+    _ = try manager.addPreset("/tv", to: profile.id)
+    try store.recoverPendingEdit()
+    let saved = try store.loadPersistedProfilesWithCredentials().profiles.first
+    #expect(saved?.downloadDirPresets == ["/movies", "/tv"])
+    #expect(saved?.password == profile.password)
+    #expect(try credentials.loadPassword(for: journal.stagedPasswordID) == nil)
+  }
+
+  @Test("A saved daemon default remains an explicit directory override")
+  func testExplicitDefaultPreset() {
+    let profile = Self.makeProfile(name: "NAS", engine: .qbittorrent, presets: ["/movies/"])
+    let suggestions = DownloadDirectoryCatalog.buildSuggestions(
+      sessionDownloadDir: "/movies", savedPresets: profile.downloadDirPresets, discovered: [])
+    let picker = MobileDirectoryPresetPickerModel(
+      serverProfile: profile, suggestions: suggestions, hasProAccess: true)
+    #expect(picker.savedPresetOptions.map(\.path) == ["/movies"])
+    #expect(picker.savedPresetOptions.first?.source == .savedPreset)
+    #expect(
+      picker.resolveStatus(for: "/movies", ruleRequestedPreset: "/movies")
+        == .matchedPreset(path: "/movies"))
+    #expect(picker.resolveStatus(for: nil, ruleRequestedPreset: "/movies") == .serverDefault)
+  }
+
   @Test("Server edit preserves directory presets and Free picker retains manual entry")
   func testServerEditPreservesPresetsAndFreeManualEntry() async throws {
     let (defaults, suiteName) = try CoreTestUserDefaults.makeIsolated(scope: "issue351-edit")
@@ -861,6 +901,16 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     // Server B was offline -> 0 mutating RPCs sent.
     #expect(await backendB.totalMutationCount() == 0)
 
+    // A first retry while still offline must allow another safety check after reconnection.
+    await coordinator.prepareRetryForFailedItems()
+    guard case .preview(let offline) = coordinator.state else {
+      Issue.record("Expected an offline retry preview")
+      return
+    }
+    #expect(offline.isRetryPreview && !offline.canExecute)
+    #expect(offline.originalTargets.map(\.torrentID) == [taskB.id])
+    #expect(await coordinator.executeConfirmedPreview() == nil)
+
     // Bring Server B online and retry ONLY failed items.
     await backendB.setFetchError(nil)
     await coordinator.prepareRetryForFailedItems()
@@ -984,6 +1034,53 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(!incompletePreview.canExecute)
     #expect(await coordinator.executeConfirmedPreview() == nil)
     #expect(await backend.removedCalls.isEmpty)
+  }
+
+  @Test("Resume verifies discovery flags after inventory even on an established session")
+  @MainActor
+  func testResumeAfterSettingsChange() async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let row = Self.makeTorrent(
+      hash: String(repeating: "a", count: 40), name: "movie", status: .stopped, isPrivate: false)
+    let backend = MockBatchBackend(profile: profile, torrents: [row])
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) },
+      safetyGuardProvider: { MobileSafetyGuard(ptSafeModeEnabled: true) })
+    let targets = [MobileBatchTarget(serverID: profile.id, torrentID: row.id, name: row.name)]
+    await batch.preparePreview(action: .resume, targets: targets)
+    await backend.becomeUnsafeAfterOneRead()
+    let result = await batch.executeConfirmedPreview()
+    #expect(result?.blockedCount == 1)
+    #expect(await backend.startedIDs.isEmpty)
+    #expect(await backend.enforcements == 0)
+  }
+
+  @Test("Batch preview and results redact the server password in names and proxy paths")
+  @MainActor
+  func testBatchServerSecrets() async throws {
+    var draft = Self.makeProfile(name: "NAS bluebird", engine: .transmission, password: "bluebird")
+    draft.rpcPath = "/bluebird/rpc"
+    let profile = draft
+    let row = Self.makeTorrent(
+      hash: String(repeating: "b", count: 40), name: "movie", status: .stopped, isPrivate: false)
+    let backend = MockBatchBackend(profile: profile, torrents: [row])
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
+    await batch.preparePreview(
+      action: .resume,
+      targets: [
+        MobileBatchTarget(serverID: profile.id, torrentID: row.id, name: row.name)
+      ])
+    guard case .preview(let preview) = batch.state else {
+      Issue.record("Expected preview")
+      return
+    }
+    let group = try #require(preview.serverGroups.first)
+    #expect(!group.serverName.contains(profile.password))
+    #expect(!group.redactedEndpoint.contains(profile.password))
+    let result = await batch.executeConfirmedPreview()
+    #expect(result?.succeededCount == 1)
+    #expect(result?.serverResults.first?.serverName.contains(profile.password) == false)
   }
 
   @Test("Batch resume blocks all tasks when PT Safe Mode is unsafe and sends zero start RPCs")
