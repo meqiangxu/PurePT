@@ -552,6 +552,9 @@ extension AppState {
 
     refreshGeneration += 1
     let refreshGen = refreshGeneration
+    let refreshProfileID = selectedProfile.id
+    let activeEndpointAtStart = selectedProfile.activeEndpoint
+    let pendingConfirmationIDAtStart = pendingEndpointConfirmations[refreshProfileID]?.id
 
     if forceFullSync {
       pendingForceFullSync = true
@@ -997,7 +1000,7 @@ extension AppState {
       let activeEndpoint = selectedProfile.activeEndpoint
       if let activeConfig = sessionConfig {
         let identityOutcome = await resolveServerIdentitySnapshot(
-          profileID: selectedProfile.id,
+          profileID: refreshProfileID,
           activeEndpointID: activeEndpoint.id,
           engine: selectedProfile.engine,
           activeConfig: activeConfig,
@@ -1028,9 +1031,20 @@ extension AppState {
               daemonVersion: recordConfig.version,
               isPTSafe: recordConfig.isPTSafe
             ),
-            for: selectedProfile.id
+            for: refreshProfileID
           )
         }
+      }
+      if let pendingConfirmationIDAtStart,
+        !Task.isCancelled,
+        epoch == connectionEpoch,
+        refreshGen == refreshGeneration,
+        selectedProfileID == refreshProfileID,
+        selectedProfile.activeEndpoint.id == activeEndpointAtStart.id,
+        selectedProfile.activeEndpoint.id == activeEndpoint.id,
+        pendingEndpointConfirmations[refreshProfileID]?.id == pendingConfirmationIDAtStart
+      {
+        pendingEndpointConfirmations.removeValue(forKey: refreshProfileID)
       }
       let observedRotation = await client.sessionSyncState.rotationCount
       if !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration {
