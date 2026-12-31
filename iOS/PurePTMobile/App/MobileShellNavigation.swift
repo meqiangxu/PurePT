@@ -131,18 +131,53 @@ func mobileLanguageSubtitle(for mode: AppLanguageMode) -> String {
   }
 }
 
+/// Actionable placeholder displayed in the iPad detail column when no transfer is selected.
+enum MobileDetailPlaceholderState: Equatable, Sendable {
+  case noServer
+  case serverAttention(message: String)
+  case selectTransfer
+
+  /// Resolves the placeholder state, failing closed on storage or credential errors.
+  static func resolve(
+    hasSavedServers: Bool,
+    configurationError: String?
+  ) -> MobileDetailPlaceholderState {
+    if let configurationError {
+      let message =
+        configurationError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? L10n.string("Server Attention Required")
+        : configurationError
+      return .serverAttention(message: message)
+    }
+    if hasSavedServers {
+      return .selectTransfer
+    }
+    return .noServer
+  }
+}
+
 /// Canonical navigation state shared between `TabView` and `NavigationSplitView` so active
 /// section and inspected task survive rotation and iPad multitasking resizes.
 @MainActor
 @Observable
 final class MobileShellNavigationState {
   var activeSection: MobileShellSection = .transfers
-  var columnVisibility: NavigationSplitViewVisibility = .automatic
+  // Show the content column (setup or transfer list) alongside detail on 3-column `.transfers`
+  // split-view launch instead of letting `.automatic` collapse portrait iPad to Task Details alone.
+  var columnVisibility: NavigationSplitViewVisibility = .doubleColumn
+  // Keep 2-column sections (Safety/Server/Settings) on `.automatic` so portrait iPad displays
+  // the selected destination unobstructed while wide iPad still shows sidebar + destination.
+  var sectionColumnVisibility: NavigationSplitViewVisibility = .automatic
   private(set) var inspectedTask: ScopedTorrentID?
 
   /// Canonical torrent ID of the currently inspected task, if any.
   var inspectedTaskID: TorrentID? {
     inspectedTask?.torrentID
+  }
+
+  /// Whether the detail placeholder should offer an explicit button to reveal the transfer list.
+  var shouldOfferShowTransfersAction: Bool {
+    columnVisibility == .detailOnly || columnVisibility == .automatic
   }
 
   private(set) var isPaywallPresented: Bool = false
@@ -174,7 +209,27 @@ final class MobileShellNavigationState {
 
   /// Selects a top-level section while preserving any inspected transfer selection.
   func selectSection(_ section: MobileShellSection) {
+    if section != .transfers {
+      sectionColumnVisibility = .automatic
+    }
     activeSection = section
+  }
+
+  /// Reveals the transfer list column without toggling the sidebar or clearing selection.
+  func showTransferList(isContentActuallyHidden: Bool = false) {
+    if columnVisibility == .all {
+      if isContentActuallyHidden {
+        columnVisibility = .doubleColumn
+      }
+      return
+    }
+    if columnVisibility == .doubleColumn {
+      if isContentActuallyHidden {
+        columnVisibility = .all
+      }
+      return
+    }
+    columnVisibility = .doubleColumn
   }
 
   /// Records the server-scoped task currently open in the inspector or detail column.

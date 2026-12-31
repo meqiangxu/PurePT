@@ -12,19 +12,11 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-  @State private var selectedServer: SavedServerState
-  @State private var coordinator: MobileTorrentImportCoordinator
+  @State private var session: MobileManualImportSession
   @State private var sourceMode: SourceMode = .magnet
   @State private var magnetText: String = ""
-  @State private var destinationText: String = ""
-  @State private var labelsText: String = ""
-  @State private var maskedDestination: String?
-  @State private var isCopyingFile = false
   @State private var isFileImporterPresented = false
-  @State private var localValidationError: String?
-  @State private var didCompleteAdd = false
-  @State private var pendingImportTask: Task<Void, Never>?
-  @State private var isSheetVisible = false
+  @State private var didLoadInitialInput = false
   @State private var nestedPresetServerID: UUID?
   @State private var nestedProFeature: MobileProFeature?
 
@@ -39,6 +31,14 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   let presetSheetContent: ((UUID) -> PresetSheet)?
   let proSheetContent: ((MobileProFeature) -> ProSheet)?
   let onCompleted: ((ServerProfile, MobileImportSubmissionOutcome) -> Void)?
+
+  private var selectedServer: SavedServerState {
+    session.selectedServer
+  }
+
+  private var coordinator: MobileTorrentImportCoordinator {
+    session.coordinator
+  }
 
   private var profile: ServerProfile {
     selectedServer.profile
@@ -104,8 +104,13 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
     )
     self.availableServers = [server]
     self.makeCoordinator = nil
-    self._selectedServer = State(initialValue: server)
-    self._coordinator = State(initialValue: coordinator)
+    self._session = State(
+      initialValue: MobileManualImportSession(
+        initialServer: server,
+        coordinator: coordinator,
+        livePresetsProvider: livePresetsProvider
+      )
+    )
     self.initialInput = initialInput
     self.hasProAccess = hasProAccess
     self.liveProAccessProvider = liveProAccessProvider
@@ -133,8 +138,14 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   ) {
     self.availableServers = availableServers
     self.makeCoordinator = makeCoordinator
-    self._selectedServer = State(initialValue: initialServer)
-    self._coordinator = State(initialValue: makeCoordinator(initialServer.profile))
+    self._session = State(
+      initialValue: MobileManualImportSession(
+        initialServer: initialServer,
+        coordinator: makeCoordinator(initialServer.profile),
+        makeCoordinator: makeCoordinator,
+        livePresetsProvider: livePresetsProvider
+      )
+    )
     self.initialInput = initialInput
     self.hasProAccess = hasProAccess
     self.liveProAccessProvider = liveProAccessProvider
@@ -151,7 +162,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
       Form {
         switch coordinator.state {
         case .idle:
-          if isCopyingFile {
+          if session.isCopyingFile || session.isAwaitingPrepare {
             preparingSection
           } else {
             sourceInputSection
@@ -173,7 +184,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(cancelButtonTitle) {
-            coordinator.cancel()
+            session.cancel()
             dismiss()
           }
           .disabled(isSubmitting)
@@ -198,32 +209,32 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         handleFileImport(result)
       }
       .task {
-        isSheetVisible = true
-        if let initialInput {
-          await prepareInput(initialInput)
+        session.markVisible()
+        guard let initialInput, !didLoadInitialInput else { return }
+        didLoadInitialInput = true
+        guard !shouldDismissInvalidDestination else {
+          MobileManualImportSession.discardUnpreparedInput(initialInput)
+          session.cancel()
+          dismiss()
+          return
         }
+        await session.prepareInput(initialInput)
       }
       .interactiveDismissDisabled(isSubmitting)
       .onChange(of: profileWithLivePresets.downloadDirPresets) { _, presets in
-        coordinator.refreshDirectoryPresets(presets)
-        if case .preview(let preview) = coordinator.state, !preview.isDestinationOverridden {
-          showDestination(preview.destinationDir)
-        }
+        session.refreshDirectoryPresets(presets)
       }
       .onChange(of: shouldDismissInvalidDestination, initial: true) { _, invalid in
         guard invalid else { return }
-        coordinator.cancel()
+        if let initialInput, !didLoadInitialInput {
+          didLoadInitialInput = true
+          MobileManualImportSession.discardUnpreparedInput(initialInput)
+        }
+        session.cancel()
         dismiss()
       }
       .onDisappear {
-        isSheetVisible = false
-        pendingImportTask?.cancel()
-        pendingImportTask = nil
-        if !didCompleteAdd {
-          coordinator.cancel()
-        } else {
-          coordinator.cleanupTrackedFiles()
-        }
+        session.dismiss()
       }
       .sheet(
         isPresented: Binding(
@@ -258,7 +269,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
 
   private var shouldDismissInvalidDestination: Bool {
     // Preserve the outcome if a request has already been sent.
-    if isSubmitting || didCompleteAdd { return false }
+    if isSubmitting || session.hasCompletedSubmission { return false }
     if case .completed = coordinator.state { return false }
     let stillAvailable = availableServers.contains {
       $0.id == selectedServer.id && $0.credentialLoadWarning == nil
@@ -267,10 +278,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   }
 
   private var isSubmitting: Bool {
-    if case .submitting = coordinator.state {
-      return true
-    }
-    return false
+    session.isSubmitting
   }
 
   private var cancelButtonTitle: String {
@@ -332,7 +340,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
             Button {
               if let pasted = UIPasteboard.general.string {
                 magnetText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                localValidationError = nil
+                session.localValidationError = nil
               }
             } label: {
               Label(L10n.string("Paste"), systemImage: "doc.on.clipboard")
@@ -344,7 +352,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
 
             Button(L10n.string("Preview Magnet")) {
               Task {
-                await prepareInput(.magnetURI(magnetText))
+                await session.prepareInput(.magnetURI(magnetText))
               }
             }
             .mobilePrimaryProminentButton()
@@ -354,7 +362,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
       } else {
         Section(L10n.string("Select .torrent File")) {
           Button {
-            localValidationError = nil
+            session.localValidationError = nil
             isFileImporterPresented = true
           } label: {
             Label(L10n.string("Choose .torrent File"), systemImage: "doc.badge.plus")
@@ -363,7 +371,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         }
       }
 
-      if let localValidationError {
+      if let localValidationError = session.localValidationError {
         Section {
           Label(localValidationError, systemImage: "exclamationmark.triangle.fill")
             .font(.footnote)
@@ -398,7 +406,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
 
           if case .ptSafeModeBlocked = lastError, preview.startImmediately {
             Button(L10n.string("Switch to Start Paused")) {
-              coordinator.updateStartImmediately(false)
+              session.updateStartImmediately(false)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -552,24 +560,20 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
       MobileDirectoryPresetPicker(
         model: pickerModel,
         destinationText: Binding(
-          get: { destinationText },
+          get: { session.destinationText },
           set: { newValue in
-            maskedDestination = nil
-            destinationText = newValue
-            coordinator.updateDestinationDir(newValue)
+            session.updateDestinationText(newValue)
           }
         ),
-        maskedPlaceholder: maskedDestination,
+        maskedPlaceholder: session.maskedDestination,
         usesCategoryRouting: preview.usesCategoryRouting,
         ruleRequestedPreset: requestedPreset,
         secrets: [profile.password],
         onSelectPath: { path in
-          showDestination(path)
-          coordinator.updateDestinationDir(path)
+          session.selectDestinationPath(path)
         },
         onResetToDefault: {
-          showDestination(nil)
-          coordinator.updateDestinationDir(nil)
+          session.resetDestinationToDefault()
         },
         onManagePresets: managePresetsHandler,
         onRequestPro: requestProHandler
@@ -583,7 +587,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         L10n.string("Start Immediately"),
         isOn: Binding(
           get: { preview.startImmediately },
-          set: { coordinator.updateStartImmediately($0) }
+          set: { session.updateStartImmediately($0) }
         )
       )
       if !preview.startImmediately {
@@ -609,8 +613,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
 
     Section {
       Button(L10n.string("Choose Different Source")) {
-        coordinator.reset()
-        localValidationError = nil
+        session.reset()
       }
       .foregroundStyle(.secondary)
     }
@@ -644,17 +647,13 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
 
         HStack(spacing: 12) {
           Button(L10n.string("All")) {
-            var next = preview.fileSelection
-            next.selectAll(files: metadata.files)
-            coordinator.updateFileSelection(next)
+            session.selectAllFiles()
           }
           .buttonStyle(.borderless)
           .font(.caption)
 
           Button(L10n.string("None")) {
-            var next = preview.fileSelection
-            next.deselectAll()
-            coordinator.updateFileSelection(next)
+            session.deselectAllFiles()
           }
           .buttonStyle(.borderless)
           .font(.caption)
@@ -694,9 +693,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
     ) {
       HStack(spacing: 10) {
         Button {
-          var next = preview.fileSelection
-          next.setWanted(!isWanted, for: file.index)
-          coordinator.updateFileSelection(next)
+          session.setFileWanted(!isWanted, for: file.index)
         } label: {
           Image(systemName: isWanted ? "checkmark.circle.fill" : "circle")
             .foregroundStyle(isWanted ? Color.accentColor : .secondary)
@@ -733,9 +730,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
           selection: Binding(
             get: { currentPriority },
             set: { newPriority in
-              var next = preview.fileSelection
-              next.setPriority(newPriority, for: file.index)
-              coordinator.updateFileSelection(next)
+              session.setFilePriority(newPriority, for: file.index)
             }
           )
         ) {
@@ -825,8 +820,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
       .font(.callout)
       .foregroundStyle(.red)
       Button(L10n.string("Try Again")) {
-        coordinator.reset()
-        localValidationError = nil
+        session.reset()
       }
     }
   }
@@ -839,50 +833,11 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   }
 
   private func handleFileImport(_ result: Result<[URL], Error>) {
-    switch result {
-    case .success(let urls):
-      guard let url = urls.first, isSheetVisible, case .idle = coordinator.state else { return }
-      isCopyingFile = true
-      localValidationError = nil
-      pendingImportTask?.cancel()
-      let password = profile.password
-      pendingImportTask = Task {
-        defer { isCopyingFile = false }
-        let copyResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
-          do {
-            return .success(try MobileImportTempFileCleaner.copyToTemporaryFile(from: url))
-          } catch {
-            return .failure(error)
-          }
-        }.value
-        switch copyResult {
-        case .success(let tempURL):
-          guard !Task.isCancelled && isSheetVisible else {
-            MobileImportTempFileCleaner.removeTemporaryFiles([tempURL])
-            return
-          }
-          await prepareInput(.torrentFile(tempURL, cleanupTemporaryFile: true))
-        case .failure(let error):
-          guard !Task.isCancelled && isSheetVisible else { return }
-          localValidationError = SafetyRedactor.redactError(error, secrets: [password])
-        }
-      }
-      coordinator.trackTask(pendingImportTask)
-    case .failure(let error):
-      localValidationError = SafetyRedactor.redactError(error, secrets: [profile.password])
-    }
+    session.importPickedFile(result)
   }
 
   private func displayText(_ text: String) -> String {
     MobileTorrentImporter.displayText(text, secrets: [profile.password])
-  }
-
-  // Never allow edits to a redaction placeholder to become a remote path.
-  private func showDestination(_ raw: String?) {
-    let path = raw ?? ""
-    let safe = displayText(path)
-    maskedDestination = safe == path ? nil : safe
-    destinationText = safe == path ? path : ""
   }
 
   private func categoryAndLabelsSection(_ preview: MobileImportPreview) -> some View {
@@ -914,10 +869,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
           selection: Binding(
             get: { preview.selectedCategory ?? "" },
             set: { newValue in
-              coordinator.updateCategory(newValue.isEmpty ? nil : newValue)
-              if case .preview(let updated) = coordinator.state, !updated.isDestinationOverridden {
-                showDestination(updated.destinationDir)
-              }
+              session.updateCategory(newValue.isEmpty ? nil : newValue)
             }
           )
         ) {
@@ -946,15 +898,9 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         TextField(
           L10n.string("Labels (comma-separated)"),
           text: Binding(
-            get: { labelsText },
+            get: { session.labelsText },
             set: { newValue in
-              labelsText = newValue
-              let parsed =
-                newValue
-                .split(separator: ",")
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-              coordinator.updateLabels(parsed)
+              session.updateLabelsFromText(newValue)
             }
           )
         )
@@ -968,37 +914,13 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
     }
   }
 
-  private func prepareInput(_ input: MobileImportInput) async {
-    await coordinator.prepare(input: input, profile: profile)
-    coordinator.refreshDirectoryPresets(profileWithLivePresets.downloadDirPresets)
-    if case .preview(let preview) = coordinator.state {
-      showDestination(preview.destinationDir)
-      labelsText = preview.selectedLabels.joined(separator: ", ")
-    }
-  }
-
   private func switchDestinationServer(to serverID: UUID) {
-    guard serverID != selectedServer.id,
-      let next = availableServers.first(where: { $0.id == serverID }),
-      let makeCoordinator
-    else {
-      return
-    }
-    pendingImportTask?.cancel()
-    pendingImportTask = nil
-    coordinator.cancel()
-    selectedServer = next
-    destinationText = ""
-    labelsText = ""
-    maskedDestination = nil
-    localValidationError = nil
-    coordinator = makeCoordinator(next.profile)
+    guard let next = availableServers.first(where: { $0.id == serverID }) else { return }
+    session.switchDestination(to: next)
   }
 
   private func submitPreview() async {
-    let targetProfile = profile
-    guard let outcome = await coordinator.submit(profile: targetProfile) else { return }
-    didCompleteAdd = true
+    guard let (targetProfile, outcome) = await session.submit() else { return }
     onCompleted?(targetProfile, outcome)
   }
 }

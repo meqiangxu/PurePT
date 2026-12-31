@@ -42857,6 +42857,28 @@
         }
       }
     },
+    "Show Transfers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Transfers"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar transferencias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示传输列表"
+          }
+        }
+      }
+    },
     "Show input": {
       "localizations": {
         "en": {
@@ -70905,6 +70927,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "摘要"
+          }
+        }
+      }
+    },
+    "Task changed since selection (was \"%@\"). Refresh and select it again before confirming.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task changed since selection (was \"%@\"). Refresh and select it again before confirming."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea cambió desde la selección (antes era \"%@\"). Actualiza y selecciónala de nuevo antes de confirmar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该任务在选中后已变更（原为“%@”）。请刷新并重新选择后再确认。"
           }
         }
       }

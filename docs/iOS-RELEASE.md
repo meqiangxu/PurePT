@@ -20,7 +20,52 @@ from the commit pinned by its tag, including that commit's `PurePTCore`.
 - Marketing version is always numeric (`1.0.0`). Build number increments
   monotonically for each upload.
 - An accepted RC can be promoted unchanged from the same commit and build using
-  `promote_existing_rc: true` without re-uploading.
+  `promote_existing_rc: true` without re-uploading, only when a verified upload
+  and acceptance record exists on `origin/main` at
+  `iOS/release-records/<rc_tag>.json`. Promotion fails closed when no record
+  exists or when any field mismatches.
+
+## RC Upload & Acceptance Records
+
+Before promoting an RC tag (e.g., `ios-v1.0.0-rc.1`) to a stable release
+(`ios-v1.0.0`) with `promote_existing_rc: true`, record the completed upload
+and acceptance on `main` at `iOS/release-records/<rc_tag>.json`:
+
+```json
+{
+  "schema_version": 1,
+  "rc_tag": "ios-v1.0.0-rc.1",
+  "marketing_version": "1.0.0",
+  "build_number": 42,
+  "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+  "upload": {
+    "status": "succeeded",
+    "uploaded_at": "2026-12-31T08:00:00Z",
+    "workflow_run_id": "123456789"
+  },
+  "acceptance": {
+    "status": "accepted",
+    "accepted_at": "2026-12-31T09:00:00Z",
+    "accepted_by": "maintainer"
+  }
+}
+```
+
+`.github/workflows/release-ios.yml` reads this record strictly from
+`refs/remotes/origin/main` via `Scripts/verify_ios_rc_record.sh` so the RC tag
+commit stays unchanged and cannot self-certify. No record exists until signed
+TestFlight uploads are unblocked by Apple Developer Program enrollment (#50).
+
+Verify a record locally with:
+
+```bash
+./Scripts/verify_ios_rc_record.sh \
+  --rc-tag ios-v1.0.0-rc.1 \
+  --target-tag ios-v1.0.0 \
+  --commit 0123456789abcdef0123456789abcdef01234567 \
+  --build-number 42 \
+  --record path/to/ios-v1.0.0-rc.1.json
+```
 
 ## Dry-Run Verification
 
