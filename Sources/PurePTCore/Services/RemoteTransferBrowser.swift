@@ -403,6 +403,8 @@ public final class RemoteTransferBrowser {
   private var searchIndex = TransferSearchIndex()
   private var hasCompletedInitialFullSync: Bool = false
   private var needsFullSync: Bool = false
+  private var needsErrorTrackerInspection: Bool = false
+  private var errorInspectionFailed: Bool = false
   private var lastSyncedSession: BackendSessionSyncState?
   private var deltasSinceFullSync = 0
   private var lastUpdated: Date?
@@ -437,6 +439,13 @@ public final class RemoteTransferBrowser {
   private var lastAppliedFullSyncSequence: UInt64 = 0
   private var activeFetchCount: Int = 0
   private var manualRefreshes: [UUID: Task<Void, Never>] = [:]
+  private var errorInspectionTaskID: UUID?
+  private var errorInspectionTask: Task<Void, Never>?
+
+  /// True while an automatic error-tracker inspection refresh is queued or in flight.
+  public var isAwaitingErrorInspectionRefresh: Bool {
+    errorInspectionTask != nil
+  }
 
   @ObservationIgnored private var pollingLoopTask: Task<Void, Never>?
   private var pollingLoopToken: UInt64 = 0
@@ -515,6 +524,10 @@ public final class RemoteTransferBrowser {
       if !hasCompletedInitialFullSync {
         lastInitialFailureMessage = message
         if case .failed = viewState { viewState = .failed(message: message) }
+      } else if activeFilter == .errors, needsErrorTrackerInspection, errorInspectionFailed,
+        case .failed = viewState
+      {
+        viewState = .failed(message: message)
       }
     }
     let localeID = L10n.currentLocale
@@ -595,6 +608,8 @@ public final class RemoteTransferBrowser {
     lastAppliedSequence = requestSequence
     lastAppliedFullSyncSequence = requestSequence
     activeFetchCount = 0
+    errorInspectionTaskID = nil
+    errorInspectionTask = nil
     for task in manualRefreshes.values { task.cancel() }
     manualRefreshes.removeAll()
     isRefreshing = false
@@ -613,6 +628,8 @@ public final class RemoteTransferBrowser {
     selectedTorrentID = nil
     hasCompletedInitialFullSync = false
     needsFullSync = false
+    needsErrorTrackerInspection = false
+    errorInspectionFailed = false
     lastUpdated = nil
     lastInitialFailureMessage = nil
     aggregateDownloadSpeed = nil
@@ -659,8 +676,28 @@ public final class RemoteTransferBrowser {
   /// Updates the active status filter while preserving selection and loaded transfers.
   public func setFilter(_ filter: TorrentFilter) {
     guard activeFilter != filter else { return }
+    let wasInspectingErrors = errorInspectionTask != nil
     activeFilter = filter
-    recomputeVisibleRows()
+    if filter == .errors {
+      if serverProfile?.engine == .qbittorrent {
+        needsFullSync = true
+        needsErrorTrackerInspection = true
+        errorInspectionFailed = false
+      }
+      recomputeVisibleRows()
+      if needsErrorTrackerInspection, sceneActivity == .active,
+        hasCompletedInitialFullSync || activeFetchCount > 0
+      {
+        scheduleErrorInspectionRefresh()
+      }
+    } else {
+      if needsErrorTrackerInspection || errorInspectionFailed || wasInspectingErrors {
+        needsErrorTrackerInspection = false
+        errorInspectionFailed = false
+        cancelErrorInspectionRefresh(restartPollingIfActive: true)
+      }
+      recomputeVisibleRows()
+    }
   }
 
   /// Updates the local search query while preserving filters and selection.
@@ -673,8 +710,15 @@ public final class RemoteTransferBrowser {
   /// Resets both the active filter (to `.all`) and search query (to empty).
   public func clearFiltersAndSearch() {
     let changed = activeFilter != .all || !searchQuery.isEmpty
+    let hadErrorInspection =
+      needsErrorTrackerInspection || errorInspectionFailed || errorInspectionTask != nil
     activeFilter = .all
     searchQuery = ""
+    if hadErrorInspection {
+      needsErrorTrackerInspection = false
+      errorInspectionFailed = false
+      cancelErrorInspectionRefresh(restartPollingIfActive: true)
+    }
     if changed {
       recomputeVisibleRows()
     }
@@ -704,9 +748,20 @@ public final class RemoteTransferBrowser {
   /// Performs an immediate manual refresh (e.g. pull-to-refresh or retry button).
   ///
   /// Resets any pending failure sleep when foreground polling is active so recovery is immediate.
-  public func refreshNow(forceFullSync: Bool = false) async {
+  /// Pass `coalescePendingErrorInspection: true` only from entry points that do not require a
+  /// brand-new post-call snapshot (such as opening the Errors deep link).
+  public func refreshNow(
+    forceFullSync: Bool = false,
+    coalescePendingErrorInspection: Bool = false
+  ) async {
     guard serverProfile != nil, activeBackend != nil else { return }
     let expectedGeneration = serverGeneration
+    if coalescePendingErrorInspection, forceFullSync, activeFilter == .errors,
+      let existingTask = errorInspectionTask
+    {
+      await existingTask.value
+      return
+    }
     if sceneActivity == .active {
       // Cancel any sleeping loop so we do not overlap or wait out an old backoff delay.
       cancelPollingLoop()
@@ -748,6 +803,12 @@ public final class RemoteTransferBrowser {
     let expectedGeneration = serverGeneration
     activeFetchCount += 1
     isRefreshing = true
+    if activeFilter == .errors, needsErrorTrackerInspection {
+      errorInspectionFailed = false
+      if visibleRows.isEmpty {
+        viewState = .loading
+      }
+    }
     if !hasCompletedInitialFullSync {
       viewState = .loading
     }
@@ -765,7 +826,9 @@ public final class RemoteTransferBrowser {
     let reconcile =
       profile.engine == .transmission
       && (age > 45 || age < 0 || deltasSinceFullSync >= 20)
-    var shouldFullSync = forceFullSync || !hasCompletedInitialFullSync || needsFullSync || reconcile
+    var shouldFullSync =
+      forceFullSync || !hasCompletedInitialFullSync || needsFullSync || needsErrorTrackerInspection
+      || reconcile
     requestSequence &+= 1
     let sequence = requestSequence
     var remainingResyncRetries = Self.maxUnresolvedIdentityRetries
@@ -777,10 +840,11 @@ public final class RemoteTransferBrowser {
 
       do {
         try Task.checkCancellation()
+        let inspectAllErrors = shouldFullSync && activeFilter == .errors
         let response = try await Self.fetchDelta(
           from: backend, shouldFullSync: shouldFullSync,
           resolveTrackers: hitAndRunPolicy.isEnabled && !hitAndRunPolicy.trackerOverrides.isEmpty,
-          inspectAllErrors: shouldFullSync && activeFilter == .errors
+          inspectAllErrors: inspectAllErrors
         )
         let session = await backend.sessionSyncState
 
@@ -853,7 +917,7 @@ public final class RemoteTransferBrowser {
         if let lastSyncedSession, lastSyncedSession != session { onSessionChange?() }
         lastSyncedSession = session
         deltasSinceFullSync = 0
-        commitFullSync(response)
+        commitFullSync(response, didInspectAllErrors: inspectAllErrors)
         return true
       } catch is CancellationError {
         restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: expectedGeneration)
@@ -911,14 +975,21 @@ public final class RemoteTransferBrowser {
   }
 
   private func restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: UInt64) {
-    guard expectedGeneration == serverGeneration,
-      !hasCompletedInitialFullSync,
-      activeFetchCount == 1,
-      let failureMessage = lastInitialFailureMessage
-    else {
+    guard expectedGeneration == serverGeneration, activeFetchCount == 1 else {
       return
     }
-    viewState = .failed(message: failureMessage)
+    if !hasCompletedInitialFullSync {
+      if let failureMessage = lastInitialFailureMessage {
+        viewState = .failed(message: failureMessage)
+      }
+    } else if activeFilter == .errors, needsErrorTrackerInspection,
+      case .stale(_, .refreshFailed(let message, _, _)) = freshnessState
+    {
+      errorInspectionFailed = true
+      if visibleRows.isEmpty {
+        viewState = .failed(message: message)
+      }
+    }
   }
 
   private func recordFetchFailure(
@@ -946,6 +1017,11 @@ public final class RemoteTransferBrowser {
     if !hasCompletedInitialFullSync {
       lastInitialFailureMessage = redacted
       viewState = .failed(message: redacted)
+    } else if activeFilter == .errors, needsErrorTrackerInspection {
+      errorInspectionFailed = true
+      if visibleRows.isEmpty {
+        viewState = .failed(message: redacted)
+      }
     }
   }
 
@@ -978,7 +1054,7 @@ public final class RemoteTransferBrowser {
     }
   }
 
-  private func commitFullSync(_ response: TorrentDeltaResponse) {
+  private func commitFullSync(_ response: TorrentDeltaResponse, didInspectAllErrors: Bool) {
     torrents = response.torrents
     identityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
     var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
@@ -993,8 +1069,12 @@ public final class RemoteTransferBrowser {
     if searchIndex.isBuilt {
       searchIndex.rebuild(from: torrents, localeIdentifier: L10n.currentLocale)
     }
+    if didInspectAllErrors {
+      needsErrorTrackerInspection = false
+      errorInspectionFailed = false
+    }
     hasCompletedInitialFullSync = true
-    needsFullSync = false
+    needsFullSync = needsErrorTrackerInspection
     lastInitialFailureMessage = nil
     finalizeCommittedSync(didDataChange: true, response: response)
   }
@@ -1125,7 +1205,15 @@ public final class RemoteTransferBrowser {
     }
 
     visibleRows = matched
-    if torrents.isEmpty {
+    if matched.isEmpty, activeFilter == .errors, needsErrorTrackerInspection {
+      if errorInspectionFailed,
+        case .stale(_, .refreshFailed(let message, _, _)) = freshnessState
+      {
+        viewState = .failed(message: message)
+      } else {
+        viewState = .loading
+      }
+    } else if torrents.isEmpty {
       viewState = .empty
     } else if matched.isEmpty {
       viewState = .noResults(totalCount: torrents.count)
@@ -1212,6 +1300,51 @@ public final class RemoteTransferBrowser {
           self.inFlightPeriodicFetchTask = nil
         }
       }
+    }
+  }
+
+  private func scheduleErrorInspectionRefresh() {
+    guard serverProfile != nil, activeBackend != nil, sceneActivity == .active else { return }
+    if errorInspectionTask != nil { return }
+    let expectedGeneration = serverGeneration
+    cancelPollingLoop()
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      guard let self, self.serverGeneration == expectedGeneration else { return }
+      if !Task.isCancelled {
+        await self.performFetch(forceFullSync: true)
+      }
+      guard self.serverGeneration == expectedGeneration, self.errorInspectionTaskID == id else {
+        return
+      }
+      self.errorInspectionTask = nil
+      self.errorInspectionTaskID = nil
+      self.manualRefreshes.removeValue(forKey: id)
+      if self.serverProfile != nil, self.sceneActivity == .active,
+        self.pollingLoopTask == nil, self.manualRefreshes.isEmpty
+      {
+        self.startPollingLoop(immediateRefresh: false, forceFullSync: false)
+      }
+    }
+    manualRefreshes[id] = task
+    errorInspectionTaskID = id
+    errorInspectionTask = task
+  }
+
+  private func cancelErrorInspectionRefresh(restartPollingIfActive: Bool) {
+    guard let task = errorInspectionTask else { return }
+    let id = errorInspectionTaskID
+    errorInspectionTask = nil
+    errorInspectionTaskID = nil
+    if let id {
+      manualRefreshes.removeValue(forKey: id)
+    }
+    task.cancel()
+    if restartPollingIfActive, serverProfile != nil, sceneActivity == .active,
+      pollingLoopTask == nil, manualRefreshes.isEmpty
+    {
+      let needsImmediate = !hasCompletedInitialFullSync && backoffPolicy.consecutiveFailures == 0
+      startPollingLoop(immediateRefresh: needsImmediate, forceFullSync: needsImmediate)
     }
   }
 
