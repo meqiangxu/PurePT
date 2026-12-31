@@ -116,7 +116,7 @@ public enum MobileBatchBlockReason: Equatable, Hashable, Sendable {
   case credentialUnavailable(message: String)
   /// Task is no longer present on the remote server.
   case taskMissing
-  /// Task identifier is not a canonical infohash and cannot be safely mutated.
+  /// Task identity is noncanonical or no longer matches the reviewed transfer.
   case unverifiedTarget
   /// Required server inventory could not be retrieved.
   case inventoryUnavailable(message: String)
@@ -265,7 +265,7 @@ public struct MobileBatchServerPreview: Identifiable, Equatable, Sendable {
   /// All selected tasks belonging to this server.
   public let items: [MobileBatchPreviewItem]
 
-  fileprivate var removalScope: TransferActionSafetyReport.RemovalScope?
+  fileprivate var reviewedScope: TransferActionSafetyReport.ReviewedScope?
 
   /// Eligible items scheduled for live re-verification and dispatch.
   public var eligibleItems: [MobileBatchPreviewItem] {
@@ -1085,7 +1085,7 @@ public final class MobileBatchActionCoordinator {
       collisionProbeDidFail: reviewed.collisionProbeDidFail,
       items: previewItems
     )
-    if action.deletesLocalData { preview.removalScope = reviewed.removalScope }
+    preview.reviewedScope = reviewed.reviewedScope
     return preview
   }
 
@@ -1341,6 +1341,15 @@ public final class MobileBatchActionCoordinator {
       }
       switch item.disposition {
       case .eligible:
+        // The same hash may now refer to a re-added task. Non-deleting actions
+        // can still run for unchanged targets. Data deletion checks the whole group below.
+        if !action.deletesLocalData,
+          group.reviewedScope?.matches(target.torrentID, in: freshReport) != true
+        {
+          outcomesByID[target.scopedID] = MobileBatchItemOutcome(
+            target: target, status: .blocked(.unverifiedTarget))
+          continue
+        }
         dispatchTargets.append(target)
       case .alreadySatisfied:
         outcomesByID[target.scopedID] = MobileBatchItemOutcome(
@@ -1379,7 +1388,7 @@ public final class MobileBatchActionCoordinator {
     // A narrowed deletion can destroy files belonging to a newly blocked target.
     // Never dispatch until the exact scope and payload are confirmed again.
     if action.deletesLocalData,
-      dispatchTargets.count != candidates.count || group.removalScope != freshReport.removalScope
+      dispatchTargets.count != candidates.count || group.reviewedScope != freshReport.reviewedScope
     {
       for target in dispatchTargets {
         outcomesByID[target.scopedID] = MobileBatchItemOutcome(

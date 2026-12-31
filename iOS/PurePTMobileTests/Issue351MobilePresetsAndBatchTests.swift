@@ -54,6 +54,49 @@ struct Issue351MobilePresetsAndBatchTests {
     #expect(plain.path.isEmpty)
   }
 
+  @Test("An in-sheet Pro upgrade retains only an authorized import", arguments: [false, true])
+  @MainActor
+  func testUpgradeDuringImport(restore: Bool) async throws {
+    let (store, suite, defaults) = try Self.makeIsolatedStore()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let a = ServerProfile(id: UUID(), name: "A", host: "nas-a.example")
+    let b = ServerProfile(id: UUID(), name: "B", host: "nas-b.example")
+    try store.upsertProfile(a, credentialUpdate: .set)
+    try store.upsertProfile(b, credentialUpdate: .set)
+    store.setSelectedProfileID(a.id)
+    let model = MobileShellModel(
+      environment: .stub(store: store, proStoreClient: Self.makeProStoreClient()),
+      enableAutomaticEntitlementRefresh: false)
+    let active = try #require(model.savedServer?.profile)
+    let other = try #require(model.savedServers.first { $0.id != active.id }?.profile)
+    let draft = model.makeImportCoordinator(for: active)
+    let unavailable = model.makeImportCoordinator(for: other)
+    #expect(draft.isDestinationCurrent(active))
+    #expect(!unavailable.isDestinationCurrent(other))
+    await draft.prepare(
+      input: .magnetURI("magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Movie"),
+      profile: active)
+    draft.updateDestinationDir("/manual")
+    if restore {
+      await model.proEntitlement.restorePurchases()
+    } else {
+      await model.proEntitlement.purchase()
+    }
+    #expect(model.hasProAccess)
+    #expect(draft.isDestinationCurrent(active))
+    #expect(!unavailable.isDestinationCurrent(other))
+    #expect(model.makeImportCoordinator(for: other).isDestinationCurrent(other))
+    guard case .preview(let preview) = draft.state else {
+      Issue.record("Expected an open import preview")
+      return
+    }
+    #expect(preview.destinationDir == "/manual")
+    #expect(model.switchToServer(id: other.id))
+    #expect(!draft.isDestinationCurrent(active))
+    #expect(model.switchToServer(id: active.id))
+    #expect(!draft.isDestinationCurrent(active))
+  }
+
   @Test("MobileProProductCatalog ships directoryPresetsAndBatchActions")
   func testShippedCatalogIncludesIssue351Feature() {
     #expect(MobileProFeature.directoryPresetsAndBatchActions.isShippedInCurrentRelease)

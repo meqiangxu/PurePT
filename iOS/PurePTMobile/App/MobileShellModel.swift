@@ -232,8 +232,14 @@ final class MobileShellModel {
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
     self.usesStubBackend = environment.usesStubBackendByDefault
     self.resourceStatus = environment.resourceChecker()
+    var hadProAccess = hasProAccess
     self.proEntitlement.onEntitlementStatusChange = { [weak self] _ in
-      self?.entitlementDidChange()
+      guard let self else { return }
+      // The inline upgrade must not discard an active Free import. Losing access
+      // still invalidates every draft, even if Pro is subsequently restored.
+      if hadProAccess && !hasProAccess { importServerGeneration &+= 1 }
+      hadProAccess = hasProAccess
+      entitlementDidChange()
     }
     self.batchCoordinator.resolveServer = { [weak self] serverID in
       await MainActor.run {
@@ -348,7 +354,6 @@ final class MobileShellModel {
 
   private func entitlementDidChange() {
     if hasProAccess { freeServerID = nil }
-    importServerGeneration &+= 1
     scopeGeneration &+= 1
 
     if !hasProAccess {
@@ -553,7 +558,10 @@ final class MobileShellModel {
   ) -> MobileTorrentImportCoordinator {
     let generation = importServerGeneration
     let pinnedID = targetProfile?.id ?? savedServer?.id
-    let revision = pinnedID.flatMap { importRevisions[$0] }
+    // A later upgrade must not activate a coordinator for a previously unavailable server.
+    let revision = pinnedID.flatMap { id in
+      availableImportServers.contains { $0.id == id } ? importRevisions[id] : nil
+    }
     return MobileTorrentImportCoordinator(
       backendFactory: environment.backendFactory,
       safetyGuardProvider: { [weak self] in

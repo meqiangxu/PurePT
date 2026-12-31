@@ -35,6 +35,7 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     seedingSeconds: Int64 = 3600,
     uploadRatio: Double = 0.2,
     isPrivate: Bool = true,
+    addedDate: TimeInterval = 1_700_000_000,
     files: [TorrentFile] = []
   ) -> Torrent {
     Torrent(
@@ -53,7 +54,7 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
       error: 0,
       errorString: "",
       downloadDir: downloadDir,
-      addedDate: 1_700_000_000,
+      addedDate: addedDate,
       trackerStats: [
         TrackerStat(
           id: 1,
@@ -1962,6 +1963,45 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(uncertain?.failedCount == 1)
     #expect(uncertain?.retryableTargets.isEmpty == true)
     #expect(await backend.stoppedIDs == [[row.id]])
+  }
+
+  @Test(
+    "Non-deleting batches skip a replacement task while dispatching unchanged siblings",
+    arguments: [MobileBatchAction.pause, .resume, .remove(deleteLocalData: false)])
+  @MainActor
+  func testBatchTaskReplacement(action: MobileBatchAction) async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let status: TorrentStatus = action == .resume ? .stopped : .seed
+    let original = Self.makeTorrent(
+      hash: String(repeating: "a", count: 40), name: "original", status: status, isPrivate: false)
+    let replacement = Self.makeTorrent(
+      hash: String(repeating: "a", count: 40), name: "original", status: status, isPrivate: false,
+      addedDate: 1_700_010_000)
+    let other = Self.makeTorrent(
+      hash: String(repeating: "b", count: 40), name: "unchanged", status: status, isPrivate: false)
+    let backend = MockBatchBackend(profile: profile, torrents: [original, other])
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
+    let targets = [original, other].map {
+      MobileBatchTarget(serverID: profile.id, torrentID: $0.id, name: $0.name)
+    }
+    await batch.preparePreview(action: action, targets: targets)
+    let progressed = Self.makeTorrent(
+      hash: String(repeating: "b", count: 40), name: "unchanged", status: status,
+      seedingSeconds: 4000, isPrivate: false)
+    await backend.setTorrents([replacement, progressed])
+    let result = await batch.executeConfirmedPreview()
+    #expect(result?.succeededCount == 1)
+    #expect(result?.blockedCount == 1)
+    #expect(result?.retryableTargets.isEmpty == true)
+    switch action {
+    case .pause: #expect(await backend.stoppedIDs == [[other.id]])
+    case .resume: #expect(await backend.startedIDs == [[other.id]])
+    case .remove:
+      let calls = await backend.removedCalls
+      #expect(calls.map(\.ids) == [[other.id]])
+      #expect(calls.first?.deleteLocalData == false)
+    }
   }
 
   @Test("Removal never deletes moved files or data shared with a newly protected target")
