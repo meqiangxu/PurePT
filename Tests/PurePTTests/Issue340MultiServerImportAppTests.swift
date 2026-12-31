@@ -974,6 +974,304 @@ struct Issue340MultiServerImportAppTests {
     #expect(fieldsA["category"] == nil)
     #expect(fieldsB["category"] == "Movies")
   }
+
+  @MainActor
+  @Test("AddTorrentSheet keeps explicit paused choice separate from fallback default")
+  func multiServerPausedHandoffKeepsExplicitOverrideSeparateFromFallbackDefault() {
+    let explicitPausedOverFalseDefault = AddTorrentSheet.multiServerPausedHandoff(
+      explicitPausedOverride: true,
+      defaultPaused: false
+    )
+    #expect(explicitPausedOverFalseDefault.defaultPaused == false)
+    #expect(explicitPausedOverFalseDefault.explicitPaused == true)
+
+    let explicitStartOverTrueDefault = AddTorrentSheet.multiServerPausedHandoff(
+      explicitPausedOverride: false,
+      defaultPaused: true
+    )
+    #expect(explicitStartOverTrueDefault.defaultPaused == true)
+    #expect(explicitStartOverTrueDefault.explicitPaused == false)
+
+    let fallbackOnlyTrue = AddTorrentSheet.multiServerPausedHandoff(
+      explicitPausedOverride: nil,
+      defaultPaused: true
+    )
+    #expect(fallbackOnlyTrue.defaultPaused == true)
+    #expect(fallbackOnlyTrue.explicitPaused == nil)
+
+    let fallbackOnlyFalse = AddTorrentSheet.multiServerPausedHandoff(
+      explicitPausedOverride: nil,
+      defaultPaused: false
+    )
+    #expect(fallbackOnlyFalse.defaultPaused == false)
+    #expect(fallbackOnlyFalse.explicitPaused == nil)
+  }
+
+  @MainActor
+  @Test("Explicit Add paused overrides tracker Start Immediately in multi-server review")
+  func explicitAddPausedOverridesTrackerStartImmediatelyInMultiServerReview() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue521-explicit-paused")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let (serverA, serverB, transport, appState) = makeMultiServerPausedReviewHarness(
+      defaults: isolated.defaults,
+      pausedPreference: .startImmediately
+    )
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "e", count: 40))"
+          + "&dn=PausedOverride&tr=https%3A%2F%2Ftracker.alpha.example%2Fannounce"
+      )
+    )
+    let handoff = AddTorrentSheet.multiServerPausedHandoff(
+      explicitPausedOverride: true,
+      defaultPaused: true
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [serverA.id, serverB.id],
+      initialPaused: handoff.defaultPaused,
+      initialPausedOverride: handoff.explicitPaused
+    )
+    await appState.fleetBridge.multiServerImportProbeTask?.value
+
+    #expect(
+      appState.multiServerImportDrafts.first { $0.serverID == serverA.id }?.pausedOverride == true
+    )
+    #expect(
+      appState.multiServerImportDrafts.first { $0.serverID == serverB.id }?.pausedOverride == nil
+    )
+
+    let initialPlan = try #require(appState.multiServerImportPlan)
+    let targetA = try #require(initialPlan.targets.first { $0.serverID == serverA.id })
+    let targetB = try #require(initialPlan.targets.first { $0.serverID == serverB.id })
+    #expect(targetA.isAdditionalCopy == false)
+    #expect(targetA.proposedPaused == true)
+    #expect(targetB.isAdditionalCopy == true)
+    #expect(targetB.proposedPaused == true)
+
+    await appState.refreshMultiServerImportProbes()
+    let refreshedPlan = try #require(appState.multiServerImportPlan)
+    #expect(refreshedPlan.targets.first { $0.serverID == serverA.id }?.proposedPaused == true)
+    #expect(refreshedPlan.targets.first { $0.serverID == serverB.id }?.proposedPaused == true)
+
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.failed == 0)
+
+    let fieldsA = try #require(await transport.lastAddFields(for: "qbt-a.example"))
+    let fieldsB = try #require(await transport.lastAddFields(for: "qbt-b.example"))
+    #expect(fieldsA["stopped"] == "true")
+    #expect(fieldsB["stopped"] == "true")
+  }
+
+  @MainActor
+  @Test("Explicit start overrides tracker Add Paused and keeps additional copy paused")
+  func explicitStartOverridesTrackerAddPausedInMultiServerReview() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue521-explicit-start")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let serverC = ServerProfile(
+      name: "qBittorrent C",
+      host: "qbt-c.example",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let (serverA, serverB, transport, appState) = makeMultiServerPausedReviewHarness(
+      defaults: isolated.defaults,
+      pausedPreference: .addPaused,
+      extraProfiles: [serverC]
+    )
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "f", count: 40))"
+          + "&dn=StartOverride&tr=https%3A%2F%2Ftracker.alpha.example%2Fannounce"
+      )
+    )
+    let handoff = AddTorrentSheet.multiServerPausedHandoff(
+      explicitPausedOverride: false,
+      defaultPaused: false
+    )
+    // Leading stale ID and duplicate first ID must still seed serverA only.
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [UUID(), serverA.id, serverA.id, serverB.id],
+      initialPaused: handoff.defaultPaused,
+      initialPausedOverride: handoff.explicitPaused
+    )
+    await appState.fleetBridge.multiServerImportProbeTask?.value
+
+    #expect(
+      appState.multiServerImportDrafts.first { $0.serverID == serverA.id }?.pausedOverride == false
+    )
+    #expect(
+      appState.multiServerImportDrafts.first { $0.serverID == serverB.id }?.pausedOverride == nil
+    )
+    #expect(
+      appState.multiServerImportDrafts.first { $0.serverID == serverC.id }?.pausedOverride == nil
+    )
+
+    let initialPlan = try #require(appState.multiServerImportPlan)
+    let targetA = try #require(initialPlan.targets.first { $0.serverID == serverA.id })
+    let targetB = try #require(initialPlan.targets.first { $0.serverID == serverB.id })
+    let targetC = try #require(initialPlan.targets.first { $0.serverID == serverC.id })
+    #expect(targetA.isAdditionalCopy == false)
+    #expect(targetA.proposedPaused == false)
+    #expect(targetB.isAdditionalCopy == true)
+    #expect(targetB.proposedPaused == true)
+    #expect(targetC.disposition == .excludedByUser)
+
+    await appState.refreshMultiServerImportProbes()
+    let refreshedPlan = try #require(appState.multiServerImportPlan)
+    #expect(refreshedPlan.targets.first { $0.serverID == serverA.id }?.proposedPaused == false)
+    #expect(refreshedPlan.targets.first { $0.serverID == serverB.id }?.proposedPaused == true)
+
+    // Excluding serverA must not transfer its explicit override to serverB.
+    appState.setMultiServerImportIncluded(false, for: serverA.id)
+    let withoutA = try #require(appState.multiServerImportPlan)
+    #expect(withoutA.targets.first { $0.serverID == serverB.id }?.isAdditionalCopy == false)
+    #expect(withoutA.targets.first { $0.serverID == serverB.id }?.proposedPaused == true)
+
+    appState.setMultiServerImportIncluded(true, for: serverA.id)
+    await appState.fleetBridge.multiServerImportProbeTask?.value
+    let restored = try #require(appState.multiServerImportPlan)
+    #expect(restored.targets.first { $0.serverID == serverA.id }?.proposedPaused == false)
+    #expect(restored.targets.first { $0.serverID == serverB.id }?.proposedPaused == true)
+
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.failed == 0)
+
+    let fieldsA = try #require(await transport.lastAddFields(for: "qbt-a.example"))
+    let fieldsB = try #require(await transport.lastAddFields(for: "qbt-b.example"))
+    #expect(fieldsA["stopped"] == "false")
+    #expect(fieldsB["stopped"] == "true")
+  }
+
+  @MainActor
+  @Test("Missing explicit override preserves tracker paused preference in both directions")
+  func missingExplicitOverridePreservesTrackerPreference() async throws {
+    let cases: [(preference: TrackerPausedPreference, fallback: Bool, expectedFirst: String)] = [
+      (.startImmediately, true, "false"),
+      (.addPaused, false, "true"),
+    ]
+    for (index, testCase) in cases.enumerated() {
+      let isolated = try TestUserDefaults.makeIsolated(scope: "issue521-no-override-\(index)")
+      defer {
+        TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName)
+      }
+
+      let (serverA, serverB, transport, appState) = makeMultiServerPausedReviewHarness(
+        defaults: isolated.defaults,
+        pausedPreference: testCase.preference
+      )
+      let source = try #require(
+        MultiServerImportSource.makeMagnet(
+          uri: "magnet:?xt=urn:btih:\(String(repeating: index == 0 ? "1" : "2", count: 40))"
+            + "&dn=InheritRule&tr=https%3A%2F%2Ftracker.alpha.example%2Fannounce"
+        )
+      )
+      let handoff = AddTorrentSheet.multiServerPausedHandoff(
+        explicitPausedOverride: nil,
+        defaultPaused: testCase.fallback
+      )
+      appState.openMultiServerImportReview(
+        source: source,
+        initialServerIDs: [serverA.id, serverB.id],
+        initialPaused: handoff.defaultPaused,
+        initialPausedOverride: handoff.explicitPaused
+      )
+      await appState.fleetBridge.multiServerImportProbeTask?.value
+
+      #expect(
+        appState.multiServerImportDrafts.first { $0.serverID == serverA.id }?.pausedOverride == nil
+      )
+      #expect(
+        appState.multiServerImportDrafts.first { $0.serverID == serverB.id }?.pausedOverride == nil
+      )
+
+      let plan = try #require(appState.multiServerImportPlan)
+      let expectedBool = testCase.expectedFirst == "true"
+      #expect(plan.targets.first { $0.serverID == serverA.id }?.proposedPaused == expectedBool)
+      #expect(plan.targets.first { $0.serverID == serverB.id }?.proposedPaused == true)
+
+      let result = try #require(await appState.executeMultiServerImportReview())
+      #expect(result.totalCounts.confirmed == 2)
+      #expect(result.totalCounts.failed == 0)
+
+      let fieldsA = try #require(await transport.lastAddFields(for: "qbt-a.example"))
+      let fieldsB = try #require(await transport.lastAddFields(for: "qbt-b.example"))
+      #expect(fieldsA["stopped"] == testCase.expectedFirst)
+      #expect(fieldsB["stopped"] == "true")
+    }
+  }
+
+  @MainActor
+  private func makeMultiServerPausedReviewHarness(
+    defaults: UserDefaults,
+    pausedPreference: TrackerPausedPreference,
+    extraProfiles: [ServerProfile] = []
+  ) -> (
+    serverA: ServerProfile,
+    serverB: ServerProfile,
+    transport: QBTCategoryReviewMockTransport,
+    appState: AppState
+  ) {
+    let serverA = ServerProfile(
+      name: "qBittorrent A",
+      host: "qbt-a.example",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let serverB = ServerProfile(
+      name: "qBittorrent B",
+      host: "qbt-b.example",
+      port: 8080,
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = QBTCategoryReviewMockTransport()
+    let appState = AppState(
+      profiles: [serverA, serverB] + extraProfiles,
+      selectedProfileID: serverA.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "v5.2.2",
+      rpcVersion: 2,
+      downloadDir: "/downloads/qbt-a.example",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.sessionStats = SessionStats(
+      activeTorrentCount: 0,
+      downloadSpeed: 0,
+      pausedTorrentCount: 0,
+      torrentCount: 0,
+      uploadSpeed: 0
+    )
+    appState.torrents = []
+    appState.ptSafeModeEnabled = true
+    let trackerProfile = TrackerProfile(
+      displayName: "Alpha PT",
+      hostRules: [TrackerHostRule(host: "tracker.alpha.example")],
+      serverID: serverA.id,
+      pausedPreference: pausedPreference
+    )
+    let upsertResult = appState.upsertTrackerProfile(trackerProfile)
+    #expect((try? upsertResult.get()) != nil)
+    return (serverA, serverB, transport, appState)
+  }
 }
 
 private actor QBTCategoryReviewMockTransport: RPCTransport {

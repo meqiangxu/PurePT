@@ -18,6 +18,17 @@ public enum MobileImportTempFileCleaner: Sendable {
     from sourceURL: URL,
     maxBytes: Int = TorrentFileParser.maxTorrentFileBytes
   ) throws -> URL {
+    let data = try readTorrentData(from: sourceURL, maxBytes: maxBytes)
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("PurePTImports", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString).torrent")
+    try data.write(to: destURL, options: .atomic)
+    return destURL
+  }
+
+  /// Reads a security-scoped attachment while the provider URL is still valid.
+  public static func readTorrentData(from sourceURL: URL, maxBytes: Int) throws -> Data {
     let safeMaxBytes = max(0, maxBytes)
     let didAccess = sourceURL.startAccessingSecurityScopedResource()
     defer {
@@ -45,13 +56,7 @@ public enum MobileImportTempFileCleaner: Sendable {
     guard data.count <= safeMaxBytes else {
       throw TorrentFileParser.ParseError.fileTooLarge(maxBytes: safeMaxBytes)
     }
-
-    let tempDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("PurePTImports", isDirectory: true)
-    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-    let destURL = tempDir.appendingPathComponent("\(UUID().uuidString).torrent")
-    try data.write(to: destURL, options: .atomic)
-    return destURL
+    return data
   }
 
   /// Returns `true` when `url` resolves strictly inside `FileManager.default.temporaryDirectory`.
@@ -194,6 +199,25 @@ public struct MobileImportFileSelection: Equatable, Sendable {
       guard !file.isPadding && wantedIndices.contains(file.index) else { return total }
       return total.saturatingAdding(max(0, file.length))
     }
+  }
+
+  /// Returns a selection filtered to non-padding files and priorities supported by the target.
+  public func compatible(
+    with files: [TorrentParsedFile],
+    supportedPriorities: [TorrentFilePriority]
+  ) -> MobileImportFileSelection {
+    let payloadIndices = Set(files.filter { !$0.isPadding }.map(\.index))
+    let supported = Set(supportedPriorities)
+    let filteredWanted = wantedIndices.intersection(payloadIndices)
+    var filteredPriorities: [Int: TorrentFilePriority] = [:]
+    for (index, priority) in priorities
+    where payloadIndices.contains(index) && priority != .normal && supported.contains(priority) {
+      filteredPriorities[index] = priority
+    }
+    return MobileImportFileSelection(
+      wantedIndices: filteredWanted,
+      priorities: filteredPriorities
+    )
   }
 }
 
@@ -1614,7 +1638,8 @@ public final class MobileTorrentImportCoordinator {
     input: MobileImportInput,
     profile: ServerProfile,
     destinationDir: String? = nil,
-    startImmediately: Bool = true
+    startImmediately: Bool = true,
+    fileSelection: MobileImportFileSelection? = nil
   ) async {
     if case .submitting = state { return }
     cancelOperation?()
@@ -1661,14 +1686,23 @@ public final class MobileTorrentImportCoordinator {
       guard currentGen == generation else { return }
       previewBackend = backend
       previewProfile = profile
-      // Default to paused when PT Safe Mode cannot be verified and policy is enabled.
-      let adjustedPreview: MobileImportPreview
-      if safetyGuard.ptSafeModeEnabled && !preview.safetyReport.ptSafeAssessment.isVerified
-        && preview.startImmediately
+      var adjustedPreview = preview
+      if let fileSelection,
+        adjustedPreview.prepared.supportsFileSelection,
+        let metadata = adjustedPreview.prepared.metadata
       {
-        adjustedPreview = preview.withStartImmediately(false)
-      } else {
-        adjustedPreview = preview
+        adjustedPreview = adjustedPreview.withFileSelection(
+          fileSelection.compatible(
+            with: metadata.files,
+            supportedPriorities: adjustedPreview.supportedFilePriorities
+          )
+        )
+      }
+      // Default to paused when PT Safe Mode cannot be verified and policy is enabled.
+      if safetyGuard.ptSafeModeEnabled && !adjustedPreview.safetyReport.ptSafeAssessment.isVerified
+        && adjustedPreview.startImmediately
+      {
+        adjustedPreview = adjustedPreview.withStartImmediately(false)
       }
       state = .preview(adjustedPreview)
     } catch let error as MobileImportValidationError {

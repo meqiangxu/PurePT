@@ -242,7 +242,14 @@ struct Issue352MobileProEntitlementTests {
 
     // Only shipped benefits appear on the upgrade screen.
     let shipped = MobileProProductCatalog.shippedBenefits
-    #expect(shipped == [.multipleServers, .combinedTransferView, .directoryPresetsAndBatchActions])
+    #expect(
+      shipped == [
+        .multipleServers,
+        .combinedTransferView,
+        .shareExtension,
+        .directoryPresetsAndBatchActions,
+      ]
+    )
     #expect(shipped.allSatisfy { $0.isShippedInCurrentRelease })
     #expect(shipped.allSatisfy { $0.releasePhase == .phase2 })
 

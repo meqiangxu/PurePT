@@ -42857,6 +42857,28 @@
         }
       }
     },
+    "Show Transfers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Transfers"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar transferencias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示传输列表"
+          }
+        }
+      }
+    },
     "Show input": {
       "localizations": {
         "en": {
@@ -70909,6 +70931,28 @@
         }
       }
     },
+    "Task changed since selection (was \"%@\"). Refresh and select it again before confirming.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task changed since selection (was \"%@\"). Refresh and select it again before confirming."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea cambió desde la selección (antes era \"%@\"). Actualiza y selecciónala de nuevo antes de confirmar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该任务在选中后已变更（原为“%@”）。请刷新并重新选择后再确认。"
+          }
+        }
+      }
+    },
     "Task identifier could not be verified safely.": {
       "localizations": {
         "en": {
@@ -71257,6 +71301,600 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅 %lld/%lld 个抽样种子与之前连接的服务器匹配。请确认后再切换。"
+          }
+        }
+      }
+    },
+    "Add a Transmission or qBittorrent server in PurePT before using the Share Extension.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a Transmission or qBittorrent server in PurePT before using the Share Extension."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agrega un servidor Transmission o qBittorrent en PurePT antes de usar la extensión para compartir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在 PurePT 中添加 Transmission 或 qBittorrent 服务器，然后再使用共享扩展。"
+          }
+        }
+      }
+    },
+    "Configuration Unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration Unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuración no disponible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置不可用"
+          }
+        }
+      }
+    },
+    "Mobile Pro Access Revoked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobile Pro Access Revoked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acceso a Mobile Pro revocado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobile Pro 权限已撤销"
+          }
+        }
+      }
+    },
+    "No .torrent file or magnet link was found in this share. Open PurePT to add manually.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No .torrent file or magnet link was found in this share. Open PurePT to add manually."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró ningún archivo .torrent ni enlace magnet en este elemento compartido. Abre PurePT para agregarlo manualmente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此共享内容中未找到 .torrent 文件或磁力链接。请打开 PurePT 手动添加。"
+          }
+        }
+      }
+    },
+    "No supported torrent input was found.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No supported torrent input was found."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró una entrada de torrent compatible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到受支持的种子输入内容。"
+          }
+        }
+      }
+    },
+    "Only local .torrent files are supported.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only local .torrent files are supported."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo se admiten archivos .torrent locales."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持本地 .torrent 文件。"
+          }
+        }
+      }
+    },
+    "Pro Verification Unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro Verification Unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificación de Pro no disponible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro 验证不可用"
+          }
+        }
+      }
+    },
+    "Purchase Pending Approval": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Purchase Pending Approval"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compra pendiente de aprobación"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "购买等待批准"
+          }
+        }
+      }
+    },
+    "PurePT could not read saved server profiles. Open PurePT to review server settings before sharing.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT could not read saved server profiles. Open PurePT to review server settings before sharing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT no pudo leer los perfiles de servidor guardados. Abre PurePT para revisar la configuración antes de compartir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 无法读取已保存的服务器配置。请先打开 PurePT 检查服务器设置后再共享。"
+          }
+        }
+      }
+    },
+    "PurePT could not verify your Mobile Pro transaction (%@). Open PurePT to restore or refresh your purchase.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT could not verify your Mobile Pro transaction (%@). Open PurePT to restore or refresh your purchase."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT no pudo verificar tu transacción de Mobile Pro (%@). Abre PurePT para restaurar o actualizar tu compra."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 无法验证你的 Mobile Pro 交易（%@）。请打开 PurePT 恢复或刷新购买。"
+          }
+        }
+      }
+    },
+    "PurePT could not verify your Mobile Pro transaction. Open PurePT to restore or refresh your purchase.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT could not verify your Mobile Pro transaction. Open PurePT to restore or refresh your purchase."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT no pudo verificar tu transacción de Mobile Pro. Abre PurePT para restaurar o actualizar tu compra."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 无法验证你的 Mobile Pro 交易。请打开 PurePT 恢复或刷新购买。"
+          }
+        }
+      }
+    },
+    "Saved server credentials could not be read from Keychain (%@). Open PurePT to unlock or update your server password.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved server credentials could not be read from Keychain (%@). Open PurePT to unlock or update your server password."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron leer las credenciales del servidor guardadas en el Llavero (%@). Abre PurePT para desbloquear o actualizar la contraseña."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从钥匙串读取已保存的服务器凭据（%@）。请打开 PurePT 解锁或更新服务器密码。"
+          }
+        }
+      }
+    },
+    "Saved server credentials could not be read from Keychain. Open PurePT to unlock or update your server password.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved server credentials could not be read from Keychain. Open PurePT to unlock or update your server password."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron leer las credenciales del servidor guardadas en el Llavero. Abre PurePT para desbloquear o actualizar la contraseña."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从钥匙串读取已保存的服务器凭据。请打开 PurePT 解锁或更新服务器密码。"
+          }
+        }
+      }
+    },
+    "Send to PurePT": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send to PurePT"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enviar a PurePT"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送到 PurePT"
+          }
+        }
+      }
+    },
+    "Sending .torrent files and magnet links directly from Safari or Files is part of the one-time PurePT Mobile Pro purchase.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending .torrent files and magnet links directly from Safari or Files is part of the one-time PurePT Mobile Pro purchase."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enviar archivos .torrent y enlaces magnet directamente desde Safari o Archivos forma parte de la compra única de PurePT Mobile Pro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 Safari 或“文件”直接发送 .torrent 文件和磁力链接属于 PurePT Mobile Pro 一次性购买功能。"
+          }
+        }
+      }
+    },
+    "Share Extension Requires Mobile Pro": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Extension Requires Mobile Pro"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La extensión para compartir requiere Mobile Pro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享扩展需要 Mobile Pro"
+          }
+        }
+      }
+    },
+    "Shared storage between PurePT and the Share Extension is unavailable. Open PurePT to import manually.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared storage between PurePT and the Share Extension is unavailable. Open PurePT to import manually."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El almacenamiento compartido entre PurePT y la extensión para compartir no está disponible. Abre PurePT para importar manualmente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PurePT 与共享扩展之间的共享存储不可用。请打开 PurePT 手动导入。"
+          }
+        }
+      }
+    },
+    "Some saved servers are hidden because their Keychain passwords could not be read.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some saved servers are hidden because their Keychain passwords could not be read."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algunos servidores guardados están ocultos porque no se pudieron leer sus contraseñas del Llavero."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分已保存的服务器因无法读取钥匙串密码而被隐藏。"
+          }
+        }
+      }
+    },
+    "The shared .torrent file exceeds the maximum supported size (%@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The shared .torrent file exceeds the maximum supported size (%@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo .torrent compartido supera el tamaño máximo admitido (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享的 .torrent 文件超过最大支持大小（%@）。"
+          }
+        }
+      }
+    },
+    "The shared attachment could not be read. Try saving and importing it.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The shared attachment could not be read. Try saving and importing it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el archivo adjunto compartido. Intenta guardarlo e importarlo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取共享附件。请尝试保存后手动导入。"
+          }
+        }
+      }
+    },
+    "Unsupported Share Item": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported Share Item"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elemento compartido no compatible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的共享内容"
+          }
+        }
+      }
+    },
+    "Web pages (%@) cannot be fetched automatically. Share a .torrent file or a magnet: link instead.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web pages (%@) cannot be fetched automatically. Share a .torrent file or a magnet: link instead."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las páginas web (%@) no se pueden descargar automáticamente. Comparte un archivo .torrent o un enlace magnet: en su lugar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法自动抓取网页（%@）。请改为共享 .torrent 文件或磁力链接。"
+          }
+        }
+      }
+    },
+    "Web pages cannot be fetched automatically. Share a .torrent file or a magnet: link instead.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web pages cannot be fetched automatically. Share a .torrent file or a magnet: link instead."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las páginas web no se pueden descargar automáticamente. Comparte un archivo .torrent o un enlace magnet: en su lugar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法自动抓取网页。请改为共享 .torrent 文件或磁力链接。"
+          }
+        }
+      }
+    },
+    "You can still add .torrent files and magnet links manually inside PurePT for free, with full PT Safe Mode checks, H&R protection, and passkey redaction.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can still add .torrent files and magnet links manually inside PurePT for free, with full PT Safe Mode checks, H&R protection, and passkey redaction."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún puedes agregar archivos .torrent y enlaces magnet manualmente en PurePT gratis, con comprobaciones completas del modo seguro PT, protección H&R y ocultación de claves."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你仍可在 PurePT 内免费手动添加 .torrent 文件和磁力链接，并享有完整的 PT 安全模式检查、H&R 保护与 Passkey 脱敏。"
+          }
+        }
+      }
+    },
+    "Your PurePT Mobile Pro purchase is waiting for approval. Share Extension access will unlock automatically once approved.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your PurePT Mobile Pro purchase is waiting for approval. Share Extension access will unlock automatically once approved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu compra de PurePT Mobile Pro está esperando aprobación. La extensión para compartir se desbloqueará automáticamente cuando sea aprobada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的 PurePT Mobile Pro 购买正在等待批准。批准后共享扩展将自动解锁。"
+          }
+        }
+      }
+    },
+    "Your PurePT Mobile Pro purchase was refunded or revoked. Saved servers and safety settings are preserved in PurePT.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your PurePT Mobile Pro purchase was refunded or revoked. Saved servers and safety settings are preserved in PurePT."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu compra de PurePT Mobile Pro fue reembolsada o revocada. Los servidores guardados y la configuración de seguridad se conservan en PurePT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的 PurePT Mobile Pro 购买已退款或撤销。已保存的服务器和安全设置仍保留在 PurePT 中。"
+          }
+        }
+      }
+    },
+    "Open PurePT directly from the Home Screen to continue." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open PurePT directly from the Home Screen to continue."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre PurePT directamente desde la pantalla de inicio para continuar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请直接从主屏幕打开 PurePT 以继续操作。"
           }
         }
       }

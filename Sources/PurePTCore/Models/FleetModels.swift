@@ -20,6 +20,8 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
   public let id: TorrentID
   /// Display name of the torrent.
   public let name: String
+  /// True when the daemon provided an explicit name rather than a missing-field fallback.
+  public let hasNameEvidence: Bool
   /// Current Transmission lifecycle status.
   public let status: TorrentStatus
   /// Completion fraction in `0...1`.
@@ -91,6 +93,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     self.init(
       id: torrent.id,
       name: torrent.name,
+      hasNameEvidence: torrent.telemetry.name,
       status: torrent.status,
       percentDone: torrent.displayedProgress,
       totalSize: torrent.totalSize,
@@ -120,6 +123,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
   public init(
     id: TorrentID,
     name: String,
+    hasNameEvidence: Bool = true,
     status: TorrentStatus,
     percentDone: Double,
     totalSize: Int64,
@@ -145,6 +149,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
   ) {
     self.id = id
     self.name = SensitiveTextRedactor.redactSensitiveText(name)
+    self.hasNameEvidence = hasNameEvidence
     self.status = status
     if percentDone.isFinite {
       self.percentDone = min(max(percentDone, 0), 1)
@@ -213,6 +218,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
   ) {
     self.id = source.id
     self.name = source.name
+    self.hasNameEvidence = source.hasNameEvidence
     self.status = source.status
     self.percentDone = percentDone.isFinite ? min(max(percentDone, 0), 1) : source.percentDone
     self.totalSize = source.totalSize

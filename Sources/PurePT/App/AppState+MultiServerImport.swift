@@ -38,6 +38,7 @@ extension AppState {
     source: MultiServerImportSource,
     initialServerIDs: [UUID]? = nil,
     initialPaused: Bool = false,
+    initialPausedOverride: Bool? = nil,
     initialDownloadDir: String? = nil,
     initialCategory: String? = nil,
     initialLabels: [String] = [],
@@ -56,8 +57,14 @@ extension AppState {
     let includedSet = Set(uniqueSelectedIDs)
     var drafts: [MultiServerImportTargetDraft] = []
     drafts.reserveCapacity(profiles.count)
-    for id in uniqueSelectedIDs {
-      drafts.append(MultiServerImportTargetDraft(serverID: id, isIncluded: true))
+    for (index, id) in uniqueSelectedIDs.enumerated() {
+      drafts.append(
+        MultiServerImportTargetDraft(
+          serverID: id,
+          isIncluded: true,
+          pausedOverride: index == 0 ? initialPausedOverride : nil
+        )
+      )
     }
     for profile in profiles where !includedSet.contains(profile.id) {
       drafts.append(MultiServerImportTargetDraft(serverID: profile.id, isIncluded: false))
