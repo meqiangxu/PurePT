@@ -759,6 +759,7 @@ extension AppState {
     trackerEditorRequest = nil
     isBatchTrackerReplaceSheetPresented = false
     batchTrackerReplaceTargetIDs = []
+    isBatchHistorySheetPresented = false
     fleetBridge.isFleetBatchSheetPresented = false
     if !fleetBridge.isFleetBatchRunning {
       fleetBridge.activeFleetBatchPreview = nil
