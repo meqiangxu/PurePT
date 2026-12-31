@@ -44,10 +44,13 @@ struct ServerDirectoryPresetsView: View {
           }
 
           if let errorMessage {
-            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-              .font(.caption)
-              .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
-              .fixedSize(horizontal: false, vertical: true)
+            Label(
+              DirectoryPresetDraft.display(errorMessage, servers: model.savedServers),
+              systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
           }
         } header: {
           Text(L10n.string("Add Directory Preset"))
@@ -67,10 +70,7 @@ struct ServerDirectoryPresetsView: View {
               .foregroundStyle(.secondary)
           } else {
             ForEach(presets, id: \.self) { path in
-              let display =
-                serverState.map {
-                  MobileTorrentImporter.displayText(path, secrets: [$0.profile.password])
-                } ?? SensitiveTextRedactor.redactSensitiveText(path)
+              let display = DirectoryPresetDraft.display(path, servers: model.savedServers)
               HStack {
                 Text(display)
                   .font(.callout.monospaced())
@@ -110,7 +110,7 @@ struct ServerDirectoryPresetsView: View {
       }
       .sheet(item: $editingTarget) { target in
         EditDirectoryPresetSheet(
-          originalPath: target.originalPath,
+          draft: DirectoryPresetDraft(path: target.originalPath, servers: model.savedServers),
           onSave: { updatedPath in
             do {
               try model.editDirectoryPreset(
@@ -121,7 +121,9 @@ struct ServerDirectoryPresetsView: View {
               errorMessage = nil
               return nil
             } catch {
-              return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+              let detail =
+                (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+              return DirectoryPresetDraft.display(detail, servers: model.savedServers)
             }
           }
         )
@@ -153,26 +155,26 @@ private struct EditDirectoryPresetSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
 
-  let originalPath: String
   let onSave: (String) -> String?
 
-  @State private var editedPath: String
+  @State private var editedPath: DirectoryPresetDraft
   @State private var validationError: String?
 
-  init(originalPath: String, onSave: @escaping (String) -> String?) {
-    self.originalPath = originalPath
+  init(draft: DirectoryPresetDraft, onSave: @escaping (String) -> String?) {
     self.onSave = onSave
-    self._editedPath = State(initialValue: originalPath)
+    self._editedPath = State(initialValue: draft)
   }
 
   var body: some View {
     NavigationStack {
       Form {
         Section(L10n.string("Remote Directory Path")) {
-          TextField(L10n.string("/downloads/movies"), text: $editedPath)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .font(.callout.monospaced())
+          TextField(
+            editedPath.maskedPlaceholder ?? L10n.string("/downloads/movies"), text: $editedPath.text
+          )
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .font(.callout.monospaced())
           if let validationError {
             Label(validationError, systemImage: "exclamationmark.triangle.fill")
               .font(.caption)
@@ -191,13 +193,13 @@ private struct EditDirectoryPresetSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button(L10n.string("Save")) {
-            if let error = onSave(editedPath) {
+            if let error = onSave(editedPath.path) {
               validationError = error
             } else {
               dismiss()
             }
           }
-          .disabled(editedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .disabled(editedPath.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
     }

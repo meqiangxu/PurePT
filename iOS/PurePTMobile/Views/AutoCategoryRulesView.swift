@@ -1,6 +1,32 @@
 import PurePTCore
 import SwiftUI
 
+/// Keep the exact RPC path separate from a masked placeholder until the user replaces it.
+struct DirectoryPresetDraft {
+  private(set) var path: String
+  private(set) var maskedPlaceholder: String?
+
+  var text: String {
+    get { maskedPlaceholder == nil ? path : "" }
+    set {
+      maskedPlaceholder = nil
+      path = newValue
+    }
+  }
+
+  init(path: String, servers: [SavedServerState]) {
+    self.path = path
+    let display = Self.display(path, servers: servers)
+    maskedPlaceholder = display == path ? nil : display
+  }
+
+  static func display(_ value: String, servers: [SavedServerState]) -> String {
+    // Global rules can use a preset from any saved server, including duplicate paths.
+    let secrets = servers.map { $0.profile.password }.sorted { $0.count > $1.count }
+    return MobileTorrentImporter.displayText(value, secrets: secrets)
+  }
+}
+
 /// Lists and manages automatic category, label, and preset rules (Pro feature).
 struct AutoCategoryRulesView: View {
   @Environment(\.dismiss) private var dismiss
@@ -28,10 +54,13 @@ struct AutoCategoryRulesView: View {
       List {
         if let errorMessage {
           Section {
-            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-              .font(.caption)
-              .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
-              .fixedSize(horizontal: false, vertical: true)
+            Label(
+              DirectoryPresetDraft.display(errorMessage, servers: model.savedServers),
+              systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -135,7 +164,7 @@ struct AutoCategoryRulesView: View {
           editingRule = .edit(rule)
         } label: {
           VStack(alignment: .leading, spacing: 2) {
-            Text(rule.name)
+            Text(DirectoryPresetDraft.display(rule.name, servers: model.savedServers))
               .font(.subheadline.weight(.semibold))
               .foregroundStyle(rule.isEnabled ? .primary : .secondary)
             Text(ruleSummary(rule))
@@ -183,9 +212,9 @@ struct AutoCategoryRulesView: View {
       parts.append(L10n.format("Labels: %@", rule.labels.joined(separator: ", ")))
     }
     if let preset = rule.directoryPreset {
-      parts.append(SensitiveTextRedactor.redactSensitiveText(preset))
+      parts.append(preset)
     }
-    return parts.joined(separator: " · ")
+    return DirectoryPresetDraft.display(parts.joined(separator: " · "), servers: model.savedServers)
   }
 
   private func saveRule(_ rule: MobileAutoCategoryRule) -> String? {
@@ -218,7 +247,7 @@ private struct AutoCategoryRuleEditorSheet: View {
   @State private var category: String
   @State private var labelsText: String
   @State private var fallbackLabel: String
-  @State private var directoryPreset: String
+  @State private var directoryPreset: DirectoryPresetDraft
   @State private var validationError: String?
 
   init(
@@ -243,7 +272,9 @@ private struct AutoCategoryRuleEditorSheet: View {
     self._fallbackLabel = State(
       initialValue: existingRule?.fallbackLabelWhenCategoryUnsupported ?? ""
     )
-    self._directoryPreset = State(initialValue: existingRule?.directoryPreset ?? "")
+    self._directoryPreset = State(
+      initialValue: DirectoryPresetDraft(
+        path: existingRule?.directoryPreset ?? "", servers: servers))
   }
 
   private var availablePresetsForScope: [String] {
@@ -267,10 +298,13 @@ private struct AutoCategoryRuleEditorSheet: View {
       Form {
         if let validationError {
           Section {
-            Label(validationError, systemImage: "exclamationmark.triangle.fill")
-              .font(.caption)
-              .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
-              .fixedSize(horizontal: false, vertical: true)
+            Label(
+              DirectoryPresetDraft.display(validationError, servers: servers),
+              systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
 
@@ -323,17 +357,26 @@ private struct AutoCategoryRuleEditorSheet: View {
           TextField(L10n.string("Fallback Label (Transmission)"), text: $fallbackLabel)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-          TextField(L10n.string("Directory Preset (Optional)"), text: $directoryPreset)
+          HStack {
+            TextField(
+              directoryPreset.maskedPlaceholder ?? L10n.string("Directory Preset (Optional)"),
+              text: $directoryPreset.text
+            )
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .font(.callout.monospaced())
+            if directoryPreset.maskedPlaceholder != nil {
+              Button(L10n.string("Clear")) { directoryPreset.text = "" }
+                .buttonStyle(.borderless)
+            }
+          }
 
           if !availablePresetsForScope.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
               HStack(spacing: 8) {
                 ForEach(availablePresetsForScope, id: \.self) { preset in
-                  Button(SensitiveTextRedactor.redactSensitiveText(preset)) {
-                    directoryPreset = preset
+                  Button(DirectoryPresetDraft.display(preset, servers: servers)) {
+                    directoryPreset = DirectoryPresetDraft(path: preset, servers: servers)
                   }
                   .buttonStyle(.bordered)
                   .controlSize(.mini)
@@ -392,8 +435,8 @@ private struct AutoCategoryRuleEditorSheet: View {
       fallbackLabelWhenCategoryUnsupported:
         fallbackLabel
         .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : fallbackLabel,
-      directoryPreset: directoryPreset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ? nil : directoryPreset
+      directoryPreset: directoryPreset.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? nil : directoryPreset.path
     )
 
     if let error = onSave(rule) {

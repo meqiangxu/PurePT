@@ -27,6 +27,33 @@ struct Issue351MobilePresetsAndBatchTests {
     return (store, suite, defaults)
   }
 
+  @Test("Rule preset labels mask pooled server secrets without changing the saved directory")
+  @MainActor
+  func testRulePresetDisplay() {
+    let path = "/downloads/bluebird/redfox"
+    let servers = ["bluebird", "redfox"].map { password in
+      let profile = ServerProfile(
+        id: UUID(), name: "NAS", host: "192.168.1.20", port: 9091,
+        rpcPath: "/transmission/rpc", password: password, downloadDirPresets: [path],
+        engine: .transmission)
+      return SavedServerState(profile: profile, hasStoredPassword: true)
+    }
+    let display = DirectoryPresetDraft.display(path, servers: servers)
+    #expect(!display.contains("bluebird"))
+    #expect(!display.contains("redfox"))
+    var selected = DirectoryPresetDraft(path: path, servers: servers)
+    #expect(selected.text.isEmpty)
+    #expect(selected.maskedPlaceholder == display)
+    #expect(selected.path == path)
+    selected.text = "/manual"
+    #expect(selected.path == "/manual")
+    #expect(selected.maskedPlaceholder == nil)
+    var plain = DirectoryPresetDraft(path: "/movies", servers: servers)
+    #expect(plain.text == "/movies")
+    plain.text = ""
+    #expect(plain.path.isEmpty)
+  }
+
   @Test("MobileProProductCatalog ships directoryPresetsAndBatchActions")
   func testShippedCatalogIncludesIssue351Feature() {
     #expect(MobileProFeature.directoryPresetsAndBatchActions.isShippedInCurrentRelease)

@@ -510,7 +510,9 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
     }
 
     Section(L10n.string("Remote Destination")) {
-      let missingPresetNotice = preview.autoClassification.missingPresetNotice
+      let missingPresetNotice = preview.autoClassification.missingPresetNotice.map {
+        DirectoryPresetDraft.display($0, servers: availableServers)
+      }
       let requestedPreset: String? = {
         if case .missingPreset(let requested, _) = preview.autoClassification.presetStatus {
           return requested
@@ -886,18 +888,24 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   private func categoryAndLabelsSection(_ preview: MobileImportPreview) -> some View {
     Section(L10n.string("Category & Labels")) {
       if let ruleName = preview.autoClassification.winningRuleName {
-        LabeledContent(L10n.string("Matched Rule"), value: ruleName)
-          .font(.caption)
+        LabeledContent(
+          L10n.string("Matched Rule"),
+          value: DirectoryPresetDraft.display(ruleName, servers: availableServers)
+        )
+        .font(.caption)
       }
 
       let displayNotices = preview.autoClassification.notices.filter {
         $0 != preview.autoClassification.missingPresetNotice
       }
       ForEach(displayNotices, id: \.self) { notice in
-        Label(displayText(notice), systemImage: "info.circle.fill")
-          .font(.caption)
-          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
-          .fixedSize(horizontal: false, vertical: true)
+        Label(
+          DirectoryPresetDraft.display(notice, servers: availableServers),
+          systemImage: "info.circle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+        .fixedSize(horizontal: false, vertical: true)
       }
 
       if profile.capabilities.supportsCategories {
