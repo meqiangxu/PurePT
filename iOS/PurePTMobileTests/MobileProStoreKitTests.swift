@@ -681,6 +681,104 @@ struct MobileProStoreKitTests {
     }
   }
 
+  // Keep SKTestSession-mutating tests inside this single .serialized suite so parallel
+  // Swift Testing suites never race session.clearTransactions().
+  @Test("Live StoreKit revocation immediately blocks cold Share Extension")
+  @MainActor
+  func testLiveStoreKitRevocationBlocksShareExtension() async throws {
+    let session = try Self.makeSession()
+    defer {
+      session.clearTransactions()
+      session.resetToDefaultState()
+    }
+    session.storefront = "USA"
+    session.locale = Locale(identifier: "en_US")
+
+    let sharedDefaults = try #require(IsolatedDefaults(suiteName: nil))
+    let sharedBox = UserDefaultsBox(sharedDefaults)
+    let stateMirror = MobileShareExtensionSharedStateMirror(defaultsBox: sharedBox)
+    let entMirror = MobileProEntitlementMirror(defaultsBox: sharedBox)
+    let server = ServerProfile(name: "NAS", host: "127.0.0.1", port: 9091, engine: .transmission)
+    stateMirror.saveState(
+      MobileShareExtensionSharedState(
+        servers: [MobileShareServerRecord(from: server)],
+        selectedServerID: server.id
+      )
+    )
+
+    let storeClient = StoreKitMobileProClient()
+    let loadEmpty: @Sendable () async -> MobileShareLoadBatch = {
+      MobileShareLoadBatch(candidates: [])
+    }
+
+    try await Self.waitForEmptyStore(session, client: storeClient)
+
+    let freeCoord = MobileShareExtensionCoordinator(
+      appGroupAccessible: true,
+      sharedStateMirror: stateMirror,
+      entitlementMirror: entMirror,
+      proStoreClient: storeClient,
+      credentialStore: InMemoryCredentialStore(),
+      backendFactory: { profile in StubTorrentBackend(profile: profile) },
+      inputLoader: loadEmpty
+    )
+    await freeCoord.load()
+    #expect(freeCoord.phase == .proRequired(.freeTier))
+
+    _ = try await storeClient.purchase(
+      productID: MobileProProductCatalog.productID,
+      displayedProduct: nil
+    )
+    try await Self.waitForStoreKit("StoreKitTest did not publish purchase") {
+      if case .entitled = try await storeClient.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID
+      ) {
+        return true
+      }
+      return false
+    }
+
+    let proCoord = MobileShareExtensionCoordinator(
+      appGroupAccessible: true,
+      sharedStateMirror: stateMirror,
+      entitlementMirror: entMirror,
+      proStoreClient: storeClient,
+      credentialStore: InMemoryCredentialStore(),
+      backendFactory: { profile in StubTorrentBackend(profile: profile) },
+      inputLoader: loadEmpty
+    )
+    await proCoord.load()
+    #expect(proCoord.phase == .invalidInput(.empty))
+    #expect(entMirror.loadSnapshot()?.isProUnlocked == true)
+
+    let tx = try #require(session.allTransactions().first)
+    try session.refundTransaction(identifier: tx.identifier)
+    try await Self.waitForStoreKit("StoreKitTest did not publish refund") {
+      if case .revoked = try await storeClient.currentEntitlementStatus(
+        productID: MobileProProductCatalog.productID
+      ) {
+        return true
+      }
+      return false
+    }
+
+    let revokedCoord = MobileShareExtensionCoordinator(
+      appGroupAccessible: true,
+      sharedStateMirror: stateMirror,
+      entitlementMirror: entMirror,
+      proStoreClient: storeClient,
+      credentialStore: InMemoryCredentialStore(),
+      backendFactory: { profile in StubTorrentBackend(profile: profile) },
+      inputLoader: loadEmpty
+    )
+    await revokedCoord.load()
+    if case .proRequired(.revoked) = revokedCoord.phase {
+      #expect(entMirror.loadSnapshot()?.isVerifiedRevocation == true)
+    } else {
+      Issue.record("Expected proRequired(.revoked), got \(revokedCoord.phase)")
+    }
+  }
+
   @Test("Mobile Pro UI and error strings localize across English, Spanish, and Chinese")
   func testMobileProLocalization() {
     let keys = [

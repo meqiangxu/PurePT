@@ -57,6 +57,13 @@ tracked files:
    DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
    PUREPT_IOS_BUNDLE_ID = com.yourname.purept.ios
    ```
+   Keep the template's two empty entitlement overrides for a Personal Team. If upgrading an
+   existing local configuration, add both assignments below. Paid teams provisioning the
+   Share Extension should remove both overrides to use the shared entitlements.
+   ```xcconfig
+   PUREPT_IOS_HOST_ENTITLEMENTS =
+   PUREPT_IOS_SHARE_EXT_ENTITLEMENTS =
+   ```
    Defaults live in `iOS/Config/Base.xcconfig` (`PUREPT_IOS_BUNDLE_ID = com.purept.ios`), and
    `iOS/Config/Tests.xcconfig` derives `$(PUREPT_IOS_BUNDLE_ID).tests` for `PurePTMobileTests`.
    Because both configs include `Local.xcconfig`, your overrides apply cleanly across app and
@@ -121,6 +128,34 @@ For `.github/workflows/ci-ios.yml`:
 - **Core package test gate**: `-scheme PurePTCoreTests -destination 'platform=iOS Simulator,name=iPhone 16' test`
 - **Isolation**: PR simulator builds must require zero signing certificates or App Store Connect
   credentials, and must leave the existing macOS `ci.yml` and `release.yml` untouched.
+
+### Safari & Files Share Extension (`#350`)
+
+PurePT includes `PurePTShareExtension` (`$(PUREPT_IOS_BUNDLE_ID).share`) embedded in
+`PurePTMobile.app/PlugIns/PurePTShareExtension.appex`:
+
+- **Shared capabilities (paid Apple Developer Program)**:
+  - Host (`iOS/PurePTMobile/PurePTMobile.entitlements`) and Share Extension
+    (`iOS/PurePTShareExtension/PurePTShareExtension.entitlements`) declare matching
+    `com.apple.security.application-groups` (`$(PUREPT_IOS_APP_GROUP)`, default
+    `group.com.purept.shared`) and `keychain-access-groups`
+    (`$(AppIdentifierPrefix)$(PUREPT_IOS_KEYCHAIN_ACCESS_GROUP_SUFFIX)`, default
+    `$(AppIdentifierPrefix)com.purept.shared`).
+  - Only credential-free server metadata, presets, category rules, PT safety/H&R settings,
+    appearance/language settings, and the Mobile Pro entitlement mirror are written to the App
+    Group container. RPC passwords remain strictly in Keychain.
+- **Personal Team overrides**:
+  - Free Personal Teams cannot provision App Groups or shared Keychain Access Groups. Leave
+    `PUREPT_IOS_HOST_ENTITLEMENTS` and `PUREPT_IOS_SHARE_EXT_ENTITLEMENTS` empty in
+    `iOS/Config/Local.xcconfig` when running on a Personal Team device.
+- **Signed-device verification checklist**:
+  - [ ] Share a `.torrent` file from Files and Safari to both Transmission and qBittorrent.
+  - [ ] Share a `magnet:` link and text containing a `magnet:` URI.
+  - [ ] Confirm protected tracker URLs redact passkeys/query strings in the preview and errors.
+  - [ ] Test with a cold host app, no saved directory presets, cancelled submission, offline
+        destination, duplicate taps, and rapid server switching (verifying zero duplicate adds).
+  - [ ] Test Free and refunded/revoked Pro states (confirming Share Extension blocks RPC dispatch
+        and points users to free manual import in PurePT).
 
 ### Siri, App Intents & Shortcuts Release Checklist (`#392`)
 

@@ -1,0 +1,27 @@
+// Shared defaults for PurePTShareExtension (Safari & Files Share Extension).
+// Inherits Personal Team overrides from Local.xcconfig when present.
+
+PUREPT_IOS_BUNDLE_ID = com.purept.ios
+PUREPT_IOS_APP_GROUP = group.com.purept.shared
+PUREPT_IOS_KEYCHAIN_ACCESS_GROUP_SUFFIX = com.purept.shared
+PUREPT_IOS_SHARE_EXT_ENTITLEMENTS = PurePTShareExtension/PurePTShareExtension.entitlements
+PRODUCT_NAME = PurePTShareExtension
+PRODUCT_MODULE_NAME = PurePTShareExtension
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+TARGETED_DEVICE_FAMILY = 1,2
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+APPLICATION_EXTENSION_API_ONLY = YES
+SKIP_INSTALL = YES
+
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(PUREPT_IOS_BUNDLE_ID).share
+CODE_SIGN_ENTITLEMENTS = $(PUREPT_IOS_SHARE_EXT_ENTITLEMENTS)
