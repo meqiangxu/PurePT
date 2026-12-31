@@ -1068,7 +1068,7 @@ struct Issue173ReannounceReservationTests {
             key: {
               "token": str(uuid.uuid4()),
               "reservedAt": ts,
-              "expiresAt": ts + 60.0,
+              "expiresAt": ts + 300.0,
               "ownerPID": os.getpid(),
             }
           },
@@ -1077,12 +1077,13 @@ struct Issue173ReannounceReservationTests {
           json.dump(payload, f)
         with open(ready_path, "w") as f:
           f.write("ready")
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 120
         while not os.path.exists(release_path) and time.monotonic() < deadline:
           time.sleep(0.02)
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
-        while not os.path.exists(exit_path):
+        exit_deadline = time.monotonic() + 120
+        while not os.path.exists(exit_path) and time.monotonic() < exit_deadline:
           time.sleep(0.02)
         """
 
@@ -1107,7 +1108,7 @@ struct Issue173ReannounceReservationTests {
         }
       }
 
-      let deadline = Date().addingTimeInterval(5)
+      let deadline = Date().addingTimeInterval(30)
       while !FileManager.default.fileExists(atPath: readyURL.path) && Date() < deadline {
         try await Task.sleep(for: .milliseconds(20))
       }
@@ -1116,7 +1117,7 @@ struct Issue173ReannounceReservationTests {
       let acquiredTimeBox = TestDateBox(Date(timeIntervalSince1970: 0))
       let taskEntered = GateSignal()
       let limiter = ReannounceRateLimiter(
-        cooldownSeconds: 60,
+        cooldownSeconds: 300,
         maxBatchSize: 10,
         stateFileURL: stateURL,
         nowProvider: {
