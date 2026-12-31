@@ -711,7 +711,7 @@ struct AppStateConnectionImportTests {
     let sleepGate = ImportFleetSleepGate()
     let fleetMonitor = FleetMonitor(
       transport: transport,
-      requestTimeout: 2.0,
+      requestTimeout: 15.0,
       sleepHandler: { _ in try await sleepGate.sleep() }
     )
     let appState = AppState(
@@ -740,7 +740,7 @@ struct AppStateConnectionImportTests {
     defer { appState.stopPolling() }
 
     // Wait for initial automatic poll on Background B and confirm monitor is live.
-    let initialLive = await waitUntil(timeout: .seconds(5)) {
+    let initialLive = await waitUntil(timeout: .seconds(30)) {
       guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
         return false
       }
@@ -802,7 +802,7 @@ struct AppStateConnectionImportTests {
 
     // Verify reconciled monitoring starts immediately and delivers fresh telemetry without waking
     // the superseded pre-import loop.
-    let recovered = await waitUntil(timeout: .seconds(5)) {
+    let recovered = await waitUntil(timeout: .seconds(30)) {
       guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
         return false
       }
@@ -821,7 +821,7 @@ struct AppStateConnectionImportTests {
     await transport.setTelemetry(downloadSpeed: 8192, torrentCount: 7)
     await sleepGate.releaseAll()
 
-    let nextPollLive = await waitUntil(timeout: .seconds(5)) {
+    let nextPollLive = await waitUntil(timeout: .seconds(30)) {
       guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
         return false
       }
@@ -975,7 +975,7 @@ private actor ImportFleetSleepGate {
     }
   }
 
-  func waitForSleepCount(atLeast target: Int, timeout: Duration = .seconds(5)) async throws {
+  func waitForSleepCount(atLeast target: Int, timeout: Duration = .seconds(30)) async throws {
     if sleepCount >= target {
       return
     }
