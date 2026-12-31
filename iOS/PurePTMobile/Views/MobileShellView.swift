@@ -9,16 +9,33 @@ struct MobileShellView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-  @State private var navigation = MobileShellNavigationState()
+  @State private var navigation: MobileShellNavigationState
   @State private var editorPresentation: ServerEditorPresentation?
   @State private var isAddTorrentPresented = false
   @State private var presetEditorServerID: UUID?
   @State private var isAutoRulesPresented = false
   @State private var removalActiveID: UUID?
   @State private var removalTarget: SavedServerState?
-  @State private var inspectorOwner = MobileShellModel.InspectorOwner()
+  @State private var inspectorOwner: MobileShellModel.InspectorOwner
+  @State private var isDetailOnlyVisible = false
 
   let model: MobileShellModel
+
+  init(model: MobileShellModel) {
+    self.model = model
+    _navigation = State(initialValue: MobileShellNavigationState())
+    _inspectorOwner = State(initialValue: MobileShellModel.InspectorOwner())
+  }
+
+  init(
+    model: MobileShellModel,
+    navigation: MobileShellNavigationState,
+    inspectorOwner: MobileShellModel.InspectorOwner
+  ) {
+    self.model = model
+    _navigation = State(initialValue: navigation)
+    _inspectorOwner = State(initialValue: inspectorOwner)
+  }
 
   private var isPad: Bool {
     UIDevice.current.userInterfaceIdiom == .pad
@@ -246,14 +263,16 @@ struct MobileShellView: View {
           splitTaskDetailColumn
         }
       }
+      .navigationSplitViewStyle(.balanced)
     } else {
-      NavigationSplitView(columnVisibility: $navigation.columnVisibility) {
+      NavigationSplitView(columnVisibility: $navigation.sectionColumnVisibility) {
         sidebarList
       } detail: {
         NavigationStack {
           detailContent(for: navigation.activeSection)
         }
       }
+      .navigationSplitViewStyle(.balanced)
     }
   }
 
@@ -313,18 +332,82 @@ struct MobileShellView: View {
         }
       }
     } else {
-      ContentUnavailableView {
-        Label(L10n.string("Select a Transfer"), systemImage: "arrow.up.arrow.down.circle")
-      } description: {
-        Text(
-          L10n.string(
-            "Choose a transfer from the list to inspect details, trackers, files, and controls."
-          )
-        )
-      }
-      .navigationTitle(L10n.string("Task Details"))
-      .navigationBarTitleDisplayMode(.inline)
+      splitTaskDetailPlaceholder
     }
+  }
+
+  private var detailConfigurationError: String? {
+    model.storeLoadError
+      ?? (model.isCombinedViewActive ? nil : model.savedServer?.credentialLoadWarning)
+  }
+
+  @ViewBuilder
+  private var splitTaskDetailPlaceholder: some View {
+    let showRevealAction = navigation.shouldOfferShowTransfersAction || isDetailOnlyVisible
+    Group {
+      switch MobileDetailPlaceholderState.resolve(
+        hasSavedServers: !model.savedServers.isEmpty,
+        configurationError: detailConfigurationError
+      ) {
+      case .noServer:
+        ContentUnavailableView {
+          Label(L10n.string("No Server Configured"), systemImage: "server.rack")
+        } description: {
+          Text(
+            L10n.string(
+              "Add a Transmission or qBittorrent server to browse and filter remote transfers."
+            )
+          )
+        } actions: {
+          Button(L10n.string("Add Server")) {
+            handleAddServerTap()
+          }
+          .mobilePrimaryProminentButton()
+        }
+
+      case .serverAttention(let message):
+        ContentUnavailableView {
+          Label(
+            L10n.string("Server Attention Required"),
+            systemImage: "exclamationmark.triangle.fill"
+          )
+        } description: {
+          Text(message)
+        } actions: {
+          Button(L10n.string("Review Server")) {
+            navigation.selectSection(.server)
+          }
+          .mobilePrimaryProminentButton()
+        }
+
+      case .selectTransfer:
+        ContentUnavailableView {
+          Label(L10n.string("Select a Transfer"), systemImage: "arrow.up.arrow.down.circle")
+        } description: {
+          Text(
+            L10n.string(
+              "Choose a transfer from the list to inspect details, trackers, files, and controls."
+            )
+          )
+        } actions: {
+          if showRevealAction {
+            Button(L10n.string("Show Transfers")) {
+              navigation.showTransferList(isContentActuallyHidden: isDetailOnlyVisible)
+            }
+            .mobilePrimaryProminentButton()
+          }
+        }
+      }
+    }
+    .background(
+      SplitViewDisplayModeObserver { isDetailOnly in
+        if isDetailOnlyVisible != isDetailOnly {
+          isDetailOnlyVisible = isDetailOnly
+        }
+      }
+    )
+    .navigationTitle(L10n.string("Task Details"))
+    .navigationBarTitleDisplayMode(.inline)
   }
 
   @ViewBuilder
@@ -1083,5 +1166,53 @@ struct MobileShellView: View {
         ? MobileTheme.successForeground.color(for: colorScheme)
         : MobileTheme.dangerForeground.color(for: colorScheme)
     )
+  }
+}
+
+/// Observes the enclosing `UISplitViewController` display mode so the detail placeholder can
+/// offer a reveal action whenever the system hides the other columns.
+private struct SplitViewDisplayModeObserver: UIViewControllerRepresentable {
+  let onDetailOnlyChange: @MainActor (Bool) -> Void
+
+  func makeUIViewController(context: Context) -> ObserverController {
+    let controller = ObserverController()
+    controller.onDetailOnlyChange = onDetailOnlyChange
+    return controller
+  }
+
+  func updateUIViewController(_ uiViewController: ObserverController, context: Context) {
+    uiViewController.onDetailOnlyChange = onDetailOnlyChange
+    uiViewController.reportCurrentMode()
+  }
+
+  final class ObserverController: UIViewController {
+    var onDetailOnlyChange: (@MainActor (Bool) -> Void)?
+    private var lastReported: Bool?
+
+    override func didMove(toParent parent: UIViewController?) {
+      super.didMove(toParent: parent)
+      reportCurrentMode()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      reportCurrentMode()
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      reportCurrentMode()
+    }
+
+    func reportCurrentMode() {
+      guard let splitVC = splitViewController else { return }
+      let isDetailOnly = splitVC.displayMode == .secondaryOnly
+      guard lastReported != isDetailOnly else { return }
+      lastReported = isDetailOnly
+      let callback = onDetailOnlyChange
+      DispatchQueue.main.async {
+        callback?(isDetailOnly)
+      }
+    }
   }
 }
