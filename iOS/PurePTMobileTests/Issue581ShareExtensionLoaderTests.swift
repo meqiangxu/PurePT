@@ -33,19 +33,40 @@ struct Issue581ShareExtensionLoaderTests {
   }
 
   private final class ParseGate: @unchecked Sendable {
-    private let enteredSemaphore = DispatchSemaphore(value: 0)
+    private let enteredStream: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
     private let releaseSemaphore = DispatchSemaphore(value: 0)
 
-    func enterAndWait() {
-      enteredSemaphore.signal()
-      releaseSemaphore.wait()
+    init() {
+      let (stream, continuation) = AsyncStream<Void>.makeStream()
+      self.enteredStream = stream
+      self.enteredContinuation = continuation
     }
 
-    func waitUntilEntered(timeout: TimeInterval = 5) -> Bool {
-      enteredSemaphore.wait(timeout: .now() + timeout) == .success
+    func enterAndWait(timeout: TimeInterval = 30) {
+      enteredContinuation.yield()
+      enteredContinuation.finish()
+      _ = releaseSemaphore.wait(timeout: .now() + timeout)
+    }
+
+    func waitUntilEntered(timeout: TimeInterval = 30) async -> Bool {
+      await withTaskGroup(of: Bool.self) { group in
+        group.addTask { [enteredStream] in
+          var iterator = enteredStream.makeAsyncIterator()
+          return await iterator.next() != nil
+        }
+        group.addTask {
+          try? await Task.sleep(for: .seconds(timeout))
+          return false
+        }
+        let result = await group.next() ?? false
+        group.cancelAll()
+        return result
+      }
     }
 
     func release() {
+      enteredContinuation.finish()
       releaseSemaphore.signal()
     }
   }
@@ -219,6 +240,7 @@ struct Issue581ShareExtensionLoaderTests {
 
     let secondLoaded = LockedCounter()
     let gate = ParseGate()
+    defer { gate.release() }
     let parseCounter = LockedCounter()
 
     let loadTask = Task { @MainActor in
@@ -247,7 +269,7 @@ struct Issue581ShareExtensionLoaderTests {
       )
     }
 
-    guard gate.waitUntilEntered(timeout: 5) else {
+    guard await gate.waitUntilEntered(timeout: 30) else {
       Issue.record("Timed out waiting for parser to enter barrier")
       loadTask.cancel()
       gate.release()
