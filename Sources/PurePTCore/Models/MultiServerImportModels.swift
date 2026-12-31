@@ -846,6 +846,8 @@ public struct MultiServerImportTargetReview: Identifiable, Equatable, Sendable {
   public let identityStatus: MultiServerImportIdentityStatus
   /// Baseline identity snapshot compared during execution re-verification.
   public let baselineIdentity: ServerIdentitySnapshot?
+  /// Daemon identity snapshot observed during preflight review, if captured.
+  public let reviewedIdentity: ServerIdentitySnapshot?
   /// Warnings and blockers evaluated for this target.
   public let warnings: [MultiServerImportWarning]
   /// Final review disposition for this target.
@@ -893,6 +895,7 @@ public struct MultiServerImportTargetReview: Identifiable, Equatable, Sendable {
     ptSafeStatus: MultiServerImportPTSafeStatus,
     identityStatus: MultiServerImportIdentityStatus,
     baselineIdentity: ServerIdentitySnapshot?,
+    reviewedIdentity: ServerIdentitySnapshot? = nil,
     warnings: [MultiServerImportWarning],
     disposition: MultiServerImportTargetDisposition,
     requiresReviewAcknowledgement: Bool,
@@ -923,6 +926,7 @@ public struct MultiServerImportTargetReview: Identifiable, Equatable, Sendable {
     self.ptSafeStatus = ptSafeStatus
     self.identityStatus = identityStatus
     self.baselineIdentity = baselineIdentity
+    self.reviewedIdentity = reviewedIdentity
     self.warnings = warnings
     self.disposition = disposition
     self.requiresReviewAcknowledgement = requiresReviewAcknowledgement

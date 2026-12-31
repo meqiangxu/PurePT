@@ -613,10 +613,26 @@ struct Issue340MultiServerImportTests {
     let vpnBackend = ImportMockBackend(profile: nasVPN)
     let qbtPrimaryBackend = ImportMockBackend(
       profile: qbtPrimary,
+      sessionConfig: SessionConfig(
+        version: "5.0.0",
+        downloadDir: "/downloads",
+        dhtEnabled: false,
+        pexEnabled: false,
+        lpdEnabled: false
+      ),
       addHandler: { throw URLError(.networkConnectionLost) }
     )
     let qbtSlashBackend = ImportMockBackend(profile: qbtTrailingSlash)
-    let ipv6ExpandedBackend = ImportMockBackend(profile: ipv6Expanded)
+    let ipv6ExpandedBackend = ImportMockBackend(
+      profile: ipv6Expanded,
+      sessionConfig: SessionConfig(
+        version: "5.0.0",
+        downloadDir: "/downloads",
+        dhtEnabled: false,
+        pexEnabled: false,
+        lpdEnabled: false
+      )
+    )
     let ipv6CompressedBackend = ImportMockBackend(profile: ipv6Compressed)
     let result = await MultiServerImportCoordinator.execute(
       plan: plan,
@@ -2422,6 +2438,567 @@ struct Issue340MultiServerImportTests {
       + "7:privatei1ee"
     let root = "d8:announce27:https://tracker.example/ann4:info\(info)12:piece layersdee"
     return Data(root.utf8)
+  }
+
+  @Test("Reviewed identity binds execution even without baseline and blocks lost verification")
+  func reviewedIdentityBindingAndLostVerification() async throws {
+    let txServer = Self.makeServer(name: "Proxy TX", host: "proxy.example.org", port: 9091)
+    let qbtServer = Self.makeServer(
+      name: "Proxy qBT",
+      host: "qbt-proxy.example.org",
+      port: 8080,
+      engine: .qbittorrent,
+      rpcPath: "/api/v2"
+    )
+    let hashA = String(repeating: "a", count: 40)
+    let hashB = String(repeating: "b", count: 40)
+    let hashC = String(repeating: "c", count: 40)
+    let snapshotA = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [hashA]
+    )
+    let emptyA = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/a",
+      torrentCount: 0,
+      sampleInfoHashes: []
+    )
+    let emptyB = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/b",
+      torrentCount: 0,
+      sampleInfoHashes: []
+    )
+    let emptyC = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/c",
+      torrentCount: 0,
+      sampleInfoHashes: []
+    )
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "d", count: 40))&dn=BindingTest"
+      )
+    )
+    let config = MultiServerImportConfig(ptSafeModeEnabled: false, defaultPaused: true)
+
+    // 1. No historical baseline, populated reviewed identity A switched to disjoint B fails closed.
+    let txDisjointBackend = ImportMockBackend(
+      profile: txServer,
+      summariesHandler: {
+        [
+          FleetTorrentSummary(
+            id: TorrentID(hashB),
+            name: "Daemon B",
+            status: .seed,
+            percentDone: 1.0,
+            totalSize: 1024,
+            rateDownload: 0,
+            rateUpload: 0,
+            hasError: false
+          )
+        ]
+      }
+    )
+    let noBaselinePlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: txServer.id)],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: true,
+          identitySnapshot: snapshotA,
+          baselineIdentity: nil
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    #expect(noBaselinePlan.targets[0].identityStatus == .noBaseline)
+    #expect(noBaselinePlan.targets[0].baselineIdentity == nil)
+    #expect(noBaselinePlan.targets[0].reviewedIdentity == snapshotA)
+
+    let txDisjointOutcome = await MultiServerImportCoordinator.execute(
+      plan: noBaselinePlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            backend: txDisjointBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(txDisjointOutcome.status == .failed)
+    #expect(txDisjointOutcome.failureCategory == .staleTarget)
+    #expect(txDisjointOutcome.submissionAttemptCount == 0)
+    #expect(await txDisjointBackend.addCalls.count == 0)
+
+    // 2. qBittorrent v2/hybrid torrent with no historical baseline also checks reviewed identity.
+    let v2Parsed = try TorrentFileParser.parse(data: Self.makeHybridV2BencodedTorrent())
+    let v2Hash = try #require(v2Parsed.hybridInfoHashV2?.lowercased())
+    let v2Source = MultiServerImportSource.torrentFile(
+      metadata: v2Parsed,
+      selectedFileIndices: [0]
+    )
+    let qbtSnapshotA = ServerIdentitySnapshot(
+      engine: .qbittorrent,
+      daemonVersion: "5.2.2",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [hashA]
+    )
+    let qbtDisjointTransport = QBTInventoryV2MockTransport(
+      infoJSON: """
+        [{
+          "hash":"\(hashB)",
+          "infohash_v1":"\(hashB)",
+          "infohash_v2":"",
+          "name":"Daemon B Item"
+        },
+        {
+          "hash":"\(String(v2Hash.prefix(40)))",
+          "infohash_v1":"",
+          "infohash_v2":"\(v2Hash)",
+          "name":"Duplicate on Wrong Daemon"
+        }]
+        """
+    )
+    let qbtDisjointBackend = QBittorrentBackend(
+      profile: qbtServer,
+      transport: qbtDisjointTransport
+    )
+    let qbtPlan = MultiServerImportCoordinator.buildReview(
+      source: v2Source,
+      drafts: [MultiServerImportTargetDraft(serverID: qbtServer.id, pausedOverride: true)],
+      probesByServerID: [
+        qbtServer.id: MultiServerImportServerProbe(
+          profile: qbtServer,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: true,
+          identitySnapshot: qbtSnapshotA,
+          baselineIdentity: nil
+        )
+      ],
+      allServers: [qbtServer],
+      config: config
+    )
+    #expect(qbtPlan.targets[0].reviewedIdentity == qbtSnapshotA)
+    let qbtOutcome = await MultiServerImportCoordinator.execute(
+      plan: qbtPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: qbtServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            backend: qbtDisjointBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(qbtOutcome.status == .failed)
+    #expect(qbtOutcome.failureCategory == .staleTarget)
+    #expect(qbtOutcome.submissionAttemptCount == 0)
+    #expect(await qbtDisjointTransport.infoCount == 1)
+    #expect(await qbtDisjointTransport.addCount == 0)
+    #expect(await qbtDisjointTransport.filePrioCount == 0)
+    #expect(await qbtDisjointTransport.startCount == 0)
+
+    // 3. Previously verified target that becomes uncertain fails closed (loss of verification).
+    let uncertainPlan = MultiServerImportReviewPlan(
+      source: source,
+      createdAt: Date(),
+      targets: [
+        MultiServerImportTargetReview(
+          serverID: txServer.id,
+          serverName: txServer.name,
+          engine: txServer.engine,
+          displayAddress: txServer.activeDisplayAddress,
+          endpointDedupKey: MultiServerImportCoordinator.canonicalEndpointDeduplicationKey(
+            for: txServer.activeEndpoint,
+            engine: txServer.engine
+          ),
+          connectionGeneration: 0,
+          connectionToken: txServer.fleetConnectionToken,
+          binding: nil,
+          isAdditionalCopy: false,
+          targetPath: "/a",
+          targetPathSource: .sessionDefault,
+          availableSpace: .unknown(reason: nil),
+          supportsCategories: false,
+          effectiveCategory: nil,
+          availableCategories: [],
+          categoriesLoaded: false,
+          supportsLabels: true,
+          effectiveLabels: [],
+          fileSelectionSummary: "All files",
+          hasFileMetadata: false,
+          unwantedFileIndices: [],
+          proposedPaused: true,
+          ptSafeStatus: .verifiedSafe,
+          identityStatus: .verified(overlapCount: 1),
+          baselineIdentity: emptyA,
+          reviewedIdentity: emptyA,
+          warnings: [],
+          disposition: .ready,
+          requiresReviewAcknowledgement: false,
+          reviewAcknowledged: false
+        )
+      ],
+      globalWarnings: []
+    )
+    let uncertainBackend = ImportMockBackend(profile: txServer)
+    let uncertainOutcome = await MultiServerImportCoordinator.execute(
+      plan: uncertainPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            identitySnapshot: emptyB,
+            backend: uncertainBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(uncertainOutcome.status == .failed)
+    #expect(uncertainOutcome.failureCategory == .unverifiedTarget)
+    #expect(uncertainOutcome.submissionAttemptCount == 0)
+    #expect(await uncertainBackend.addCalls.count == 0)
+
+    // 4. Verified target with no retained expected identities also fails closed.
+    let missingExpectedPlan = MultiServerImportReviewPlan(
+      source: source,
+      createdAt: Date(),
+      targets: [
+        MultiServerImportTargetReview(
+          serverID: txServer.id,
+          serverName: txServer.name,
+          engine: txServer.engine,
+          displayAddress: txServer.activeDisplayAddress,
+          endpointDedupKey: MultiServerImportCoordinator.canonicalEndpointDeduplicationKey(
+            for: txServer.activeEndpoint,
+            engine: txServer.engine
+          ),
+          connectionGeneration: 0,
+          connectionToken: txServer.fleetConnectionToken,
+          binding: nil,
+          isAdditionalCopy: false,
+          targetPath: "/a",
+          targetPathSource: .sessionDefault,
+          availableSpace: .unknown(reason: nil),
+          supportsCategories: false,
+          effectiveCategory: nil,
+          availableCategories: [],
+          categoriesLoaded: false,
+          supportsLabels: true,
+          effectiveLabels: [],
+          fileSelectionSummary: "All files",
+          hasFileMetadata: false,
+          unwantedFileIndices: [],
+          proposedPaused: true,
+          ptSafeStatus: .verifiedSafe,
+          identityStatus: .verified(overlapCount: 1),
+          baselineIdentity: nil,
+          reviewedIdentity: nil,
+          warnings: [],
+          disposition: .ready,
+          requiresReviewAcknowledgement: false,
+          reviewAcknowledged: false
+        )
+      ],
+      globalWarnings: []
+    )
+    let missingExpectedBackend = ImportMockBackend(profile: txServer)
+    let missingExpectedOutcome = await MultiServerImportCoordinator.execute(
+      plan: missingExpectedPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            backend: missingExpectedBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(missingExpectedOutcome.status == .failed)
+    #expect(missingExpectedOutcome.failureCategory == .unverifiedTarget)
+    #expect(missingExpectedOutcome.submissionAttemptCount == 0)
+    #expect(await missingExpectedBackend.addCalls.count == 0)
+
+    // 5. Verified target overlapping baseline but disjoint from reviewed snapshot fails closed.
+    let baselineAB = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/downloads",
+      torrentCount: 2,
+      sampleInfoHashes: [hashA, hashB]
+    )
+    let liveOnlyB = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.5",
+      downloadDir: "/downloads",
+      torrentCount: 1,
+      sampleInfoHashes: [hashB]
+    )
+    let splitPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: txServer.id)],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/downloads",
+          isPTSafe: true,
+          identitySnapshot: snapshotA,
+          baselineIdentity: baselineAB
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    #expect(splitPlan.targets[0].identityStatus == .verified(overlapCount: 1))
+    let splitBackend = ImportMockBackend(profile: txServer)
+    let splitOutcome = await MultiServerImportCoordinator.execute(
+      plan: splitPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            identitySnapshot: liveOnlyB,
+            backend: splitBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(splitOutcome.status == .failed)
+    #expect(splitOutcome.failureCategory == .staleTarget)
+    #expect(splitOutcome.submissionAttemptCount == 0)
+    #expect(await splitBackend.addCalls.count == 0)
+
+    // 6. Empty reviewed daemon with no baseline rejects switch to populated B, diff dir, or blank.
+    let emptyBlank = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "",
+      downloadDir: "",
+      torrentCount: 0,
+      sampleInfoHashes: []
+    )
+    let emptyPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: txServer.id)],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/a",
+          isPTSafe: true,
+          identitySnapshot: emptyA,
+          baselineIdentity: nil
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    for drifted in [snapshotA, emptyB, emptyBlank] {
+      let driftBackend = ImportMockBackend(profile: txServer)
+      let outcome = await MultiServerImportCoordinator.execute(
+        plan: emptyPlan,
+        config: config,
+        dependencies: MultiServerImportDependencies(
+          resolveServer: { _ in
+            MultiServerImportResolvedServer(
+              profile: txServer,
+              connectionGeneration: 0,
+              isAvailable: true,
+              identitySnapshot: drifted,
+              backend: driftBackend
+            )
+          },
+          logStore: InMemoryBatchOperationLogStore()
+        )
+      ).targetOutcomes[0]
+      #expect(outcome.status == .failed)
+      #expect(outcome.failureCategory == .staleTarget)
+      #expect(outcome.submissionAttemptCount == 0)
+      #expect(await driftBackend.addCalls.count == 0)
+    }
+
+    // 6b. Acknowledged emptyA -> emptyA baseline still rejects drift to blank metadata.
+    let unackSameEmpty = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: txServer.id)],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/a",
+          isPTSafe: true,
+          identitySnapshot: emptyA,
+          baselineIdentity: emptyA
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    let sameEmptyAckWarnings = Set(
+      unackSameEmpty.targets[0].warnings.filter { $0.severity == .requiresReview }
+    )
+    let ackSameEmptyPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [
+        MultiServerImportTargetDraft(
+          serverID: txServer.id,
+          acknowledgedWarnings: sameEmptyAckWarnings
+        )
+      ],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/a",
+          isPTSafe: true,
+          identitySnapshot: emptyA,
+          baselineIdentity: emptyA
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    let sameEmptyBlankBackend = ImportMockBackend(profile: txServer)
+    let sameEmptyBlankOutcome = await MultiServerImportCoordinator.execute(
+      plan: ackSameEmptyPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            identitySnapshot: emptyBlank,
+            backend: sameEmptyBlankBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(sameEmptyBlankOutcome.status == .failed)
+    #expect(sameEmptyBlankOutcome.failureCategory == .staleTarget)
+    #expect(sameEmptyBlankOutcome.submissionAttemptCount == 0)
+    #expect(await sameEmptyBlankBackend.addCalls.count == 0)
+
+    // 7. Acknowledged uncertain baseline (emptyA -> emptyB) proceeds on emptyB, blocks on C/blank.
+    let unackEmpty = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [MultiServerImportTargetDraft(serverID: txServer.id)],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/b",
+          isPTSafe: true,
+          identitySnapshot: emptyB,
+          baselineIdentity: emptyA
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    let ackWarnings = Set(unackEmpty.targets[0].warnings.filter { $0.severity == .requiresReview })
+    #expect(!ackWarnings.isEmpty)
+    let ackEmptyPlan = MultiServerImportCoordinator.buildReview(
+      source: source,
+      drafts: [
+        MultiServerImportTargetDraft(
+          serverID: txServer.id,
+          acknowledgedWarnings: ackWarnings
+        )
+      ],
+      probesByServerID: [
+        txServer.id: MultiServerImportServerProbe(
+          profile: txServer,
+          isAvailable: true,
+          sessionDownloadDir: "/b",
+          isPTSafe: true,
+          identitySnapshot: emptyB,
+          baselineIdentity: emptyA
+        )
+      ],
+      allServers: [txServer],
+      config: config
+    )
+    #expect(ackEmptyPlan.targets[0].disposition == .ready)
+
+    let sameEmptyBBackend = ImportMockBackend(profile: txServer)
+    let allowedOutcome = await MultiServerImportCoordinator.execute(
+      plan: ackEmptyPlan,
+      config: config,
+      dependencies: MultiServerImportDependencies(
+        resolveServer: { _ in
+          MultiServerImportResolvedServer(
+            profile: txServer,
+            connectionGeneration: 0,
+            isAvailable: true,
+            identitySnapshot: emptyB,
+            backend: sameEmptyBBackend
+          )
+        },
+        logStore: InMemoryBatchOperationLogStore()
+      )
+    ).targetOutcomes[0]
+    #expect(allowedOutcome.status == .confirmed)
+    #expect(await sameEmptyBBackend.addCalls.count == 1)
+
+    for swapped in [emptyC, emptyBlank] {
+      let swappedBackend = ImportMockBackend(profile: txServer)
+      let blockedOutcome = await MultiServerImportCoordinator.execute(
+        plan: ackEmptyPlan,
+        config: config,
+        dependencies: MultiServerImportDependencies(
+          resolveServer: { _ in
+            MultiServerImportResolvedServer(
+              profile: txServer,
+              connectionGeneration: 0,
+              isAvailable: true,
+              identitySnapshot: swapped,
+              backend: swappedBackend
+            )
+          },
+          logStore: InMemoryBatchOperationLogStore()
+        )
+      ).targetOutcomes[0]
+      #expect(blockedOutcome.status == .failed)
+      #expect(blockedOutcome.failureCategory == .staleTarget)
+      #expect(blockedOutcome.submissionAttemptCount == 0)
+      #expect(await swappedBackend.addCalls.count == 0)
+    }
   }
 
   private static func makeHybridV2BencodedTorrent() -> Data {

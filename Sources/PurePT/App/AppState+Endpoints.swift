@@ -313,9 +313,11 @@ extension AppState {
   /// Manually retries connection for `profileID`, probing the active endpoint first.
   func retryEndpointConnection(for profileID: UUID) async {
     guard !restoreSafetyHold.isProfileHeld(profileID) else {
-      connectionState = .disconnected(
-        L10n.string("Paused after restore. Review connection settings before reconnecting.")
-      )
+      if profileID == selectedProfileID {
+        connectionState = .disconnected(
+          L10n.string("Paused after restore. Review connection settings before reconnecting.")
+        )
+      }
       return
     }
     guard serverCredentialFailures[profileID] == nil else {

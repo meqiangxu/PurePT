@@ -1597,6 +1597,129 @@ struct AppStateEndpointFailoverTests {
         == vpnAuthHitsBeforeConfirm
     )
   }
+
+  @Test("Retrying held background profile keeps selected server connected without requests")
+  func retryHeldBackgroundProfilePreservesSelectedConnection() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-retry-held-bg"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let selectedHost = "selected.example.local"
+    let heldPrimaryHost = "held.example.local"
+    let heldAltHost = "100.64.0.99"
+    let sharedHash = String(repeating: "f", count: 40)
+
+    let transport = MockAppEndpointTransport { request in
+      if request.url?.host == selectedHost {
+        return appTransmissionStep(for: request, sessionID: "selected-sid", hashes: [sharedHash])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let selectedProfile = ServerProfile(
+      id: UUID(uuidString: "f1212121-2121-2121-2121-212121212121") ?? UUID(),
+      name: "Selected A",
+      host: selectedHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true
+    )
+    let heldAlt = ServerEndpoint(
+      label: "VPN",
+      host: heldAltHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let heldProfile = ServerProfile(
+      id: UUID(uuidString: "f2323232-3232-3232-3232-323232323232") ?? UUID(),
+      name: "Held B",
+      host: heldPrimaryHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [heldAlt]
+    )
+    appState.profiles = [selectedProfile, heldProfile]
+    appState.selectedProfileID = selectedProfile.id
+    appState.restoreSafetyHold = RestoreSafetyHoldState(heldProfileIDs: [heldProfile.id])
+
+    let connected = await appState.performRefresh(
+      forceSessionFetch: true,
+      forceFullSync: true,
+      isManual: true
+    )
+    #expect(connected)
+    #expect(appState.connectionState == .connected)
+    #expect(appState.activeServerTelemetry.isConnected)
+    let hostsBeforeRetry = await transport.recordedHosts()
+
+    await appState.retryEndpointConnection(for: heldProfile.id)
+
+    #expect(appState.connectionState == .connected)
+    #expect(appState.selectedProfileID == selectedProfile.id)
+    #expect(appState.activeServerTelemetry.id == selectedProfile.id)
+    #expect(appState.activeServerTelemetry.isConnected)
+    #expect(appState.activeServerTelemetry.lastErrorMessage == nil)
+    #expect(appState.endpointRecords(for: heldProfile.id).isEmpty)
+    #expect(await transport.recordedHosts() == hostsBeforeRetry)
+    #expect(!(await transport.recordedHosts()).contains(heldPrimaryHost))
+    #expect(!(await transport.recordedHosts()).contains(heldAltHost))
+  }
+
+  @Test("Retrying held selected profile sets disconnected hold state without requests")
+  func retryHeldSelectedProfileSetsDisconnectedWithoutRequests() async throws {
+    for holdAll in [false, true] {
+      let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+        scope: "endpoint-retry-held-selected-\(holdAll)"
+      )
+      defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+      let transport = MockAppEndpointTransport { _ in
+        .failure(URLError(.cannotConnectToHost))
+      }
+      let appState = AppState(
+        transport: transport,
+        userDefaults: defaults,
+        autoStartPolling: false
+      )
+      let heldProfile = ServerProfile(
+        id: UUID(uuidString: "f3434343-4343-4343-4343-434343434343") ?? UUID(),
+        name: "Held Selected",
+        host: "held-selected.example.local",
+        port: 9091,
+        rpcPath: "/transmission/rpc",
+        useHTTPS: true
+      )
+      appState.profiles = [heldProfile]
+      appState.selectedProfileID = heldProfile.id
+      appState.connectionState = .connected
+      appState.restoreSafetyHold =
+        holdAll
+        ? RestoreSafetyHoldState(holdAllAfterCorruptState: true)
+        : RestoreSafetyHoldState(heldProfileIDs: [heldProfile.id])
+
+      await appState.retryEndpointConnection(for: heldProfile.id)
+
+      #expect(
+        appState.connectionState
+          == .disconnected(
+            L10n.string("Paused after restore. Review connection settings before reconnecting.")
+          )
+      )
+      #expect(!appState.activeServerTelemetry.isConnected)
+      #expect(await transport.recordedHosts().isEmpty)
+    }
+  }
 }
 
 private actor AppBarrier {
