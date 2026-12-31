@@ -684,15 +684,44 @@ public enum ServerIdentityVerifier: Sendable {
 
     if !baseline.sampleInfoHashes.isEmpty && !candidate.sampleInfoHashes.isEmpty {
       let overlap = baseline.sampleInfoHashes.intersection(candidate.sampleInfoHashes).count
-      if overlap > 0 {
-        return .match(overlapCount: overlap)
+      if overlap == 0 {
+        return .mismatch(
+          reason: L10n.string(
+            "The torrent list at this address does not match the previously connected server."
+          ),
+          overlapCount: 0
+        )
       }
-      return .mismatch(
-        reason: L10n.string(
-          "The torrent list at this address does not match the previously connected server."
-        ),
-        overlapCount: 0
-      )
+
+      let downloadDirDiffers =
+        !baseline.downloadDir.isEmpty && !candidate.downloadDir.isEmpty
+        && baseline.downloadDir != candidate.downloadDir
+      let versionDiffers =
+        !baseline.daemonVersion.isEmpty && !candidate.daemonVersion.isEmpty
+        && baseline.daemonVersion != candidate.daemonVersion
+      let baselineDistinctCount = baseline.sampleInfoHashes.count - overlap
+      let candidateDistinctCount = candidate.sampleInfoHashes.count - overlap
+      let maxSampleCount = max(baseline.sampleInfoHashes.count, candidate.sampleInfoHashes.count)
+      let hasDisjointRemaining = baselineDistinctCount > 0 && candidateDistinctCount > 0
+      let hasContradictoryMetadata = downloadDirDiffers || versionDiffers
+      let isSparseOverlap = overlap * 2 < maxSampleCount
+      let isSingleHashConflict =
+        overlap == 1 && hasDisjointRemaining && hasContradictoryMetadata
+
+      if (isSparseOverlap && (hasContradictoryMetadata || hasDisjointRemaining))
+        || isSingleHashConflict
+      {
+        return .uncertain(
+          reason: sparseOverlapReason(
+            overlap: overlap,
+            maxSampleCount: maxSampleCount,
+            downloadDirDiffers: downloadDirDiffers,
+            versionDiffers: versionDiffers
+          )
+        )
+      }
+
+      return .match(overlapCount: overlap)
     }
 
     if baseline.torrentCount == 0 && candidate.torrentCount == 0 {
@@ -736,6 +765,44 @@ public enum ServerIdentityVerifier: Sendable {
         "The torrent list at this address does not match the previously connected server."
       ),
       overlapCount: 0
+    )
+  }
+
+  private static func sparseOverlapReason(
+    overlap: Int,
+    maxSampleCount: Int,
+    downloadDirDiffers: Bool,
+    versionDiffers: Bool
+  ) -> String {
+    if downloadDirDiffers && versionDiffers {
+      return L10n.format(
+        "Only %lld of %lld sampled torrent(s) match, and both the download directory and "
+          + "daemon version differ. Confirm before switching.",
+        Int64(overlap),
+        Int64(maxSampleCount)
+      )
+    }
+    if downloadDirDiffers {
+      return L10n.format(
+        "Only %lld of %lld sampled torrent(s) match, and the download directory differs. "
+          + "Confirm before switching.",
+        Int64(overlap),
+        Int64(maxSampleCount)
+      )
+    }
+    if versionDiffers {
+      return L10n.format(
+        "Only %lld of %lld sampled torrent(s) match, and the daemon version differs. "
+          + "Confirm before switching.",
+        Int64(overlap),
+        Int64(maxSampleCount)
+      )
+    }
+    return L10n.format(
+      "Only %lld of %lld sampled torrent(s) match the previously connected server. "
+        + "Confirm before switching.",
+      Int64(overlap),
+      Int64(maxSampleCount)
     )
   }
 }
