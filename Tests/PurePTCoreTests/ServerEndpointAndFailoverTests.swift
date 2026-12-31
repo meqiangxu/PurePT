@@ -1408,7 +1408,7 @@ struct ServerEndpointAndFailoverTests {
     )
 
     let churnedSet = Set(
-      [shared] + hashes.prefix(27) + (1...4).map { Self.hexHash(prefix: "e", index: $0) }
+      [shared] + Array(hashes.prefix(27)) + (1...4).map { Self.hexHash(prefix: "e", index: $0) }
     )
     let highOverlapUpgraded = ServerIdentitySnapshot(
       engine: .transmission,
