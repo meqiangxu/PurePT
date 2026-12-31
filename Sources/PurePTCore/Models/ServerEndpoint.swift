@@ -536,7 +536,26 @@ public struct ServerIdentitySnapshot: Equatable, Sendable {
     self.daemonVersion = daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
     self.downloadDir = Self.normalizeDir(downloadDir)
     self.torrentCount = max(0, torrentCount)
-    self.sampleInfoHashes = Set(sampleInfoHashes.sorted().prefix(Self.maxSampleHashes))
+    self.sampleInfoHashes = Self.boundedSampleHashes(from: sampleInfoHashes)
+  }
+
+  /// Selects up to `limit` lexicographically smallest canonical infohashes from `ids`.
+  public static func sampleCanonicalInfoHashes(
+    from ids: some Sequence<TorrentID>,
+    limit: Int = maxSampleHashes
+  ) -> Set<String> {
+    guard limit > 0 else { return [] }
+    var smallest: [String] = []
+    smallest.reserveCapacity(min(limit, Self.maxSampleHashes))
+    for id in ids {
+      let candidate = id.rawValue
+      if smallest.count == limit, let currentMax = smallest.last, candidate >= currentMax {
+        continue
+      }
+      guard id.isCanonicalInfoHash else { continue }
+      insertSmallestUnique(candidate, into: &smallest, limit: limit)
+    }
+    return Set(smallest)
   }
 
   /// Builds an identity snapshot from live session data and fetched torrents.
@@ -546,18 +565,12 @@ public struct ServerIdentitySnapshot: Equatable, Sendable {
     stats: SessionStats,
     torrents: [Torrent]
   ) -> ServerIdentitySnapshot {
-    var hashes: Set<String> = []
-    for torrent in torrents {
-      if torrent.id.isCanonicalInfoHash {
-        hashes.insert(torrent.id.rawValue)
-      }
-    }
-    return ServerIdentitySnapshot(
+    ServerIdentitySnapshot(
       engine: engine,
       daemonVersion: session.version,
       downloadDir: session.downloadDir,
       torrentCount: max(stats.torrentCount, torrents.count),
-      sampleInfoHashes: hashes
+      sampleInfoHashes: sampleCanonicalInfoHashes(from: torrents.lazy.map(\.id))
     )
   }
 
@@ -568,19 +581,59 @@ public struct ServerIdentitySnapshot: Equatable, Sendable {
     stats: SessionStats,
     summaries: [FleetTorrentSummary]
   ) -> ServerIdentitySnapshot {
-    var hashes: Set<String> = []
-    for summary in summaries {
-      if summary.id.isCanonicalInfoHash {
-        hashes.insert(summary.id.rawValue)
-      }
-    }
-    return ServerIdentitySnapshot(
+    ServerIdentitySnapshot(
       engine: engine,
       daemonVersion: session.version,
       downloadDir: session.downloadDir,
       torrentCount: max(stats.torrentCount, summaries.count),
-      sampleInfoHashes: hashes
+      sampleInfoHashes: sampleCanonicalInfoHashes(from: summaries.lazy.map(\.id))
     )
+  }
+
+  private static func boundedSampleHashes(
+    from hashes: Set<String>,
+    limit: Int = maxSampleHashes
+  ) -> Set<String> {
+    guard limit > 0 else { return [] }
+    if hashes.count <= limit {
+      return hashes
+    }
+    var smallest: [String] = []
+    smallest.reserveCapacity(min(limit, Self.maxSampleHashes))
+    for candidate in hashes {
+      if smallest.count == limit, let currentMax = smallest.last, candidate >= currentMax {
+        continue
+      }
+      insertSmallestUnique(candidate, into: &smallest, limit: limit)
+    }
+    return Set(smallest)
+  }
+
+  private static func insertSmallestUnique(
+    _ candidate: String,
+    into smallest: inout [String],
+    limit: Int
+  ) {
+    var low = 0
+    var high = smallest.count
+    while low < high {
+      let mid = low + (high - low) / 2
+      if smallest[mid] < candidate {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    if low < smallest.count && smallest[low] == candidate {
+      return
+    }
+    if low == limit {
+      return
+    }
+    smallest.insert(candidate, at: low)
+    if smallest.count > limit {
+      smallest.removeLast()
+    }
   }
 
   private static func normalizeDir(_ raw: String) -> String {

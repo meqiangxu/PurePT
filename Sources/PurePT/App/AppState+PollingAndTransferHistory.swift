@@ -678,6 +678,10 @@ extension AppState {
       let torrentsChanged: Bool
       let deltaChangedTorrents: [Torrent]
       let deltaRemovedIDs: [TorrentID]
+      let fleetBrowserRevBeforeApply = fleetBrowserRevision
+      let rowCountBeforeApply = torrents.count
+      let hadUniqueIndexBeforeApply = torrentsByID.count == rowCountBeforeApply
+      let idSetProvenUnchanged: Bool
 
       switch acceptedRefresh {
       case .full(let accepted):
@@ -688,6 +692,7 @@ extension AppState {
         deltaChangedTorrents = []
         deltaRemovedIDs = []
         torrentsChanged = applyFullRefresh(accepted)
+        idSetProvenUnchanged = !torrentsChanged
       case .delta(let mergeResult, let stats, let initialConfig, let sessionStateAfter):
         usedDelta = true
         newStats = stats
@@ -697,6 +702,11 @@ extension AppState {
         torrentsChanged = mergeResult.didChange
         deltaChangedTorrents = mergeResult.changedTorrents
         deltaRemovedIDs = mergeResult.actuallyRemovedIDs
+        idSetProvenUnchanged =
+          !torrentsChanged
+          || (hadUniqueIndexBeforeApply
+            && mergeResult.reboundIdentityIndex != nil
+            && mergeResult.actuallyRemovedIDs.isEmpty)
         if torrentsChanged {
           applyDeltaTorrents(
             mergeResult.torrents,
@@ -715,6 +725,7 @@ extension AppState {
           torrentsChanged = mergeResult.didChange
           deltaChangedTorrents = mergeResult.changedTorrents
           deltaRemovedIDs = mergeResult.actuallyRemovedIDs
+          idSetProvenUnchanged = true
           if torrentsChanged {
             applyDeltaTorrents(
               mergeResult.torrents,
@@ -727,6 +738,7 @@ extension AppState {
           torrentsChanged = false
           deltaChangedTorrents = []
           deltaRemovedIDs = []
+          idSetProvenUnchanged = true
           pendingForceFullSync = true
         }
       }
@@ -883,31 +895,41 @@ extension AppState {
       lastSuccessfulRefreshAt = now
       let activeEndpoint = selectedProfile.activeEndpoint
       if let activeConfig = sessionConfig {
-        let identity = ServerIdentitySnapshot.capture(
+        let identityOutcome = await resolveServerIdentitySnapshot(
+          profileID: selectedProfile.id,
+          activeEndpointID: activeEndpoint.id,
           engine: selectedProfile.engine,
-          session: activeConfig,
+          activeConfig: activeConfig,
           stats: newStats,
-          torrents: torrents
+          epoch: epoch,
+          refreshGen: refreshGen,
+          fleetBrowserRevBeforeApply: fleetBrowserRevBeforeApply,
+          rowCountBeforeApply: rowCountBeforeApply,
+          idSetProvenUnchanged: idSetProvenUnchanged
         )
-        serverIdentitiesByProfileID[selectedProfile.id] = identity
-        let safetySummary =
-          activeConfig.isPTSafe
-          ? L10n.string("PT Safe")
-          : L10n.format("Unsafe: %@", activeConfig.unsafeProtocols.joined(separator: ", "))
-        let version =
-          activeConfig.version.isEmpty ? L10n.string("Unknown") : activeConfig.version
-        recordEndpointConnection(
-          ServerEndpointConnectionRecord(
-            endpointID: activeEndpoint.id,
-            displayAddress: activeEndpoint.displayAddress,
-            succeeded: true,
-            timestamp: now,
-            redactedMessage: L10n.format("Connected · %@ · %@", version, safetySummary),
-            daemonVersion: activeConfig.version,
-            isPTSafe: activeConfig.isPTSafe
-          ),
-          for: selectedProfile.id
-        )
+        if identityOutcome == .supersededProfileOrRefresh {
+          return false
+        }
+        if let recordConfig = sessionConfig {
+          let safetySummary =
+            recordConfig.isPTSafe
+            ? L10n.string("PT Safe")
+            : L10n.format("Unsafe: %@", recordConfig.unsafeProtocols.joined(separator: ", "))
+          let version =
+            recordConfig.version.isEmpty ? L10n.string("Unknown") : recordConfig.version
+          recordEndpointConnection(
+            ServerEndpointConnectionRecord(
+              endpointID: activeEndpoint.id,
+              displayAddress: activeEndpoint.displayAddress,
+              succeeded: true,
+              timestamp: now,
+              redactedMessage: L10n.format("Connected · %@ · %@", version, safetySummary),
+              daemonVersion: recordConfig.version,
+              isPTSafe: recordConfig.isPTSafe
+            ),
+            for: selectedProfile.id
+          )
+        }
       }
       let observedRotation = await client.sessionSyncState.rotationCount
       if !Task.isCancelled, epoch == connectionEpoch, refreshGen == refreshGeneration {
@@ -1491,4 +1513,236 @@ extension AppState {
     }
   }
 
+  private enum IdentitySnapshotUpdateOutcome {
+    case updated
+    case discardedSample
+    case supersededProfileOrRefresh
+  }
+
+  private var serverIdentitySampleCache: ServerIdentitySampleCache {
+    ServerIdentitySampleRegistry.cache(for: self)
+  }
+
+  internal var identitySampleRebuildCountForTesting: Int {
+    serverIdentitySampleCache.rebuildCountForTesting
+  }
+
+  internal var identitySampleReuseCountForTesting: Int {
+    serverIdentitySampleCache.reuseCountForTesting
+  }
+
+  internal var identitySampleStaleDiscardCountForTesting: Int {
+    serverIdentitySampleCache.staleDiscardCountForTesting
+  }
+
+  internal var identitySampleLastBuildWasOnMainThreadForTesting: Bool? {
+    serverIdentitySampleCache.lastBuildWasOnMainThreadForTesting
+  }
+
+  internal var identitySampleBuildHookForTesting: (@Sendable () async -> Void)? {
+    get { serverIdentitySampleCache.buildHookForTesting }
+    set { serverIdentitySampleCache.buildHookForTesting = newValue }
+  }
+
+  private func resolveServerIdentitySnapshot(
+    profileID: UUID,
+    activeEndpointID: UUID,
+    engine: EngineKind,
+    activeConfig: SessionConfig,
+    stats: SessionStats,
+    epoch: Int,
+    refreshGen: UInt64,
+    fleetBrowserRevBeforeApply: UInt64,
+    rowCountBeforeApply: Int,
+    idSetProvenUnchanged: Bool
+  ) async -> IdentitySnapshotUpdateOutcome {
+    let sampleCache = serverIdentitySampleCache
+    let configRevision = endpointConfigRevisionByProfileID[profileID, default: 0]
+    let fleetBrowserRevAfterApply = fleetBrowserRevision
+    let rowCountAfterApply = torrents.count
+
+    if idSetProvenUnchanged,
+      let cached = sampleCache.entry,
+      cached.profileID == profileID,
+      cached.endpointID == activeEndpointID,
+      cached.engine == engine,
+      cached.configRevision == configRevision,
+      cached.epoch == epoch,
+      cached.fleetBrowserRevision == fleetBrowserRevBeforeApply,
+      cached.rowCount == rowCountBeforeApply,
+      rowCountAfterApply == rowCountBeforeApply,
+      let existingIdentity = serverIdentitiesByProfileID[profileID],
+      existingIdentity.engine == engine,
+      existingIdentity.sampleInfoHashes == cached.sampleInfoHashes
+    {
+      sampleCache.reuseCountForTesting += 1
+      sampleCache.entry = CachedServerIdentitySample(
+        profileID: profileID,
+        endpointID: activeEndpointID,
+        engine: engine,
+        configRevision: configRevision,
+        epoch: epoch,
+        fleetBrowserRevision: fleetBrowserRevAfterApply,
+        rowCount: rowCountAfterApply,
+        sampleInfoHashes: cached.sampleInfoHashes
+      )
+      let updatedIdentity = ServerIdentitySnapshot(
+        engine: engine,
+        daemonVersion: activeConfig.version,
+        downloadDir: activeConfig.downloadDir,
+        torrentCount: max(stats.torrentCount, rowCountAfterApply),
+        sampleInfoHashes: cached.sampleInfoHashes
+      )
+      if existingIdentity != updatedIdentity {
+        serverIdentitiesByProfileID[profileID] = updatedIdentity
+      }
+      return .updated
+    }
+
+    if rowCountAfterApply == 0 {
+      sampleCache.latestBuildToken &+= 1
+      let emptyHashes: Set<String> = []
+      sampleCache.entry = CachedServerIdentitySample(
+        profileID: profileID,
+        endpointID: activeEndpointID,
+        engine: engine,
+        configRevision: configRevision,
+        epoch: epoch,
+        fleetBrowserRevision: fleetBrowserRevAfterApply,
+        rowCount: 0,
+        sampleInfoHashes: emptyHashes
+      )
+      serverIdentitiesByProfileID[profileID] = ServerIdentitySnapshot(
+        engine: engine,
+        daemonVersion: activeConfig.version,
+        downloadDir: activeConfig.downloadDir,
+        torrentCount: stats.torrentCount,
+        sampleInfoHashes: emptyHashes
+      )
+      return .updated
+    }
+
+    sampleCache.latestBuildToken &+= 1
+    let buildToken = sampleCache.latestBuildToken
+    sampleCache.rebuildCountForTesting += 1
+    let torrentsSnapshot = torrents
+    let buildHook = sampleCache.buildHookForTesting
+    let computed = await Self.computeServerIdentitySampleOffMainActor(
+      torrents: torrentsSnapshot,
+      hook: buildHook
+    )
+    if sampleCache.latestBuildToken == buildToken {
+      sampleCache.lastBuildWasOnMainThreadForTesting = computed.wasOnMainThread
+    }
+
+    guard !Task.isCancelled,
+      epoch == connectionEpoch,
+      refreshGen == refreshGeneration,
+      selectedProfileID == profileID,
+      selectedProfile.activeEndpoint.id == activeEndpointID,
+      selectedProfile.engine == engine,
+      endpointConfigRevisionByProfileID[profileID, default: 0] == configRevision,
+      let liveConfig = sessionConfig
+    else {
+      sampleCache.staleDiscardCountForTesting += 1
+      return .supersededProfileOrRefresh
+    }
+
+    guard let sampledHashes = computed.sampleInfoHashes,
+      sampleCache.latestBuildToken == buildToken,
+      fleetBrowserRevision == fleetBrowserRevAfterApply,
+      torrents.count == rowCountAfterApply
+    else {
+      sampleCache.staleDiscardCountForTesting += 1
+      return .discardedSample
+    }
+
+    sampleCache.entry = CachedServerIdentitySample(
+      profileID: profileID,
+      endpointID: activeEndpointID,
+      engine: engine,
+      configRevision: configRevision,
+      epoch: epoch,
+      fleetBrowserRevision: fleetBrowserRevAfterApply,
+      rowCount: rowCountAfterApply,
+      sampleInfoHashes: sampledHashes
+    )
+    serverIdentitiesByProfileID[profileID] = ServerIdentitySnapshot(
+      engine: engine,
+      daemonVersion: liveConfig.version,
+      downloadDir: liveConfig.downloadDir,
+      torrentCount: max(stats.torrentCount, rowCountAfterApply),
+      sampleInfoHashes: sampledHashes
+    )
+    return .updated
+  }
+
+  private nonisolated static func computeServerIdentitySampleOffMainActor(
+    torrents: [Torrent],
+    hook: (@Sendable () async -> Void)?
+  ) async -> (sampleInfoHashes: Set<String>?, wasOnMainThread: Bool) {
+    let worker = Task.detached(priority: .utility) { () -> (Set<String>?, Bool) in
+      let isMain = Self.isRunningOnMainThread()
+      if let hook {
+        await hook()
+      }
+      if Task.isCancelled {
+        return (nil, isMain)
+      }
+      let sampled = ServerIdentitySnapshot.sampleCanonicalInfoHashes(
+        from: torrents.lazy.map(\.id)
+      )
+      if Task.isCancelled {
+        return (nil, isMain)
+      }
+      return (sampled, isMain)
+    }
+    return await withTaskCancellationHandler {
+      await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
+  }
+
+  private nonisolated static func isRunningOnMainThread() -> Bool {
+    Thread.isMainThread
+  }
+
+}
+
+private struct CachedServerIdentitySample {
+  let profileID: UUID
+  let endpointID: UUID
+  let engine: EngineKind
+  let configRevision: UInt64
+  let epoch: Int
+  let fleetBrowserRevision: UInt64
+  let rowCount: Int
+  let sampleInfoHashes: Set<String>
+}
+
+@MainActor
+private final class ServerIdentitySampleCache {
+  var entry: CachedServerIdentitySample?
+  var latestBuildToken: UInt64 = 0
+  var rebuildCountForTesting: Int = 0
+  var reuseCountForTesting: Int = 0
+  var staleDiscardCountForTesting: Int = 0
+  var lastBuildWasOnMainThreadForTesting: Bool?
+  var buildHookForTesting: (@Sendable () async -> Void)?
+}
+
+@MainActor
+private enum ServerIdentitySampleRegistry {
+  private static let caches =
+    NSMapTable<AppState, ServerIdentitySampleCache>.weakToStrongObjects()
+
+  static func cache(for appState: AppState) -> ServerIdentitySampleCache {
+    if let existing = caches.object(forKey: appState) {
+      return existing
+    }
+    let created = ServerIdentitySampleCache()
+    caches.setObject(created, forKey: appState)
+    return created
+  }
 }
