@@ -22,6 +22,10 @@ struct ServerEndpointsSection: View {
     profile.activeEndpoint
   }
 
+  private var isHeldAfterRestore: Bool {
+    appState.restoreSafetyHold.isProfileHeld(profile.id)
+  }
+
   private var isProbing: Bool {
     appState.isProbingEndpointsForProfileID.contains(profile.id) || isRetrying
   }
@@ -57,7 +61,16 @@ struct ServerEndpointsSection: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
-          .disabled(isProbing)
+          .disabled(isProbing || isHeldAfterRestore)
+        }
+
+        if isHeldAfterRestore {
+          Label(
+            L10n.string("Paused after restore. Review connection settings before reconnecting."),
+            systemImage: "pause.circle.fill"
+          )
+          .font(.caption)
+          .foregroundStyle(.orange)
         }
 
         Text(
