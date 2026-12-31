@@ -160,6 +160,59 @@ extension AppState {
     )
   }
 
+  private struct BoundRoutedEndpoint: Sendable {
+    let effectiveProfile: ServerProfile
+    let activeEndpoint: ServerEndpoint
+    let connectionToken: String
+    let generation: UInt64
+    let monitorGeneration: UInt64?
+    let sendStoredCredentials: Bool
+
+    func matches(_ other: BoundRoutedEndpoint) -> Bool {
+      activeEndpoint == other.activeEndpoint
+        && sendStoredCredentials == other.sendStoredCredentials
+        && connectionToken == other.connectionToken
+        && generation == other.generation
+        && monitorGeneration == other.monitorGeneration
+        && effectiveProfile.matchesConnection(of: other.effectiveProfile)
+    }
+  }
+
+  private func resolveBoundRoutedEndpoint(for profile: ServerProfile) -> BoundRoutedEndpoint? {
+    guard let fleetBinding = resolvedFleetServerBinding(for: profile) else {
+      return nil
+    }
+    let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+      for: profile,
+      to: fleetBinding.activeEndpoint
+    )
+    return BoundRoutedEndpoint(
+      effectiveProfile: fleetBinding.effectiveProfile,
+      activeEndpoint: fleetBinding.activeEndpoint,
+      connectionToken: fleetBinding.connectionToken,
+      generation: fleetBinding.generation,
+      monitorGeneration: fleetBinding.monitorGeneration,
+      sendStoredCredentials: sendCredentials
+    )
+  }
+
+  private func verifyLiveMonitorBinding(
+    _ routedBinding: BoundRoutedEndpoint,
+    rawProfile: ServerProfile
+  ) async -> Bool {
+    guard let expectedMonitorGen = routedBinding.monitorGeneration,
+      expectedMonitorGen > 0
+    else {
+      return true
+    }
+    guard let monitorBinding = await fleetMonitor.activeEndpointBinding(for: rawProfile.id) else {
+      return false
+    }
+    return monitorBinding.profile.matchesEndpointConfiguration(of: rawProfile)
+      && monitorBinding.endpoint == routedBinding.activeEndpoint
+      && monitorBinding.generation == expectedMonitorGen
+  }
+
   /// Queries free disk space on `targetProfile` without switching the globally selected server.
   func getFreeSpace(for targetProfile: ServerProfile, path: String) async throws -> FreeSpaceResult
   {
@@ -171,14 +224,49 @@ extension AppState {
     else {
       throw CancellationError()
     }
-    let isolatedClient = makeBackend(for: targetProfile)
+    guard let liveTarget = profilesByID[targetProfile.id] else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard let routedBinding = resolveBoundRoutedEndpoint(for: liveTarget),
+      await verifyLiveMonitorBinding(routedBinding, rawProfile: liveTarget)
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let isolatedClient = makeBackend(for: routedBinding.effectiveProfile)
     let snapshot = await isolatedClient.profileSnapshot
+    guard snapshot.profile.id == routedBinding.effectiveProfile.id,
+      snapshot.profile.matchesConnection(of: routedBinding.effectiveProfile),
+      let afterTarget = profilesByID[liveTarget.id],
+      !restoreSafetyHold.isProfileHeld(afterTarget.id),
+      serverCredentialFailures[afterTarget.id] == nil,
+      let afterBinding = resolveBoundRoutedEndpoint(for: afterTarget),
+      routedBinding.matches(afterBinding),
+      await verifyLiveMonitorBinding(routedBinding, rawProfile: afterTarget)
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
     let binding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(isolatedClient)),
       expectedProfileID: snapshot.profile.id,
       expectedEpoch: snapshot.epoch
     )
-    return try await Self.runBound(binding: binding, client: isolatedClient) { backend in
+    let check: @Sendable () async -> Bool = { @MainActor [weak self] in
+      guard let self, !Task.isCancelled else { return false }
+      guard !self.restoreSafetyHold.isProfileHeld(liveTarget.id),
+        self.serverCredentialFailures[liveTarget.id] == nil,
+        let currentTarget = self.profilesByID[liveTarget.id],
+        let currentBinding = self.resolveBoundRoutedEndpoint(for: currentTarget),
+        routedBinding.matches(currentBinding)
+      else {
+        return false
+      }
+      return await self.verifyLiveMonitorBinding(routedBinding, rawProfile: currentTarget)
+    }
+    return try await Self.runBound(
+      binding: binding,
+      client: isolatedClient,
+      canSubmit: check
+    ) { backend in
       try await backend.getFreeSpace(path: path)
     }
   }
@@ -280,9 +368,51 @@ extension AppState {
       )
     }
 
-    // Routed to a non-selected server: use an isolated backend bound to that target revision.
-    let isolatedClient = makeBackend(for: liveProfile)
+    // Routed to a non-selected server: bind an isolated backend to the active endpoint and policy.
+    guard let initialRoutedBinding = resolveBoundRoutedEndpoint(for: liveProfile),
+      await verifyLiveMonitorBinding(initialRoutedBinding, rawProfile: liveProfile)
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let matchesCurrentRoutedTarget: @MainActor () -> Bool = { [weak self] in
+      guard let self,
+        let currentLive = self.profilesByID[plan.binding.serverID],
+        plan.binding.matches(liveProfile: currentLive),
+        !self.restoreSafetyHold.isProfileHeld(currentLive.id),
+        self.serverCredentialFailures[currentLive.id] == nil,
+        let currentRoutedBinding = self.resolveBoundRoutedEndpoint(for: currentLive),
+        initialRoutedBinding.matches(currentRoutedBinding)
+      else {
+        return false
+      }
+      return true
+    }
+    let matchesLiveRoutedTarget: @MainActor () async -> Bool = { [weak self] in
+      guard let self,
+        matchesCurrentRoutedTarget(),
+        let currentLive = self.profilesByID[plan.binding.serverID]
+      else {
+        return false
+      }
+      return await self.verifyLiveMonitorBinding(initialRoutedBinding, rawProfile: currentLive)
+    }
+    func makeIsolatedBoundGuard(_ inner: TorrentAddCheck?) -> TorrentAddCheck {
+      { @MainActor in
+        guard !Task.isCancelled, isCurrent(), await matchesLiveRoutedTarget() else { return false }
+        return await inner?() ?? true
+      }
+    }
+    let isolatedSafetyCheck = makeIsolatedBoundGuard(canEnforceSafety)
+    let isolatedCheck = makeIsolatedBoundGuard(canSubmit)
+
+    let isolatedClient = makeBackend(for: initialRoutedBinding.effectiveProfile)
     let snapshot = await isolatedClient.profileSnapshot
+    guard snapshot.profile.id == initialRoutedBinding.effectiveProfile.id,
+      snapshot.profile.matchesConnection(of: initialRoutedBinding.effectiveProfile),
+      await matchesLiveRoutedTarget()
+    else {
+      throw TransmissionRPCError.profileChanged
+    }
     let rpcBinding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(isolatedClient)),
       expectedProfileID: snapshot.profile.id,
@@ -310,7 +440,7 @@ extension AppState {
 
     let requestedLabels = TorrentLabelUtility.normalizeList(plan.labels)
     let ptSafeRequired = !plan.paused && ptSafeModeEnabled
-    let enforcementCheck = canEnforceSafety == nil ? boundCheck : boundSafetyCheck
+    let enforcementCheck = canEnforceSafety == nil ? isolatedCheck : isolatedSafetyCheck
     let targetSession: SessionConfig?
     if ptSafeRequired {
       let verified = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
@@ -326,7 +456,7 @@ extension AppState {
     } else if liveProfile.engine == .transmission && !requestedLabels.isEmpty {
       targetSession = try await Self.runBound(binding: rpcBinding, client: isolatedClient) {
         backend in
-        try await BackendProfileBinding.withSubmissionCheck(boundCheck) {
+        try await BackendProfileBinding.withSubmissionCheck(isolatedCheck) {
           try await backend.getSession()
         }
       }
@@ -334,16 +464,17 @@ extension AppState {
       targetSession = nil
     }
 
-    guard isCurrent(),
-      let latestLive = profilesByID[plan.binding.serverID],
-      plan.binding.matches(liveProfile: latestLive),
-      !restoreSafetyHold.isProfileHeld(latestLive.id),
-      serverCredentialFailures[latestLive.id] == nil
-    else {
+    guard isCurrent(), await matchesLiveRoutedTarget() else {
       throw TransmissionRPCError.profileChanged
     }
-    guard await boundCheck() else {
+    guard await isolatedCheck() else {
       throw CancellationError()
+    }
+    guard isCurrent(),
+      await matchesLiveRoutedTarget(),
+      let confirmedLive = profilesByID[plan.binding.serverID]
+    else {
+      throw TransmissionRPCError.profileChanged
     }
 
     let verifiedPTSafe = targetSession?.isPTSafe == true
@@ -353,7 +484,7 @@ extension AppState {
 
     let blockedByPTSafe = SafetyCheckLatch()
     let submissionCheck: TorrentAddCheck = { @MainActor [weak self] in
-      guard await boundCheck() else { return false }
+      guard await isolatedCheck() else { return false }
       guard let self else { return false }
       if !plan.paused, self.ptSafeModeEnabled, !verifiedPTSafe {
         blockedByPTSafe.markRejected()
@@ -399,7 +530,7 @@ extension AppState {
     )
     guard
       let batchRecord = recordBatchIntent(
-        profile: latestLive,
+        profile: confirmedLive,
         kind: .importTorrent,
         items: [intentItem]
       )
@@ -478,7 +609,17 @@ extension AppState {
       )
     } else if !pendingLabels.isEmpty {
       do {
-        try await Self.runBound(binding: rpcBinding, client: isolatedClient) { backend in
+        let postAddLabelCheck: TorrentAddCheck = { @MainActor in
+          guard !Task.isCancelled, isCurrent(), await matchesLiveRoutedTarget() else {
+            return false
+          }
+          return true
+        }
+        try await Self.runBound(
+          binding: rpcBinding,
+          client: isolatedClient,
+          canSubmit: postAddLabelCheck
+        ) { backend in
           try await backend.setTorrentLabels(ids: [result.id], labels: pendingLabels)
         }
         showNotice(L10n.format("Added %@ to %@", displayName, serverName), style: .success)
