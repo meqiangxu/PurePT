@@ -68664,6 +68664,94 @@
           }
         }
       }
+    },
+    "Only %lld of %lld sampled torrent(s) match, and both the download directory and daemon version differ. Confirm before switching.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only %lld of %lld sampled torrent(s) match, and both the download directory and daemon version differ. Confirm before switching."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo coinciden %lld de %lld torrent(s) de muestra, y tanto el directorio de descargas como la versión del demonio difieren. Confirma antes de cambiar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "抽样的 %lld/%lld 个种子匹配，且下载目录与服务端版本均不同。请确认后再切换。"
+          }
+        }
+      }
+    },
+    "Only %lld of %lld sampled torrent(s) match, and the download directory differs. Confirm before switching.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only %lld of %lld sampled torrent(s) match, and the download directory differs. Confirm before switching."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo coinciden %lld de %lld torrent(s) de muestra, y el directorio de descargas difiere. Confirma antes de cambiar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "抽样的 %lld/%lld 个种子匹配，且下载目录不同。请确认后再切换。"
+          }
+        }
+      }
+    },
+    "Only %lld of %lld sampled torrent(s) match, and the daemon version differs. Confirm before switching.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only %lld of %lld sampled torrent(s) match, and the daemon version differs. Confirm before switching."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo coinciden %lld de %lld torrent(s) de muestra, y la versión del demonio difiere. Confirma antes de cambiar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "抽样的 %lld/%lld 个种子匹配，且服务端版本不同。请确认后再切换。"
+          }
+        }
+      }
+    },
+    "Only %lld of %lld sampled torrent(s) match the previously connected server. Confirm before switching.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only %lld of %lld sampled torrent(s) match the previously connected server. Confirm before switching."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo coinciden %lld de %lld torrent(s) de muestra con el servidor conectado anteriormente. Confirma antes de cambiar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅 %lld/%lld 个抽样种子与之前连接的服务器匹配。请确认后再切换。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

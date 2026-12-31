@@ -1230,6 +1230,231 @@ struct ServerEndpointAndFailoverTests {
     }
     #expect(await transportC.requests().count == 1)
   }
+
+  private static func hexHash(prefix: String, index: Int) -> String {
+    let suffix = String(format: "%02x", index)
+    return String(repeating: prefix, count: 38) + suffix
+  }
+
+  @Test("Sparse overlap with contradictory metadata or disjoint hashes is uncertain")
+  func sparseOverlapReturnsUncertain() {
+    let shared = Self.hexHash(prefix: "0", index: 0)
+    let firstDistinct = (1...31).map { Self.hexHash(prefix: "a", index: $0) }
+    let secondDistinct = (1...31).map { Self.hexHash(prefix: "b", index: $0) }
+
+    let baseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-primary",
+      torrentCount: 32,
+      sampleInfoHashes: Set([shared] + firstDistinct)
+    )
+    let bothDiffer = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.1.0",
+      downloadDir: "/downloads-secondary",
+      torrentCount: 32,
+      sampleInfoHashes: Set([shared] + secondDistinct)
+    )
+    guard
+      case .uncertain(let bothReason) = ServerIdentityVerifier.compare(
+        baseline: baseline,
+        candidate: bothDiffer
+      )
+    else {
+      Issue.record("Expected .uncertain for 1/32 overlap with differing dir and version")
+      return
+    }
+    #expect(bothReason.contains("1"))
+    #expect(bothReason.contains("32"))
+
+    let dirDiffersOnly = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-secondary",
+      torrentCount: 32,
+      sampleInfoHashes: Set([shared] + secondDistinct)
+    )
+    guard
+      case .uncertain = ServerIdentityVerifier.compare(
+        baseline: baseline,
+        candidate: dirDiffersOnly
+      )
+    else {
+      Issue.record("Expected .uncertain for 1/32 overlap with differing download directory")
+      return
+    }
+
+    let versionDiffersOnly = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.1.0",
+      downloadDir: "/downloads-primary",
+      torrentCount: 32,
+      sampleInfoHashes: Set([shared] + secondDistinct)
+    )
+    guard
+      case .uncertain = ServerIdentityVerifier.compare(
+        baseline: baseline,
+        candidate: versionDiffersOnly
+      )
+    else {
+      Issue.record("Expected .uncertain for 1/32 overlap with differing daemon version")
+      return
+    }
+
+    let metadataMatchesButDisjoint = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-primary",
+      torrentCount: 32,
+      sampleInfoHashes: Set([shared] + secondDistinct)
+    )
+    guard
+      case .uncertain = ServerIdentityVerifier.compare(
+        baseline: baseline,
+        candidate: metadataMatchesButDisjoint
+      )
+    else {
+      Issue.record("Expected .uncertain for 1/32 overlap with 31 disjoint hashes on each side")
+      return
+    }
+
+    // Small two-torrent daemons sharing one hash with contradictory metadata also need review.
+    let smallBaseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-a",
+      torrentCount: 2,
+      sampleInfoHashes: [shared, Self.hexHash(prefix: "c", index: 1)]
+    )
+    let smallCandidate = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.1.0",
+      downloadDir: "/downloads-b",
+      torrentCount: 2,
+      sampleInfoHashes: [shared, Self.hexHash(prefix: "d", index: 1)]
+    )
+    guard
+      case .uncertain = ServerIdentityVerifier.compare(
+        baseline: smallBaseline,
+        candidate: smallCandidate
+      )
+    else {
+      Issue.record("Expected .uncertain for 1/2 overlap with contradictory metadata")
+      return
+    }
+
+    // Strict 1/32 subset with contradictory metadata also requires confirmation.
+    let singleBaseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-a",
+      torrentCount: 1,
+      sampleInfoHashes: [shared]
+    )
+    guard
+      case .uncertain = ServerIdentityVerifier.compare(
+        baseline: singleBaseline,
+        candidate: bothDiffer
+      )
+    else {
+      Issue.record("Expected .uncertain for 1/32 subset with contradictory metadata")
+      return
+    }
+
+    // Disjoint hashes remain .mismatch.
+    let disjointCandidate = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-primary",
+      torrentCount: 31,
+      sampleInfoHashes: Set(secondDistinct)
+    )
+    guard
+      case .mismatch(_, let mismatchOverlap) = ServerIdentityVerifier.compare(
+        baseline: baseline,
+        candidate: disjointCandidate
+      )
+    else {
+      Issue.record("Expected .mismatch for disjoint torrent sets")
+      return
+    }
+    #expect(mismatchOverlap == 0)
+  }
+
+  @Test("Consistent snapshots continue to match automatically across upgrades and growth")
+  func consistentSnapshotsMatch() {
+    let shared = Self.hexHash(prefix: "0", index: 0)
+    let hashes = (1...31).map { Self.hexHash(prefix: "a", index: $0) }
+    let fullSet = Set([shared] + hashes)
+
+    let baseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads",
+      torrentCount: 32,
+      sampleInfoHashes: fullSet
+    )
+    let upgradedSameSet = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.1.0",
+      downloadDir: "/srv/downloads",
+      torrentCount: 32,
+      sampleInfoHashes: fullSet
+    )
+    #expect(
+      ServerIdentityVerifier.compare(baseline: baseline, candidate: upgradedSameSet)
+        == .match(overlapCount: 32)
+    )
+
+    let churnedSet = Set(
+      [shared] + Array(hashes.prefix(27)) + (1...4).map { Self.hexHash(prefix: "e", index: $0) }
+    )
+    let highOverlapUpgraded = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.1.0",
+      downloadDir: "/srv/downloads",
+      torrentCount: 32,
+      sampleInfoHashes: churnedSet
+    )
+    #expect(
+      ServerIdentityVerifier.compare(baseline: baseline, candidate: highOverlapUpgraded)
+        == .match(overlapCount: 28)
+    )
+
+    // Same single torrent stays .match across version/path changes.
+    let singleBaseline = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-a",
+      torrentCount: 1,
+      sampleInfoHashes: [shared]
+    )
+    let singleUpgraded = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.1.0",
+      downloadDir: "/downloads-b",
+      torrentCount: 1,
+      sampleInfoHashes: [shared]
+    )
+    #expect(
+      ServerIdentityVerifier.compare(baseline: singleBaseline, candidate: singleUpgraded)
+        == .match(overlapCount: 1)
+    )
+
+    // Same daemon growing from 1 to 32 torrents with consistent metadata stays .match.
+    let grownSameMeta = ServerIdentitySnapshot(
+      engine: .transmission,
+      daemonVersion: "4.0.6",
+      downloadDir: "/downloads-a",
+      torrentCount: 32,
+      sampleInfoHashes: Set([shared] + hashes)
+    )
+    #expect(
+      ServerIdentityVerifier.compare(baseline: singleBaseline, candidate: grownSameMeta)
+        == .match(overlapCount: 1)
+    )
+  }
 }
 
 private actor LiveProfileBox {
