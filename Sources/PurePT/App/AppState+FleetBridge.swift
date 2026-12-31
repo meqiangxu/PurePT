@@ -114,6 +114,7 @@ extension AppState {
       minAcceptedFleetGenerationByProfileID.removeValue(forKey: staleID)
       pendingFleetResetProfileIDs.remove(staleID)
       lastAppliedFleetSequenceByProfileID.removeValue(forKey: staleID)
+      fleetBridge.fleetUpdateStamps.withLock { _ = $0.removeValue(forKey: staleID) }
       invalidateFleetBatchPreviewIfNeeded(for: staleID)
     }
 
@@ -1001,11 +1002,13 @@ extension AppState {
     if shouldConfigureCallback {
       hasConfiguredFleetMonitorCallback = true
     }
+    let stampLock = fleetBridge.fleetUpdateStamps
     enqueueFleetControl { [weak self] monitor in
       if shouldConfigureCallback {
         await monitor.setOnSnapshotUpdate { [weak self] update in
+          let emissionStamp = stampLock.withLock { $0[update.snapshot.id] ?? 0 }
           Task { @MainActor [weak self] in
-            self?.applyBackgroundFleetSnapshotUpdate(update)
+            self?.applyBackgroundFleetSnapshotUpdate(update, expectedStamp: emissionStamp)
           }
         }
       }
@@ -1029,12 +1032,45 @@ extension AppState {
     return await fleetMonitor.cachedSnapshots()
   }
 
-  internal func applyBackgroundFleetSnapshotUpdateForTesting(_ update: FleetSnapshotUpdate) {
-    applyBackgroundFleetSnapshotUpdate(update)
+  func currentFleetUpdateStamp(for profileID: UUID) -> UInt64 {
+    fleetBridge.fleetUpdateStamps.withLock { $0[profileID] ?? 0 }
   }
 
-  func applyBackgroundFleetSnapshotUpdate(_ update: FleetSnapshotUpdate) {
+  func invalidateBackgroundFleetState(for profileID: UUID) {
+    fleetBridge.fleetUpdateStamps.withLock { stamps in
+      let next = (stamps[profileID] ?? 0) &+ 1
+      stamps[profileID] = next == 0 ? 1 : next
+    }
+    let highestSeen = max(
+      lastAppliedFleetGenerationByProfileID[profileID] ?? 0,
+      fleetBridge.backgroundFleetMonitorGenerations[profileID] ?? 0
+    )
+    let floor = max(
+      minAcceptedFleetGenerationByProfileID[profileID] ?? 0,
+      highestSeen &+ 1
+    )
+    minAcceptedFleetGenerationByProfileID[profileID] = floor
+    fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profileID)
+    fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: profileID)
+    pendingFleetResetProfileIDs.insert(profileID)
+    backgroundFleetSnapshots.removeValue(forKey: profileID)
+  }
+
+  internal func applyBackgroundFleetSnapshotUpdateForTesting(
+    _ update: FleetSnapshotUpdate,
+    expectedStamp: UInt64? = nil
+  ) {
+    applyBackgroundFleetSnapshotUpdate(update, expectedStamp: expectedStamp)
+  }
+
+  func applyBackgroundFleetSnapshotUpdate(
+    _ update: FleetSnapshotUpdate,
+    expectedStamp: UInt64? = nil
+  ) {
     let profileID = update.snapshot.id
+    if let expectedStamp, expectedStamp != currentFleetUpdateStamp(for: profileID) {
+      return
+    }
     guard isFleetProfileEligible(profileID), profileID != selectedProfileID,
       let profile = profiles.first(where: { $0.id == profileID }),
       profile.fleetMonitoringEnabled

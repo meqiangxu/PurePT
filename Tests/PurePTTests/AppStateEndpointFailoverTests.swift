@@ -70,6 +70,13 @@ private actor MockAppEndpointTransport: RPCTransport {
   func recordedAuthenticatedHosts() -> [String] {
     authHostsHit
   }
+
+  func resetRecords() {
+    addAttempts = 0
+    hostsHit.removeAll()
+    methodsHit.removeAll()
+    authHostsHit.removeAll()
+  }
 }
 
 private func appSessionJSON(
@@ -1946,6 +1953,843 @@ struct AppStateEndpointFailoverTests {
     #expect(outcome == .switched)
     #expect(appState.pendingEndpointConfirmation(for: profile.id) == nil)
     #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+  }
+
+  @Test(
+    "Routed add to non-selected failed-over profile targets VPN and omits credentials (#539)",
+    arguments: [false, true])
+  func routedAddAfterSelectionChangeUsesActiveVPNEndpoint(
+    allowStoredCredentials: Bool
+  ) async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue539-routed-vpn-\(allowStoredCredentials)"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "a", count: 40)
+    let addedHash = "0123456789abcdef0123456789abcdef01234567"
+    let lanUp = AppBoolState(true)
+    let lanHost = "lan-539.example.local"
+    let vpnHost = "100.64.5.39"
+    let serverBHost = "server-b-539.example.local"
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let method = json["method"] as? String
+      {
+        if method == "torrent-add" {
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "torrent-added": [
+                "id": 99,
+                "name": "VPN Routed Release",
+                "hashString": addedHash,
+              ]
+            ],
+          ]
+          let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "vpn-sid"],
+            body: data
+          )
+        }
+        if method == "free-space" {
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "path": "/downloads",
+              "size-bytes": 987_654_321,
+            ],
+          ]
+          let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "vpn-sid"],
+            body: data
+          )
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      if host == serverBHost {
+        return appTransmissionStep(for: request, sessionID: "b-sid", hashes: [])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in }
+    appState.ptSafeModeEnabled = true
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: allowStoredCredentials
+    )
+    let profileA = ServerProfile(
+      id: UUID(uuidString: "53900000-0000-0000-0000-00000000000a") ?? UUID(),
+      name: "NAS A",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      downloadDirPresets: ["/downloads"],
+      alternativeEndpoints: [vpnAlt]
+    )
+    let profileB = ServerProfile(
+      id: UUID(uuidString: "53900000-0000-0000-0000-00000000000b") ?? UUID(),
+      name: "NAS B",
+      host: serverBHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      downloadDirPresets: ["/downloads-b"]
+    )
+    appState.profiles = [profileA, profileB]
+    appState.selectedProfileID = profileA.id
+
+    // Connect A on LAN, then fail A over to VPN.
+    let connected = await appState.performRefresh(
+      forceSessionFetch: true,
+      forceFullSync: true,
+      isManual: true
+    )
+    #expect(connected)
+    await lanUp.set(false)
+    let outcome = await appState.runActiveServerFailover(
+      from: profileA,
+      currentEndpoint: profileA.primaryEndpoint,
+      epoch: appState.connectionEpoch,
+      refreshGen: appState.refreshGeneration
+    )
+    await appState.profileSwitchTask?.value
+    #expect(outcome == .switched)
+    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+
+    // Switch active selection A -> B, leaving A failed over to VPN.
+    appState.selectProfile(profileB.id)
+    await appState.profileSwitchTask?.value
+    #expect(appState.selectedProfileID == profileB.id)
+    #expect(appState.profilesByID[profileA.id]?.activeEndpointID == vpnAlt.id)
+
+    var trackerProfile = TrackerProfile(
+      id: UUID(uuidString: "53900000-0000-0000-0000-00000000000c") ?? UUID(),
+      displayName: "Site A",
+      hostRules: [TrackerHostRule(host: "tracker.sitea.example")],
+      labels: []
+    )
+    trackerProfile = TrackerProfileEditorPolicy.selectServer(profileA.id, in: trackerProfile)
+    trackerProfile = TrackerProfileEditorPolicy.selectDirectoryPreset(
+      "/downloads",
+      in: trackerProfile
+    )
+    _ = try appState.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: trackerProfile, labelsText: "")
+    ).get()
+
+    await transport.resetRecords()
+
+    let space = try await appState.getFreeSpace(for: profileA, path: "/downloads")
+    #expect(space.sizeBytes == 987_654_321)
+    let spaceHosts = await transport.recordedHosts()
+    let spaceAuthHosts = await transport.recordedAuthenticatedHosts()
+    #expect(!spaceHosts.contains(lanHost))
+    #expect(spaceHosts.contains(vpnHost))
+    #expect(!spaceAuthHosts.contains(lanHost))
+    if allowStoredCredentials {
+      #expect(spaceAuthHosts.contains(vpnHost))
+    } else {
+      #expect(spaceAuthHosts.isEmpty)
+    }
+
+    await transport.resetRecords()
+
+    let decision = appState.resolveImportRouting(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.sitea.example"]
+    )
+    let plan = try #require(decision.plan)
+    #expect(plan.targetServer.id == profileA.id)
+    #expect(plan.routesAwayFromFallbackServer)
+
+    let result = try await appState.addTorrentRouted(
+      plan: plan,
+      filenameOrMagnet:
+        "magnet:?xt=urn:btih:\(addedHash)&tr=https%3A%2F%2Ftracker.sitea.example%2Fannounce",
+      refreshAfterAdd: false,
+      showSafetyWarning: false
+    )
+    #expect(result.name == "VPN Routed Release")
+
+    let hosts = await transport.recordedHosts()
+    let vpnMethods = await transport.recordedMethods(for: vpnHost)
+    let authHosts = await transport.recordedAuthenticatedHosts()
+
+    #expect(hosts.contains(vpnHost))
+    #expect(!hosts.contains(lanHost))
+    #expect(vpnMethods.contains("session-get"))
+    #expect(vpnMethods.contains("torrent-add"))
+    #expect(await transport.recordedAddAttempts() == 1)
+    #expect(!authHosts.contains(lanHost))
+    if allowStoredCredentials {
+      #expect(authHosts.contains(vpnHost))
+    } else {
+      #expect(authHosts.isEmpty)
+    }
+
+    let expectedBinding = profileA.profile(
+      using: vpnAlt,
+      includeStoredCredentials: allowStoredCredentials
+    )
+    #expect(appState.batchOperationRecords.first?.matchesServerBinding(expectedBinding) == true)
+    #expect(appState.batchOperationRecords.first?.matchesServerBinding(profileA) == false)
+  }
+
+  @Test("Routed add aborts before dispatch when active endpoint reverts mid-flight (#539)")
+  func routedAddAbortsWhenActiveEndpointRevertsMidFlight() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue539-midflight-revert"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let addedHash = "fedcba9876543210fedcba9876543210fedcba98"
+    let lanHost = "lan-revert.example.local"
+    let vpnHost = "100.64.5.40"
+    let serverBHost = "server-b-revert.example.local"
+    let revertedOnce = AppBoolState(false)
+    let onSessionGet = AppSessionHook()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        (json["method"] as? String) == "session-get",
+        host == vpnHost,
+        !(await revertedOnce.get())
+      {
+        await revertedOnce.set(true)
+        await onSessionGet.fire()
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [])
+      }
+      if host == serverBHost {
+        return appTransmissionStep(for: request, sessionID: "b-sid", hashes: [])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: false
+    )
+    let profileA = ServerProfile(
+      id: UUID(uuidString: "53900000-0000-0000-0000-0000000000aa") ?? UUID(),
+      name: "NAS A",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      downloadDirPresets: ["/downloads"],
+      alternativeEndpoints: [vpnAlt],
+      activeEndpointID: vpnAlt.id
+    )
+    let profileB = ServerProfile(
+      id: UUID(uuidString: "53900000-0000-0000-0000-0000000000bb") ?? UUID(),
+      name: "NAS B",
+      host: serverBHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      downloadDirPresets: ["/downloads-b"]
+    )
+    appState.profiles = [profileA, profileB]
+    appState.selectedProfileID = profileB.id
+
+    await onSessionGet.set { @MainActor [weak appState] in
+      appState?.profiles[0].activeEndpointID = nil
+    }
+
+    var trackerProfile = TrackerProfile(
+      id: UUID(uuidString: "53900000-0000-0000-0000-0000000000cc") ?? UUID(),
+      displayName: "Site A",
+      hostRules: [TrackerHostRule(host: "tracker.sitea.example")],
+      labels: []
+    )
+    trackerProfile = TrackerProfileEditorPolicy.selectServer(profileA.id, in: trackerProfile)
+    trackerProfile = TrackerProfileEditorPolicy.selectDirectoryPreset(
+      "/downloads",
+      in: trackerProfile
+    )
+    _ = try appState.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: trackerProfile, labelsText: "")
+    ).get()
+
+    let decision = appState.resolveImportRouting(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.sitea.example"]
+    )
+    let plan = try #require(decision.plan)
+
+    var aborted = false
+    do {
+      _ = try await appState.addTorrentRouted(
+        plan: plan,
+        filenameOrMagnet:
+          "magnet:?xt=urn:btih:\(addedHash)&tr=https%3A%2F%2Ftracker.sitea.example%2Fannounce",
+        refreshAfterAdd: false,
+        showSafetyWarning: false
+      )
+    } catch is CancellationError {
+      aborted = true
+    } catch TransmissionRPCError.profileChanged {
+      aborted = true
+    }
+
+    #expect(aborted)
+    #expect(await transport.recordedAddAttempts() == 0)
+    #expect(!(await transport.recordedHosts()).contains(lanHost))
+    #expect(await transport.recordedAuthenticatedHosts().isEmpty)
+  }
+
+  @Test(
+    "Stale queued LAN Fleet update cannot override VPN after B -> A (failover) -> B (#539)",
+    arguments: [false, true])
+  func routedAddAndFreeSpaceRejectStaleLANUpdateAfterFailoverRoundTrip(
+    useUnappliedFirstGenerationStamp: Bool
+  ) async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue539-fleet-stale-lan-\(useUnappliedFirstGenerationStamp)"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let sharedHash = String(repeating: "c", count: 40)
+    let addedHash = "11223344556677889900aabbccddeeff00112233"
+    let lanHost = "lan-fleet-539.example.local"
+    let vpnHost = "100.64.5.41"
+    let serverBHost = "server-b-fleet-539.example.local"
+    let lanUp = AppBoolState(true)
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let method = json["method"] as? String
+      {
+        if method == "torrent-add" {
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "torrent-added": [
+                "id": 101,
+                "name": "Monitored VPN Release",
+                "hashString": addedHash,
+              ]
+            ],
+          ]
+          let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "vpn-sid"],
+            body: data
+          )
+        }
+        if method == "free-space" {
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "path": "/downloads",
+              "size-bytes": 444_555_666,
+            ],
+          ]
+          let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "vpn-sid"],
+            body: data
+          )
+        }
+      }
+      if host == lanHost {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan-sid", hashes: [sharedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [sharedHash])
+      }
+      if host == serverBHost {
+        return appTransmissionStep(for: request, sessionID: "b-sid", hashes: [])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in }
+    appState.ptSafeModeEnabled = true
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: false
+    )
+    let profileA = ServerProfile(
+      id: UUID(uuidString: "53910000-0000-0000-0000-00000000000a") ?? UUID(),
+      name: "Monitored NAS A",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      downloadDirPresets: ["/downloads"],
+      fleetMonitoringEnabled: true,
+      alternativeEndpoints: [vpnAlt]
+    )
+    let profileB = ServerProfile(
+      id: UUID(uuidString: "53910000-0000-0000-0000-00000000000b") ?? UUID(),
+      name: "NAS B",
+      host: serverBHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      downloadDirPresets: ["/downloads-b"]
+    )
+    appState.profiles = [profileA, profileB]
+    appState.selectedProfileID = profileB.id
+
+    let preSwitchStamp = appState.currentFleetUpdateStamp(for: profileA.id)
+    let lanSnap = FleetServerSnapshot(
+      id: profileA.id,
+      profileName: profileA.name,
+      displayAddress: profileA.displayAddress,
+      isSelected: false,
+      isMonitoringEnabled: true,
+      health: .healthy,
+      isConnected: true,
+      downloadSpeed: 10,
+      uploadSpeed: 0,
+      activeTorrentCount: 1,
+      totalTorrentCount: 1,
+      errorTorrentCount: 0,
+      isPTSafe: true,
+      lastUpdatedAt: Date(),
+      connectionGeneration: 1
+    )
+    if !useUnappliedFirstGenerationStamp {
+      appState.applyBackgroundFleetSnapshotUpdateForTesting(
+        FleetSnapshotUpdate(
+          sequence: 1,
+          connectionToken: profileA.fleetConnectionToken,
+          connectionGeneration: 1,
+          snapshot: lanSnap,
+          activeEndpoint: profileA.primaryEndpoint
+        ),
+        expectedStamp: preSwitchStamp
+      )
+      #expect(appState.fleetBridge.backgroundFleetActiveEndpoints[profileA.id] != nil)
+    }
+
+    // B -> A (connect on LAN, fail over to VPN) -> B.
+    appState.selectProfile(profileA.id)
+    await appState.profileSwitchTask?.value
+    let connected = await appState.performRefresh(
+      forceSessionFetch: true,
+      forceFullSync: true,
+      isManual: true
+    )
+    #expect(connected)
+    await lanUp.set(false)
+    let outcome = await appState.runActiveServerFailover(
+      from: profileA,
+      currentEndpoint: profileA.primaryEndpoint,
+      epoch: appState.connectionEpoch,
+      refreshGen: appState.refreshGeneration
+    )
+    await appState.profileSwitchTask?.value
+    #expect(outcome == .switched)
+    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+
+    appState.selectProfile(profileB.id)
+    await appState.profileSwitchTask?.value
+    #expect(appState.selectedProfileID == profileB.id)
+
+    // Deliver the stale queued LAN update emitted while B was originally selected.
+    appState.applyBackgroundFleetSnapshotUpdateForTesting(
+      FleetSnapshotUpdate(
+        sequence: 2,
+        connectionToken: profileA.fleetConnectionToken,
+        connectionGeneration: 1,
+        snapshot: lanSnap,
+        activeEndpoint: profileA.primaryEndpoint
+      ),
+      expectedStamp: preSwitchStamp
+    )
+    #expect(appState.fleetBridge.backgroundFleetActiveEndpoints[profileA.id] == nil)
+
+    var trackerProfile = TrackerProfile(
+      id: UUID(uuidString: "53910000-0000-0000-0000-00000000000c") ?? UUID(),
+      displayName: "Site A",
+      hostRules: [TrackerHostRule(host: "tracker.sitea.example")],
+      labels: []
+    )
+    trackerProfile = TrackerProfileEditorPolicy.selectServer(profileA.id, in: trackerProfile)
+    trackerProfile = TrackerProfileEditorPolicy.selectDirectoryPreset(
+      "/downloads",
+      in: trackerProfile
+    )
+    _ = try appState.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: trackerProfile, labelsText: "")
+    ).get()
+
+    await transport.resetRecords()
+
+    let space = try await appState.getFreeSpace(for: profileA, path: "/downloads")
+    #expect(space.sizeBytes == 444_555_666)
+    let spaceHosts = await transport.recordedHosts()
+    #expect(spaceHosts.contains(vpnHost))
+    #expect(!spaceHosts.contains(lanHost))
+    #expect(await transport.recordedAuthenticatedHosts().isEmpty)
+
+    await transport.resetRecords()
+
+    let decision = appState.resolveImportRouting(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.sitea.example"]
+    )
+    let plan = try #require(decision.plan)
+    let result = try await appState.addTorrentRouted(
+      plan: plan,
+      filenameOrMagnet:
+        "magnet:?xt=urn:btih:\(addedHash)&tr=https%3A%2F%2Ftracker.sitea.example%2Fannounce",
+      refreshAfterAdd: false,
+      showSafetyWarning: false
+    )
+    #expect(result.name == "Monitored VPN Release")
+
+    let hosts = await transport.recordedHosts()
+    #expect(hosts.contains(vpnHost))
+    #expect(!hosts.contains(lanHost))
+    #expect(await transport.recordedAddAttempts() == 1)
+    #expect(await transport.recordedAuthenticatedHosts().isEmpty)
+  }
+
+  @Test(
+    "getFreeSpace aborts on mid-flight profile delete or active endpoint revert (#539)",
+    arguments: [false, true])
+  func getFreeSpaceAbortsOnMidFlightMutation(deleteProfile: Bool) async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue539-freespace-abort-\(deleteProfile)"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let lanHost = "lan-fs-539.example.local"
+    let vpnHost = "100.64.5.42"
+    let serverBHost = "server-b-fs-539.example.local"
+    let firedOnce = AppBoolState(false)
+    let onHandshake = AppSessionHook()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == vpnHost, !(await firedOnce.get()) {
+        await firedOnce.set(true)
+        await onHandshake.fire()
+        return .http(
+          statusCode: 409,
+          headers: ["X-Transmission-Session-Id": "vpn-sid"],
+          body: Data()
+        )
+      }
+      if host == vpnHost {
+        let payload: [String: Any] = [
+          "result": "success",
+          "arguments": ["path": "/downloads", "size-bytes": 123_456],
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        return .http(
+          statusCode: 200,
+          headers: ["X-Transmission-Session-Id": "vpn-sid"],
+          body: data
+        )
+      }
+      if host == serverBHost {
+        return appTransmissionStep(for: request, sessionID: "b-sid", hashes: [])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: false
+    )
+    let profileA = ServerProfile(
+      id: UUID(uuidString: "53920000-0000-0000-0000-00000000000a") ?? UUID(),
+      name: "NAS A",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      downloadDirPresets: ["/downloads"],
+      alternativeEndpoints: [vpnAlt],
+      activeEndpointID: vpnAlt.id
+    )
+    let profileB = ServerProfile(
+      id: UUID(uuidString: "53920000-0000-0000-0000-00000000000b") ?? UUID(),
+      name: "NAS B",
+      host: serverBHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      downloadDirPresets: ["/downloads-b"]
+    )
+    appState.profiles = [profileA, profileB]
+    appState.selectedProfileID = profileB.id
+
+    await onHandshake.set { @MainActor [weak appState] in
+      if deleteProfile {
+        appState?.profiles = [profileB]
+      } else {
+        appState?.profiles[0].activeEndpointID = nil
+      }
+    }
+
+    var aborted = false
+    do {
+      _ = try await appState.getFreeSpace(for: profileA, path: "/downloads")
+    } catch is CancellationError {
+      aborted = true
+    } catch TransmissionRPCError.profileChanged {
+      aborted = true
+    }
+
+    #expect(aborted)
+    let vpnMethods = await transport.recordedMethods(for: vpnHost)
+    #expect(vpnMethods.count == 1)
+    #expect(!(await transport.recordedHosts()).contains(lanHost))
+    #expect(await transport.recordedAuthenticatedHosts().isEmpty)
+  }
+
+  @Test("Routed add post-add label check aborts torrent-set when endpoint reverts (#539)")
+  func routedAddPostAddLabelCheckAbortsOnRevertedEndpoint() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "issue539-post-add-label-abort"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let addedHash = "aabbccddeeff00112233445566778899aabbccdd"
+    let lanHost = "lan-lbl-539.example.local"
+    let vpnHost = "100.64.5.43"
+    let serverBHost = "server-b-lbl-539.example.local"
+    let onTorrentAdd = AppSessionHook()
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if let body = request.httpBody,
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let method = json["method"] as? String,
+        host == vpnHost
+      {
+        if method == "session-get" {
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "version": "3.00",
+              "rpc-version": 16,
+              "download-dir": "/downloads",
+              "dht-enabled": false,
+              "pex-enabled": false,
+              "lpd-enabled": false,
+            ],
+          ]
+          let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "vpn-sid"],
+            body: data
+          )
+        }
+        if method == "torrent-add" {
+          await onTorrentAdd.fire()
+          let payload: [String: Any] = [
+            "result": "success",
+            "arguments": [
+              "torrent-added": [
+                "id": 77,
+                "name": "RPC16 Release",
+                "hashString": addedHash,
+              ]
+            ],
+          ]
+          let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+          return .http(
+            statusCode: 200,
+            headers: ["X-Transmission-Session-Id": "vpn-sid"],
+            body: data
+          )
+        }
+      }
+      if host == vpnHost {
+        return appTransmissionStep(for: request, sessionID: "vpn-sid", hashes: [])
+      }
+      if host == serverBHost {
+        return appTransmissionStep(for: request, sessionID: "b-sid", hashes: [])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let vpnAlt = ServerEndpoint(
+      label: "VPN",
+      host: vpnHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true,
+      allowStoredCredentials: false
+    )
+    let profileA = ServerProfile(
+      id: UUID(uuidString: "53930000-0000-0000-0000-00000000000a") ?? UUID(),
+      name: "NAS A",
+      host: lanHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      username: "alice",
+      password: "secret-password",
+      downloadDirPresets: ["/downloads"],
+      alternativeEndpoints: [vpnAlt],
+      activeEndpointID: vpnAlt.id
+    )
+    let profileB = ServerProfile(
+      id: UUID(uuidString: "53930000-0000-0000-0000-00000000000b") ?? UUID(),
+      name: "NAS B",
+      host: serverBHost,
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      downloadDirPresets: ["/downloads-b"]
+    )
+    appState.profiles = [profileA, profileB]
+    appState.selectedProfileID = profileB.id
+
+    await onTorrentAdd.set { @MainActor [weak appState] in
+      appState?.profiles[0].activeEndpointID = nil
+    }
+
+    var trackerProfile = TrackerProfile(
+      id: UUID(uuidString: "53930000-0000-0000-0000-00000000000c") ?? UUID(),
+      displayName: "Site A",
+      hostRules: [TrackerHostRule(host: "tracker.sitea.example")],
+      labels: ["site-a"]
+    )
+    trackerProfile = TrackerProfileEditorPolicy.selectServer(profileA.id, in: trackerProfile)
+    trackerProfile = TrackerProfileEditorPolicy.selectDirectoryPreset(
+      "/downloads",
+      in: trackerProfile
+    )
+    _ = try appState.upsertTrackerProfile(
+      TrackerProfileEditorPolicy.makeDraft(from: trackerProfile, labelsText: "site-a")
+    ).get()
+
+    let decision = appState.resolveImportRouting(
+      entryPoint: .interactiveSheet,
+      trackerInputs: ["tracker.sitea.example"]
+    )
+    let plan = try #require(decision.plan)
+    let result = try await appState.addTorrentRouted(
+      plan: plan,
+      filenameOrMagnet:
+        "magnet:?xt=urn:btih:\(addedHash)&tr=https%3A%2F%2Ftracker.sitea.example%2Fannounce",
+      refreshAfterAdd: false,
+      showSafetyWarning: false
+    )
+    #expect(result.name == "RPC16 Release")
+
+    let vpnMethods = await transport.recordedMethods(for: vpnHost)
+    #expect(vpnMethods.contains("torrent-add"))
+    #expect(!vpnMethods.contains("torrent-set"))
+    #expect(!(await transport.recordedHosts()).contains(lanHost))
+    #expect(await transport.recordedAuthenticatedHosts().isEmpty)
+  }
+}
+
+private actor AppSessionHook {
+  private var action: (@MainActor @Sendable () -> Void)?
+
+  func set(_ action: @escaping @MainActor @Sendable () -> Void) {
+    self.action = action
+  }
+
+  func fire() async {
+    guard let action else { return }
+    await action()
   }
 }
 

@@ -647,6 +647,7 @@ extension AppState {
     if let verifiedIdentity {
       serverIdentitiesByProfileID[selectedProfileID] = verifiedIdentity
     }
+    invalidateBackgroundFleetState(for: selectedProfileID)
 
     // Preserve transferHistory, notificationTracker baseline, pushEventTracker, and Fleet ID.
     let oldClient = client

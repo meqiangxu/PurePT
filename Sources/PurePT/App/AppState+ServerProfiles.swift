@@ -141,10 +141,12 @@ extension AppState {
       pendingJumpTarget = nil
       return
     }
+    let previousSelectedID = selectedProfileID
     selectedProfileID = id
     isFleetOverviewActive = false
     pendingJumpTarget = nil
-    backgroundFleetSnapshots.removeValue(forKey: id)
+    invalidateBackgroundFleetState(for: previousSelectedID)
+    invalidateBackgroundFleetState(for: id)
     let epoch = resetActiveServerState(clearTorrentsAndUI: true)
     scheduleProfileSynchronization(profile: profile, epoch: epoch, checkLocalDaemon: true)
     reconcileFleetMonitor()

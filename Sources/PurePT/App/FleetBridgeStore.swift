@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PurePTCore
+import os
 
 /// Isolates fleet overview, quick-switcher, and background monitor state from core polling.
 @Observable
@@ -58,6 +59,9 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetActiveBindingTokenByID: [UUID: String] = [:]
   @ObservationIgnored var backgroundFleetActiveEndpoints: [UUID: ServerEndpoint] = [:]
   @ObservationIgnored var backgroundFleetMonitorGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored let fleetUpdateStamps = OSAllocatedUnfairLock<[UUID: UInt64]>(
+    initialState: [:]
+  )
   @ObservationIgnored var fleetSessionRotationByID: [UUID: Int] = [:]
   @ObservationIgnored var lastSuccessfulRefreshAt: Date?
 
