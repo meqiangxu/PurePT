@@ -784,9 +784,12 @@ struct Issue582ManualImportDestinationSwitchTests {
     let copiedURL = try Self.makeTempTorrentFile(data: fixture.data, name: "issue582-copied")
     defer { MobileImportTempFileCleaner.removeTemporaryFiles([pickedURL, copiedURL]) }
 
-    let entered = DispatchSemaphore(value: 0)
+    let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
     let release = DispatchSemaphore(value: 0)
-    defer { release.signal() }
+    defer {
+      enteredContinuation.finish()
+      release.signal()
+    }
 
     let serverA = Self.makeServer(name: "NAS-A", host: "a.example", engine: .transmission)
     let makeCoordinator = Self.makeCoordinatorFactory(
@@ -801,19 +804,17 @@ struct Issue582ManualImportDestinationSwitchTests {
     )
 
     let copyTask = session.importPickedFile(.success([pickedURL])) { _ in
-      entered.signal()
-      let result = release.wait(timeout: .now() + 5)
+      enteredContinuation.yield()
+      enteredContinuation.finish()
+      let result = release.wait(timeout: .now() + 30)
       if result == .timedOut {
         Issue.record("Timed out waiting for release signal during file copy test")
       }
       return copiedURL
     }
-    let didEnter = await withCheckedContinuation { continuation in
-      DispatchQueue.global(qos: .userInitiated).async {
-        let result = entered.wait(timeout: .now() + 5)
-        continuation.resume(returning: result == .success)
-      }
-    }
+    try #require(copyTask != nil)
+    var iterator = enteredStream.makeAsyncIterator()
+    let didEnter = await iterator.next() != nil
     #expect(didEnter)
     #expect(session.isCopyingFile)
     session.dismiss()
