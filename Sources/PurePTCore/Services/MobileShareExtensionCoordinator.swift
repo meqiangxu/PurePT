@@ -209,6 +209,8 @@ public final class MobileShareExtensionCoordinator {
       reusableInput = input
     }
 
+    // Files may have spent minutes retrieving the attachment from iCloud.
+    guard await verifyAccess(generation: currentGen) else { return }
     phase = .ready
     await prepareCurrentServer(generation: currentGen)
   }
@@ -376,9 +378,10 @@ public final class MobileShareExtensionCoordinator {
       return false
     }
 
-    // A retry must not enforce PT settings on another server if the chosen one disappears.
-    let target = loadedServers.first { $0.id == (preferredID ?? sharedState.selectedServerID) }
-    if preferredID != nil && target == nil {
+    // Preview may enforce PT settings. Never substitute another daemon for a missing target.
+    let targetID = preferredID ?? sharedState.selectedServerID
+    let target = loadedServers.first { $0.id == targetID }
+    if targetID != nil && target == nil {
       tempFilesBox.cleanupAll()
       phase = .configurationUnavailable(.selectedServerUnavailable)
       return false
@@ -405,7 +408,8 @@ public final class MobileShareExtensionCoordinator {
   }
 
   private func isCurrent(_ profile: ServerProfile) -> Bool {
-    guard let state = sharedStateMirror.loadState(), !state.isHostStoreUnavailable,
+    guard entitlementMirror.loadSnapshot()?.isVerifiedRevocation != true,
+      let state = sharedStateMirror.loadState(), !state.isHostStoreUnavailable,
       state.ptSafeModeEnabled == ptSafeModeEnabled,
       let record = serverRecords.first(where: { $0.id == profile.id }),
       state.servers.first(where: { $0.id == profile.id }) == record,
@@ -416,7 +420,6 @@ public final class MobileShareExtensionCoordinator {
 
   // A preview can enforce daemon settings, so retries and switches also need fresh access.
   private func verifyAccess(generation currentGen: UInt64) async -> Bool {
-    let mirroredSnapshot = entitlementMirror.loadSnapshot()
     let liveResult: MobileProEntitlementCheckResult?
     do {
       liveResult = try await proStoreClient.currentEntitlementStatus(
@@ -426,13 +429,14 @@ public final class MobileShareExtensionCoordinator {
       liveResult = nil
     }
     guard currentGen == generation, !Task.isCancelled else { return false }
-    if let liveResult {
-      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot)
-    }
+    let mirroredSnapshot = entitlementMirror.loadSnapshot()
     let decision = MobileShareExtensionEntitlementGate.evaluate(
       liveResult: liveResult,
       mirroredSnapshot: mirroredSnapshot
     )
+    if let liveResult {
+      syncEntitlementMirror(liveResult: liveResult, previous: mirroredSnapshot, decision: decision)
+    }
     if case .blocked(let reason) = decision {
       currentPurchaseState = Self.purchaseState(for: reason)
       importCoordinator?.cancel()
@@ -505,11 +509,14 @@ public final class MobileShareExtensionCoordinator {
 
   private func syncEntitlementMirror(
     liveResult: MobileProEntitlementCheckResult,
-    previous: MobileProEntitlementSnapshot?
+    previous: MobileProEntitlementSnapshot?,
+    decision: MobileShareAccessDecision
   ) {
     let now = Date()
     switch liveResult {
     case .entitled(let transaction) where transaction.isActiveEntitlement:
+      // A stale StoreKit result must not overwrite a refund published by the host.
+      guard case .allowed = decision else { return }
       entitlementMirror.saveSnapshot(
         MobileProEntitlementSnapshot(
           productID: MobileProProductCatalog.productID,

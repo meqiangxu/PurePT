@@ -734,9 +734,12 @@ final class MobileShellModel {
       ptSafeModeEnabled: ptSafeModeEnabled,
       hitAndRunPolicy: hitAndRunPolicy,
       autoCategoryRules: autoCategoryRules.filter { rule in
-        // Never persist sensitive actions or substitute redaction masks as daemon labels.
-        let actions = [rule.category, rule.fallbackLabelWhenCategoryUnsupported].compactMap { $0 }
-        return (actions + rule.labels).allSatisfy {
+        // Drop the whole rule. Removing a sensitive predicate could broaden its matches.
+        let fields = [
+          rule.name, rule.category, rule.fallbackLabelWhenCategoryUnsupported,
+          rule.directoryPreset,
+        ].compactMap { $0 }
+        return (fields + rule.labels + rule.nameKeywords).allSatisfy {
           MobileTorrentImporter.displayText($0, secrets: []) == $0
         }
       },

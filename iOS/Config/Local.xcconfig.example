@@ -14,5 +14,6 @@ DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
 PUREPT_IOS_BUNDLE_ID = com.yourname.purept.ios
 // PUREPT_IOS_APP_GROUP = group.com.yourname.purept.shared
 // PUREPT_IOS_KEYCHAIN_ACCESS_GROUP_SUFFIX = com.yourname.purept.shared
-// PUREPT_IOS_HOST_ENTITLEMENTS =
-// PUREPT_IOS_SHARE_EXT_ENTITLEMENTS =
+// Paid teams using shared capabilities should remove these two overrides.
+PUREPT_IOS_HOST_ENTITLEMENTS =
+PUREPT_IOS_SHARE_EXT_ENTITLEMENTS =

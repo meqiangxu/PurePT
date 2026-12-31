@@ -57,6 +57,13 @@ tracked files:
    DEVELOPMENT_TEAM = YOUR_PERSONAL_TEAM_ID
    PUREPT_IOS_BUNDLE_ID = com.yourname.purept.ios
    ```
+   Keep the template's two empty entitlement overrides for a Personal Team. If upgrading an
+   existing local configuration, add both assignments below. Paid teams provisioning the
+   Share Extension should remove both overrides to use the shared entitlements.
+   ```xcconfig
+   PUREPT_IOS_HOST_ENTITLEMENTS =
+   PUREPT_IOS_SHARE_EXT_ENTITLEMENTS =
+   ```
    Defaults live in `iOS/Config/Base.xcconfig` (`PUREPT_IOS_BUNDLE_ID = com.purept.ios`), and
    `iOS/Config/Tests.xcconfig` derives `$(PUREPT_IOS_BUNDLE_ID).tests` for `PurePTMobileTests`.
    Because both configs include `Local.xcconfig`, your overrides apply cleanly across app and

@@ -26,7 +26,11 @@ enum ShareExtensionAttachmentLoader {
       if let attributed = item.attributedContentText?.string,
         !attributed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       {
-        candidates.append(.text(boundedText(attributed)))
+        if attributed.utf8.count <= maxTextBytes {
+          candidates.append(.text(attributed))
+        } else {
+          loadErrors.append(textTooLarge)
+        }
       }
       guard let attachments = item.attachments else { continue }
       for provider in attachments {
@@ -286,7 +290,11 @@ enum ShareExtensionAttachmentLoader {
         } else if let attributed = item as? NSAttributedString {
           rawText = attributed.string
         } else if let data = item as? Data {
-          rawText = String(decoding: data.prefix(maxTextBytes), as: UTF8.self)
+          guard data.count <= maxTextBytes else {
+            continuation.resume(returning: .failed(textTooLarge))
+            return
+          }
+          rawText = String(decoding: data, as: UTF8.self)
         } else if let url = item as? URL {
           rawText = url.absoluteString
         } else {
@@ -294,7 +302,11 @@ enum ShareExtensionAttachmentLoader {
         }
 
         if let rawText, !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          continuation.resume(returning: .loaded(.text(boundedText(rawText))))
+          guard rawText.utf8.count <= maxTextBytes else {
+            continuation.resume(returning: .failed(textTooLarge))
+            return
+          }
+          continuation.resume(returning: .loaded(.text(rawText)))
           return
         }
         if let error {
@@ -306,8 +318,8 @@ enum ShareExtensionAttachmentLoader {
     }
   }
 
-  private nonisolated static func boundedText(_ raw: String) -> String {
-    guard raw.utf8.count > maxTextBytes else { return raw }
-    return String(decoding: raw.utf8.prefix(maxTextBytes), as: UTF8.self)
+  // A truncated magnet can retain a valid hash but lose its private tracker.
+  private nonisolated static var textTooLarge: String {
+    L10n.string("The shared attachment could not be read. Try saving and importing it.")
   }
 }

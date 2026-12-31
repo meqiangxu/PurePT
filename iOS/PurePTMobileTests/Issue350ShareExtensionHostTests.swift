@@ -77,6 +77,15 @@ struct Issue350ShareExtensionHostTests {
     let bytes = Data(payload.utf8)
     _ = try MobileTorrentImporter.parseInput(.torrentData(bytes))
     try bytes.write(to: source)
+    let textItem = NSExtensionItem()
+    let hash = "magnet:?xt=urn:btih:" + String(repeating: "b", count: 40)
+    let prefix = String(repeating: " ", count: 65536 - hash.utf8.count)
+    textItem.attributedContentText = NSAttributedString(
+      string: prefix + hash + "&tr=https%3A%2F%2Fpt.example")
+    let textContext = Context()
+    textContext.items = [textItem]
+    let textBatch = await ShareExtensionAttachmentLoader.load(from: textContext)
+    #expect(textBatch.candidates.isEmpty)
     let item = NSExtensionItem()
     item.attachments = [NSItemProvider(object: source as NSURL)]
     let context = Context()
@@ -111,7 +120,7 @@ struct Issue350ShareExtensionHostTests {
     await model.proEntitlement.refreshEntitlements()
 
     var draft = ServerEndpointDraft(engine: .transmission)
-    draft.name = "Home NAS"
+    draft.name = "https://pt.example/announce?passkey=namesecret"
     draft.host = "nas.example.com"
     draft.portText = "9091"
     draft.username = "alice"
@@ -138,6 +147,10 @@ struct Issue350ShareExtensionHostTests {
     try model.upsertAutoCategoryRule(
       MobileAutoCategoryRule(
         name: "Sensitive", trackerHost: "pt.example", labels: ["passkey=labelsecret"]))
+    try model.upsertAutoCategoryRule(
+      MobileAutoCategoryRule(
+        name: "Keywords", nameKeywords: ["https://pt.example/?passkey=keywordsecret"],
+        labels: ["Movies"]))
     model.setPTSafeModeEnabled(false)
     model.setLanguageMode(.simplifiedChinese)
     model.setAppearanceMode(.dark)
@@ -158,6 +171,8 @@ struct Issue350ShareExtensionHostTests {
     )
     let rawJSON = String(decoding: rawData, as: UTF8.self)
     #expect(!rawJSON.contains("labelsecret"))
+    #expect(!rawJSON.contains("namesecret"))
+    #expect(!rawJSON.contains("keywordsecret"))
     #expect(!rawJSON.contains("NEVER_MIRROR_THIS_PASSWORD_999"))
     #expect(!rawJSON.contains("\"password\""))
 

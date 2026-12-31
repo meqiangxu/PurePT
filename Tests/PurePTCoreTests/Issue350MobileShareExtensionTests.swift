@@ -164,6 +164,8 @@ struct Issue350MobileShareExtensionTests {
     var addError: Error?
     var sessionError: Error?
     var addDelayNanoseconds: UInt64 = 0
+    private var onInventory: (@Sendable () -> Void)?
+    func duringInventory(_ action: @escaping @Sendable () -> Void) { onInventory = action }
     private(set) var addCallCount = 0
     private(set) var lastAddedDownloadDir: String?
     private(set) var lastAddedPaused: Bool?
@@ -252,7 +254,8 @@ struct Issue350MobileShareExtensionTests {
       includePeers: Bool,
       includePieces: Bool
     ) async throws -> [Torrent] {
-      []
+      onInventory?()
+      return []
     }
     func getRecentlyActiveTorrents() async throws -> TorrentDeltaResponse {
       TorrentDeltaResponse(torrents: [], removedIDs: [])
@@ -530,6 +533,14 @@ struct Issue350MobileShareExtensionTests {
     #expect(!jsonText.contains("SUPER_SECRET_PASSWORD_456"))
     #expect(!jsonText.contains("\"password\""))
 
+    var withEndpoint = profile
+    let endpoint = ServerEndpoint(label: "passkey=endpointsecret", host: "lan.local")
+    withEndpoint.alternativeEndpoints = [endpoint]
+    withEndpoint.activeEndpointID = endpoint.id
+    let record = MobileShareServerRecord(from: withEndpoint)
+    #expect(!record.alternativeEndpoints[0].label.contains("endpointsecret"))
+    #expect(record.activeEndpointID == endpoint.id)
+    #expect(record.alternativeEndpoints[0].host == endpoint.host)
     let partialJSON = Data(#"{"servers":[]}"#.utf8)
     let decoded = try JSONDecoder().decode(MobileShareExtensionSharedState.self, from: partialJSON)
     #expect(decoded.ptSafeModeEnabled == true)
@@ -769,6 +780,17 @@ struct Issue350MobileShareExtensionTests {
       ) == .blocked(.freeTier)
     )
 
+    let refund = MobileProEntitlementSnapshot(
+      status: .revoked(revokedRecord), lastVerifiedAt: Date())
+    #expect(
+      MobileShareExtensionEntitlementGate.evaluate(
+        liveResult: .entitled(Self.makeSampleTransaction(id: 1)), mirroredSnapshot: refund
+      ) == .blocked(.revoked(revokedRecord)))
+    let repurchase = Self.makeSampleTransaction(id: 2)
+    #expect(
+      MobileShareExtensionEntitlementGate.evaluate(
+        liveResult: .entitled(repurchase), mirroredSnapshot: refund
+      ) == .allowed(repurchase.unlockRecord))
     let freeReason = MobileShareProGateReason.freeTier
     #expect(freeReason.manualImportGuidance.contains("PurePT"))
   }
@@ -1120,6 +1142,78 @@ struct Issue350MobileShareExtensionTests {
       Issue.record("Expected credentialsUnavailable, got \(coordinator.phase)")
     }
     #expect(await backend.addCallCount == 0)
+  }
+
+  @Test("A missing selected password must not trigger enforcement on a fallback server")
+  @MainActor
+  func testNoImplicitFallback() async throws {
+    let (state, ent, cleanup) = try Self.makeMirrors(scope: "share-fallback")
+    defer { cleanup() }
+    let selected = ServerProfile(name: "A", host: "a.local", port: 9091)
+    let other = ServerProfile(name: "B", host: "b.local", port: 9091)
+    state.saveState(
+      MobileShareExtensionSharedState(
+        servers: [
+          MobileShareServerRecord(from: selected, hasStoredPassword: true),
+          MobileShareServerRecord(from: other),
+        ], selectedServerID: selected.id))
+    let backend = RecordingShareBackend(profile: other, isPTSafe: false)
+    let coordinator = MobileShareExtensionCoordinator(
+      appGroupAccessible: true, sharedStateMirror: state, entitlementMirror: ent,
+      proStoreClient: StubProClient(
+        statusResult: .success(.entitled(Self.makeSampleTransaction()))),
+      credentialStore: InMemoryCredentialStore(), backendFactory: { _ in backend },
+      inputLoader: {
+        MobileShareLoadBatch(candidates: [
+          .torrentData(Self.makeTorrentData(), suggestedName: nil)
+        ])
+      })
+    await coordinator.load()
+    #expect(coordinator.selectedServer == nil)
+    #expect(coordinator.importCoordinator == nil)
+    #expect(await backend.sessionConfig.dhtEnabled == true)
+  }
+
+  @Test(
+    "Refunds during attachment loading or inventory stop the next network operation",
+    arguments: ["loader", "inventory"])
+  @MainActor
+  func testRevocationDuringWork(step: String) async throws {
+    let (state, ent, cleanup) = try Self.makeMirrors(scope: "share-revoked-\(step)")
+    defer { cleanup() }
+    let server = ServerProfile(name: "A", host: "a.local", port: 9091)
+    state.saveState(
+      MobileShareExtensionSharedState(
+        servers: [MobileShareServerRecord(from: server)], selectedServerID: server.id))
+    let revoked = Self.makeSampleTransaction(revocationDate: Date()).revocationRecord()
+    let revoke: @Sendable () -> Void = {
+      ent.saveSnapshot(
+        MobileProEntitlementSnapshot(status: .revoked(revoked), lastVerifiedAt: Date()))
+    }
+    let backend = RecordingShareBackend(profile: server, isPTSafe: step != "loader")
+    let coordinator = MobileShareExtensionCoordinator(
+      appGroupAccessible: true, sharedStateMirror: state, entitlementMirror: ent,
+      proStoreClient: StubProClient(
+        statusResult: .success(.entitled(Self.makeSampleTransaction()))),
+      credentialStore: InMemoryCredentialStore(), backendFactory: { _ in backend },
+      inputLoader: {
+        if step == "loader" { revoke() }
+        return MobileShareLoadBatch(candidates: [
+          .torrentData(Self.makeTorrentData(), suggestedName: nil)
+        ])
+      })
+    await coordinator.load()
+    if step == "loader" {
+      #expect(coordinator.phase == .proRequired(.revoked(revoked)))
+      #expect(await backend.sessionConfig.dhtEnabled == true)
+    } else {
+      #expect(coordinator.phase == .ready)
+      await backend.duringInventory(revoke)
+      let outcome = await coordinator.submit()
+      #expect(outcome == nil)
+      #expect(await backend.addCallCount == 0)
+    }
+    #expect(ent.loadSnapshot()?.isVerifiedRevocation == true)
   }
 
   @Test("Corrupt shared state reports hostStoreUnavailable instead of noServersConfigured")

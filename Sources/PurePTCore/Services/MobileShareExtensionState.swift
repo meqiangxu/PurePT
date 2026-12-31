@@ -38,7 +38,7 @@ public struct MobileShareServerRecord: Codable, Equatable, Hashable, Identifiabl
   ) {
     self.credentialRevision = credentialRevision
     self.id = profile.id
-    self.name = profile.name
+    self.name = MobileTorrentImporter.displayText(profile.name, secrets: [profile.password])
     self.engine = profile.engine
     self.host = profile.host
     self.port = profile.port
@@ -46,9 +46,15 @@ public struct MobileShareServerRecord: Codable, Equatable, Hashable, Identifiabl
     self.rpcPathIsPercentEncoded = profile.rpcPathIsPercentEncoded
     self.useHTTPS = profile.useHTTPS
     self.username = profile.username
-    self.alternativeEndpoints = profile.alternativeEndpoints
+    self.alternativeEndpoints = profile.alternativeEndpoints.map { endpoint in
+      var copy = endpoint
+      copy.label = MobileTorrentImporter.displayText(endpoint.label, secrets: [profile.password])
+      return copy
+    }
     self.activeEndpointID = profile.activeEndpointID
-    self.downloadDirPresets = profile.downloadDirPresets
+    self.downloadDirPresets = profile.downloadDirPresets.filter {
+      MobileTorrentImporter.displayText($0, secrets: []) == $0
+    }
     self.hasStoredPassword = hasStoredPassword
   }
 
@@ -411,6 +417,11 @@ public enum MobileShareExtensionEntitlementGate: Sendable {
     if let liveResult {
       switch liveResult {
       case .entitled(let transaction):
+        if case .revoked(let refund) = mirroredSnapshot?.status,
+          refund.transactionID == transaction.transactionID
+        {
+          return .blocked(.revoked(refund))
+        }
         if transaction.isActiveEntitlement {
           return .allowed(transaction.unlockRecord)
         }
