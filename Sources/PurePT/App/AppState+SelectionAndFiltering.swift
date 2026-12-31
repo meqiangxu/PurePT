@@ -759,6 +759,7 @@ extension AppState {
     trackerEditorRequest = nil
     isBatchTrackerReplaceSheetPresented = false
     batchTrackerReplaceTargetIDs = []
+    isBatchHistorySheetPresented = false
     fleetBridge.isFleetBatchSheetPresented = false
     if !fleetBridge.isFleetBatchRunning {
       fleetBridge.activeFleetBatchPreview = nil
@@ -770,15 +771,8 @@ extension AppState {
     fleetBridge.isFleetBatchReconciling = false
     fleetBridge.isMultiServerImportSheetPresented = false
     if !fleetBridge.isMultiServerImportExecuting {
-      fleetBridge.multiServerImportProbeTask?.cancel()
-      fleetBridge.multiServerImportProbeGeneration &+= 1
-      fleetBridge.multiServerImportSource = nil
-      watchFolder.pendingMultiServerWatchFolderSourceURL = nil
-      fleetBridge.multiServerImportDrafts = []
-      fleetBridge.multiServerImportProbes = [:]
-      fleetBridge.multiServerImportPlan = nil
-      fleetBridge.multiServerImportResult = nil
-      fleetBridge.isMultiServerImportProbing = false
+      cancelAllMultiServerImportProbes()
+      clearMultiServerImportState()
     }
     isUpdateSheetPresented = false
     isKeyboardShortcutsPresented = false

@@ -14,12 +14,58 @@ struct ServerEndpointsSection: View {
   @State private var addErrorMessage: String?
   @State private var isRetrying = false
 
+  private struct SyncTaskKey: Equatable {
+    let profileID: UUID
+    let fleetMonitoringEnabled: Bool
+    let isSelected: Bool
+  }
+
+  static func collidingDisplayAddresses(for profile: ServerProfile) -> Set<String> {
+    var seen: Set<String> = [profile.primaryEndpoint.displayAddress]
+    var duplicates: Set<String> = []
+    for endpoint in profile.alternativeEndpoints {
+      let address = endpoint.displayAddress
+      if !seen.insert(address).inserted {
+        duplicates.insert(address)
+      }
+    }
+    return duplicates
+  }
+
+  static func formattedAddress(
+    for endpoint: ServerEndpoint,
+    collidingAddresses: Set<String>
+  ) -> String {
+    let base = endpoint.displayAddress
+    guard collidingAddresses.contains(base) else {
+      return SensitiveTextRedactor.redactSensitiveText(base)
+    }
+    let rawPath = endpoint.rpcPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if rawPath.isEmpty {
+      return SensitiveTextRedactor.redactSensitiveText(base)
+    }
+    let normalizedPath = rawPath.hasPrefix("/") ? rawPath : "/\(rawPath)"
+    return SensitiveTextRedactor.redactSensitiveText("\(base)\(normalizedPath)")
+  }
+
   private var records: [UUID: ServerEndpointConnectionRecord] {
     appState.endpointRecords(for: profile.id)
   }
 
   private var activeEndpoint: ServerEndpoint {
-    profile.activeEndpoint
+    appState.activeEndpoint(for: profile)
+  }
+
+  private var collidingAddresses: Set<String> {
+    Self.collidingDisplayAddresses(for: profile)
+  }
+
+  private var syncTaskKey: SyncTaskKey {
+    SyncTaskKey(
+      profileID: profile.id,
+      fleetMonitoringEnabled: profile.fleetMonitoringEnabled,
+      isSelected: profile.id == appState.selectedProfileID
+    )
   }
 
   private var isHeldAfterRestore: Bool {
@@ -38,7 +84,7 @@ struct ServerEndpointsSection: View {
             Text(
               L10n.format(
                 "Active address: %@",
-                SensitiveTextRedactor.redactSensitiveText(activeEndpoint.displayAddress)
+                Self.formattedAddress(for: activeEndpoint, collidingAddresses: collidingAddresses)
               )
             )
             .font(.caption.monospacedDigit().weight(.medium))
@@ -115,7 +161,7 @@ struct ServerEndpointsSection: View {
       }
       newUseHTTPS = profile.useHTTPS
     }
-    .task(id: profile.id) {
+    .task(id: syncTaskKey) {
       await appState.syncFleetEndpointState(for: profile.id)
     }
   }
@@ -137,7 +183,10 @@ struct ServerEndpointsSection: View {
       Text(
         L10n.format(
           "Candidate: %@ · Version %@ · %lld torrent(s)",
-          SensitiveTextRedactor.redactSensitiveText(request.candidateEndpoint.displayAddress),
+          Self.formattedAddress(
+            for: request.candidateEndpoint,
+            collidingAddresses: collidingAddresses
+          ),
           request.candidateVersion.isEmpty ? L10n.string("Unknown") : request.candidateVersion,
           Int64(request.candidateTorrentCount)
         )
@@ -190,7 +239,7 @@ struct ServerEndpointsSection: View {
         )
         .font(.caption.weight(.semibold))
 
-        Text(SensitiveTextRedactor.redactSensitiveText(endpoint.displayAddress))
+        Text(Self.formattedAddress(for: endpoint, collidingAddresses: collidingAddresses))
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
 

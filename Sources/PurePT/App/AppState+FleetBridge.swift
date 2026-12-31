@@ -109,6 +109,8 @@ extension AppState {
       fleetBridge.fleetActiveBindingTokenByID.removeValue(forKey: staleID)
       fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: staleID)
       fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: staleID)
+      fleetBridge.dismissedEndpointConfirmationIDsByProfileID.removeValue(forKey: staleID)
+      pendingEndpointConfirmations.removeValue(forKey: staleID)
       fleetSessionRotationByID.removeValue(forKey: staleID)
       lastAppliedFleetGenerationByProfileID.removeValue(forKey: staleID)
       minAcceptedFleetGenerationByProfileID.removeValue(forKey: staleID)
@@ -129,6 +131,10 @@ extension AppState {
           fleetBridge.fleetActiveBindingTokenByID.removeValue(forKey: profile.id)
           fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profile.id)
           fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: profile.id)
+          fleetBridge.dismissedEndpointConfirmationIDsByProfileID.removeValue(forKey: profile.id)
+          if profile.id != selectedProfileID {
+            pendingEndpointConfirmations.removeValue(forKey: profile.id)
+          }
           fleetSessionRotationByID.removeValue(forKey: profile.id)
           // Keep lastAppliedFleetGeneration monotonic across A -> B -> A edits so pre-edit
           // responses matching tokenA with an older connectionGeneration are rejected.
@@ -1052,6 +1058,8 @@ extension AppState {
     minAcceptedFleetGenerationByProfileID[profileID] = floor
     fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profileID)
     fleetBridge.backgroundFleetMonitorGenerations.removeValue(forKey: profileID)
+    fleetBridge.dismissedEndpointConfirmationIDsByProfileID.removeValue(forKey: profileID)
+    pendingEndpointConfirmations.removeValue(forKey: profileID)
     pendingFleetResetProfileIDs.insert(profileID)
     backgroundFleetSnapshots.removeValue(forKey: profileID)
   }
@@ -1101,6 +1109,7 @@ extension AppState {
     let previousMonitorGen = fleetBridge.backgroundFleetMonitorGenerations[profileID] ?? 0
     let previousSnapshot = backgroundFleetSnapshots[profileID]
 
+    let resolvedActiveForConfirmation: ServerEndpoint
     if let nextEndpoint = update.activeEndpoint {
       guard
         let authorizedEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
@@ -1129,7 +1138,10 @@ extension AppState {
         fleetSearchRevision &+= 1
         invalidateFleetBatchPreviewIfNeeded(for: profileID)
       }
-      fleetBridge.backgroundFleetActiveEndpoints[profileID] = authorizedEndpoint
+      if fleetBridge.backgroundFleetActiveEndpoints[profileID] != authorizedEndpoint {
+        fleetBridge.backgroundFleetActiveEndpoints[profileID] = authorizedEndpoint
+      }
+      resolvedActiveForConfirmation = authorizedEndpoint
     } else {
       let addressChanged: Bool
       if let previousEndpoint {
@@ -1144,7 +1156,19 @@ extension AppState {
         fleetProfileGenerationByID[profileID] = nextGen == 0 ? 1 : nextGen
         fleetSearchRevision &+= 1
         invalidateFleetBatchPreviewIfNeeded(for: profileID)
+        resolvedActiveForConfirmation = profile.activeEndpoint
+      } else {
+        resolvedActiveForConfirmation = previousEndpoint ?? profile.activeEndpoint
       }
+    }
+
+    if let endpointState = update.endpointState {
+      applyBackgroundFleetEndpointState(
+        endpointState,
+        for: profileID,
+        profile: profile,
+        activeEndpoint: resolvedActiveForConfirmation
+      )
     }
 
     if update.connectionGeneration > 0 {
@@ -1155,5 +1179,49 @@ extension AppState {
     }
     lastAppliedFleetSequenceByProfileID[profileID] = update.sequence
     backgroundFleetSnapshots[profileID] = update.snapshot
+  }
+
+  private func applyBackgroundFleetEndpointState(
+    _ endpointState: FleetEndpointStateUpdate,
+    for profileID: UUID,
+    profile: ServerProfile,
+    activeEndpoint: ServerEndpoint
+  ) {
+    let validEndpointIDs = Set(
+      [profile.primaryEndpoint.id] + profile.alternativeEndpoints.map(\.id)
+    )
+    let existingRecords = endpointRecordsByProfileID[profileID] ?? [:]
+    var mergedRecords = existingRecords
+    for (id, record) in endpointState.records where validEndpointIDs.contains(id) {
+      if let existing = mergedRecords[id], existing.timestamp > record.timestamp {
+        continue
+      }
+      mergedRecords[id] = record
+    }
+    if mergedRecords != existingRecords {
+      endpointRecordsByProfileID[profileID] = mergedRecords
+    }
+
+    if let pending = endpointState.pendingConfirmation {
+      let isDismissed =
+        fleetBridge.dismissedEndpointConfirmationIDsByProfileID[profileID] == pending.id
+      let authorizedCandidate = EndpointFailoverCoordinator.authorizedEndpoint(
+        matching: pending.candidateEndpoint,
+        in: profile,
+        currentEndpoint: activeEndpoint
+      )
+      if !isDismissed, pending.profileID == profileID, authorizedCandidate != nil {
+        if pendingEndpointConfirmations[profileID] != pending {
+          pendingEndpointConfirmations[profileID] = pending
+        }
+      } else if pendingEndpointConfirmations[profileID] != nil {
+        pendingEndpointConfirmations.removeValue(forKey: profileID)
+      }
+    } else {
+      fleetBridge.dismissedEndpointConfirmationIDsByProfileID.removeValue(forKey: profileID)
+      if pendingEndpointConfirmations[profileID] != nil {
+        pendingEndpointConfirmations.removeValue(forKey: profileID)
+      }
+    }
   }
 }

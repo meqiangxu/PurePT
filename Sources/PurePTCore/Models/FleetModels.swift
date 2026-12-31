@@ -455,6 +455,23 @@ public struct FleetPollTelemetry: Equatable, Sendable {
   }
 }
 
+/// Endpoint probe records and pending confirmation state captured with a fleet snapshot update.
+public struct FleetEndpointStateUpdate: Equatable, Sendable {
+  /// Recorded endpoint probe outcomes keyed by endpoint UUID.
+  public let records: [UUID: ServerEndpointConnectionRecord]
+  /// Pending endpoint identity confirmation request awaiting user review, if any.
+  public let pendingConfirmation: ServerEndpointSwitchConfirmationRequest?
+
+  /// Creates a `FleetEndpointStateUpdate`.
+  public init(
+    records: [UUID: ServerEndpointConnectionRecord] = [:],
+    pendingConfirmation: ServerEndpointSwitchConfirmationRequest? = nil
+  ) {
+    self.records = records
+    self.pendingConfirmation = pendingConfirmation
+  }
+}
+
 /// Monotonically sequenced and endpoint-tagged fleet snapshot update emitted by `FleetMonitor`.
 public struct FleetSnapshotUpdate: Equatable, Sendable {
   /// Strictly increasing sequence number assigned by `FleetMonitor`.
@@ -467,9 +484,10 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
   public let snapshot: FleetServerSnapshot
   /// Verified active endpoint targeted when this snapshot was produced.
   public let activeEndpoint: ServerEndpoint?
-
   /// Time of the session check or connection failure, independent of telemetry-only polls.
   public let safetyUpdatedAt: Date?
+  /// Endpoint probe records and confirmation state captured atomically with this update.
+  public let endpointState: FleetEndpointStateUpdate?
 
   /// Creates a `FleetSnapshotUpdate`.
   public init(
@@ -478,7 +496,8 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
     connectionGeneration: UInt64 = 0,
     snapshot: FleetServerSnapshot,
     activeEndpoint: ServerEndpoint? = nil,
-    safetyUpdatedAt: Date? = nil
+    safetyUpdatedAt: Date? = nil,
+    endpointState: FleetEndpointStateUpdate? = nil
   ) {
     self.safetyUpdatedAt = safetyUpdatedAt
     self.sequence = sequence
@@ -486,6 +505,7 @@ public struct FleetSnapshotUpdate: Equatable, Sendable {
     self.connectionGeneration = connectionGeneration
     self.snapshot = snapshot
     self.activeEndpoint = activeEndpoint
+    self.endpointState = endpointState
   }
 }
 

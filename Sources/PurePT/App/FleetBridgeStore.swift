@@ -30,6 +30,7 @@ final class FleetBridgeStore {
   var isMultiServerImportSheetPresented: Bool = false
   var multiServerImportSource: MultiServerImportSource?
   var multiServerImportDrafts: [MultiServerImportTargetDraft] = []
+  var multiServerImportPathInputDrafts: [UUID: String] = [:]
   var multiServerImportProbes: [UUID: MultiServerImportServerProbe] = [:]
   var multiServerImportPlan: MultiServerImportReviewPlan?
   var multiServerImportResult: MultiServerImportExecutionResult?
@@ -44,6 +45,11 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetBatchReconcileGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeTask: Task<Void, Never>?
+  @ObservationIgnored var multiServerImportIsFullProbing: Bool = false
+  @ObservationIgnored var multiServerImportDestinationProbeTasks: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored var multiServerImportDestinationProbeGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored var multiServerImportActiveDestinationProbeGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored var multiServerImportPathDebounceNanoseconds: UInt64 = 300_000_000
   @ObservationIgnored var multiServerImportExecutionTask:
     Task<MultiServerImportExecutionResult, Never>?
   @ObservationIgnored var hasConfiguredFleetMonitorCallback: Bool = false
@@ -57,8 +63,9 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetProfileGenerationByID: [UUID: UInt64] = [:]
   @ObservationIgnored var fleetProfileTokenByID: [UUID: String] = [:]
   @ObservationIgnored var fleetActiveBindingTokenByID: [UUID: String] = [:]
-  @ObservationIgnored var backgroundFleetActiveEndpoints: [UUID: ServerEndpoint] = [:]
+  var backgroundFleetActiveEndpoints: [UUID: ServerEndpoint] = [:]
   @ObservationIgnored var backgroundFleetMonitorGenerations: [UUID: UInt64] = [:]
+  @ObservationIgnored var dismissedEndpointConfirmationIDsByProfileID: [UUID: UUID] = [:]
   @ObservationIgnored let fleetUpdateStamps = OSAllocatedUnfairLock<[UUID: UInt64]>(
     initialState: [:]
   )

@@ -9,6 +9,7 @@ private actor MultiImportAppMockTransport: RPCTransport {
     let host: String
     let paused: Bool
     let labels: [String]
+    let downloadDir: String?
   }
 
   private(set) var addRecords: [AddRecord] = []
@@ -22,9 +23,20 @@ private actor MultiImportAppMockTransport: RPCTransport {
   private var enteredAddHosts: Set<String> = []
   private var enteredWaiters: [String: CheckedContinuation<Void, Never>] = [:]
   private var releaseWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+  private var gatedFreeSpaceKeys: Set<String> = []
+  private var enteredFreeSpaceKeys: Set<String> = []
+  private var freeSpaceEnteredWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+  private var freeSpaceReleaseWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+  private var gatedSessionGetHosts: Set<String> = []
+  private var enteredSessionGetHosts: Set<String> = []
+  private var sessionGetEnteredWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+  private var sessionGetReleaseWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+  private var failSessionGetHosts: Set<String> = []
   private(set) var sessionGetCounts: [String: Int] = [:]
   private(set) var sessionSetCounts: [String: Int] = [:]
+  private(set) var torrentGetCounts: [String: Int] = [:]
   private(set) var freeSpacePaths: [String: [String]] = [:]
+  private var freeSpaceSizeByPath: [String: Int64] = [:]
 
   func configure(
     host: String,
@@ -99,6 +111,104 @@ private actor MultiImportAppMockTransport: RPCTransport {
       waiter.resume()
     }
     enteredWaiters.removeAll()
+    gatedFreeSpaceKeys.removeAll()
+    for waiter in freeSpaceReleaseWaiters.values {
+      waiter.resume()
+    }
+    freeSpaceReleaseWaiters.removeAll()
+    for waiter in freeSpaceEnteredWaiters.values {
+      waiter.resume()
+    }
+    freeSpaceEnteredWaiters.removeAll()
+    gatedSessionGetHosts.removeAll()
+    for waiter in sessionGetReleaseWaiters.values {
+      waiter.resume()
+    }
+    sessionGetReleaseWaiters.removeAll()
+    for waiter in sessionGetEnteredWaiters.values {
+      waiter.resume()
+    }
+    sessionGetEnteredWaiters.removeAll()
+  }
+
+  func enableFreeSpaceGate(for host: String, path: String) {
+    let key = "\(host)|\(path)"
+    gatedFreeSpaceKeys.insert(key)
+    enteredFreeSpaceKeys.remove(key)
+  }
+
+  func waitForFreeSpaceGateEntry(for host: String, path: String) async {
+    let key = "\(host)|\(path)"
+    if enteredFreeSpaceKeys.contains(key) {
+      return
+    }
+    await withCheckedContinuation { continuation in
+      freeSpaceEnteredWaiters[key] = continuation
+    }
+  }
+
+  func releaseFreeSpaceGate(for host: String, path: String) {
+    let key = "\(host)|\(path)"
+    gatedFreeSpaceKeys.remove(key)
+    if let waiter = freeSpaceReleaseWaiters.removeValue(forKey: key) {
+      waiter.resume()
+    }
+  }
+
+  private func pauseAtFreeSpaceGateIfNeeded(for host: String, path: String) async {
+    let key = "\(host)|\(path)"
+    guard gatedFreeSpaceKeys.contains(key) else { return }
+    enteredFreeSpaceKeys.insert(key)
+    if let waiter = freeSpaceEnteredWaiters.removeValue(forKey: key) {
+      waiter.resume()
+    }
+    if gatedFreeSpaceKeys.contains(key) {
+      await withCheckedContinuation { continuation in
+        freeSpaceReleaseWaiters[key] = continuation
+      }
+    }
+  }
+
+  func enableSessionGetGate(for host: String) {
+    gatedSessionGetHosts.insert(host)
+    enteredSessionGetHosts.remove(host)
+  }
+
+  func waitForSessionGetGateEntry(for host: String) async {
+    if enteredSessionGetHosts.contains(host) {
+      return
+    }
+    await withCheckedContinuation { continuation in
+      sessionGetEnteredWaiters[host] = continuation
+    }
+  }
+
+  func releaseSessionGetGate(for host: String) {
+    gatedSessionGetHosts.remove(host)
+    if let waiter = sessionGetReleaseWaiters.removeValue(forKey: host) {
+      waiter.resume()
+    }
+  }
+
+  func setSessionGetFails(_ fails: Bool, for host: String) {
+    if fails {
+      failSessionGetHosts.insert(host)
+    } else {
+      failSessionGetHosts.remove(host)
+    }
+  }
+
+  private func pauseAtSessionGetGateIfNeeded(for host: String) async {
+    guard gatedSessionGetHosts.contains(host) else { return }
+    enteredSessionGetHosts.insert(host)
+    if let waiter = sessionGetEnteredWaiters.removeValue(forKey: host) {
+      waiter.resume()
+    }
+    if gatedSessionGetHosts.contains(host) {
+      await withCheckedContinuation { continuation in
+        sessionGetReleaseWaiters[host] = continuation
+      }
+    }
   }
 
   private func pauseAtAddGateIfNeeded(for host: String) async {
@@ -129,7 +239,12 @@ private actor MultiImportAppMockTransport: RPCTransport {
     switch method {
     case "session-get":
       sessionGetCounts[host, default: 0] += 1
-      payload = ["result": "success", "arguments": sessionByHost[host] ?? [:]]
+      await pauseAtSessionGetGateIfNeeded(for: host)
+      if failSessionGetHosts.contains(host) {
+        payload = ["result": "session unavailable"]
+      } else {
+        payload = ["result": "success", "arguments": sessionByHost[host] ?? [:]]
+      }
     case "session-set":
       sessionSetCounts[host, default: 0] += 1
       if !refuseDisableDHTHosts.contains(host) {
@@ -160,14 +275,17 @@ private actor MultiImportAppMockTransport: RPCTransport {
     case "free-space":
       let queriedPath = args["path"] as? String ?? "/downloads"
       freeSpacePaths[host, default: []].append(queriedPath)
+      await pauseAtFreeSpaceGateIfNeeded(for: host, path: queriedPath)
+      let sizeBytes = freeSpaceSizeByPath["\(host)|\(queriedPath)"] ?? 50_000_000_000
       payload = [
         "result": "success",
         "arguments": [
           "path": queriedPath,
-          "size-bytes": 50_000_000_000,
+          "size-bytes": sizeBytes,
         ],
       ]
     case "torrent-get":
+      torrentGetCounts[host, default: 0] += 1
       if failTorrentGetHosts.contains(host) {
         payload = ["result": "inventory unavailable"]
       } else {
@@ -194,7 +312,8 @@ private actor MultiImportAppMockTransport: RPCTransport {
         AddRecord(
           host: host,
           paused: args["paused"] as? Bool ?? false,
-          labels: args["labels"] as? [String] ?? []
+          labels: args["labels"] as? [String] ?? [],
+          downloadDir: args["download-dir"] as? String
         )
       )
       if failHosts.contains(host) {
@@ -251,6 +370,18 @@ private actor MultiImportAppMockTransport: RPCTransport {
 
   func queriedFreeSpacePaths(for host: String) -> [String] {
     freeSpacePaths[host, default: []]
+  }
+
+  func torrentGetCount(for host: String) -> Int {
+    torrentGetCounts[host, default: 0]
+  }
+
+  func lastAddDownloadDir(for host: String) -> String? {
+    addRecords.last { $0.host == host }?.downloadDir
+  }
+
+  func setFreeSpace(bytes: Int64, for host: String, path: String) {
+    freeSpaceSizeByPath["\(host)|\(path)"] = bytes
   }
 }
 
@@ -417,6 +548,576 @@ struct Issue340MultiServerImportAppTests {
       appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })
     )
     #expect(updatedNas.availableSpace == .unknown(reason: nil))
+  }
+
+  @MainActor
+  @Test("Target Path preserves raw drafts with spaces and clearing an inherited path")
+  func targetPathPreservesRawDraftsAndNormalizesOnCommit() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-path-draft")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.configure(host: "seedbox.lan", downloadDir: "/home/sb/data")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 60_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "f", count: 40))&dn=Media"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id, seedbox.id],
+      initialPaused: false,
+      initialDownloadDir: "/inherited/path"
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "/inherited/path")
+
+    // Clearing an inherited path keeps the field blank while editing.
+    appState.setMultiServerImportDownloadDir("", for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "")
+
+    // Whitespace-only intermediate input round-trips verbatim.
+    appState.setMultiServerImportDownloadDir("   ", for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "   ")
+
+    // Typing a path with leading and trailing spaces preserves every character mid-edit.
+    let typingSteps = ["/", "/M", "/Media", "/Media ", "/Media F", "/Media Files", "/Media Files "]
+    for step in typingSteps {
+      appState.setMultiServerImportDownloadDir(step, for: nas.id)
+      #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == step)
+    }
+
+    // Committing normalizes leading/trailing whitespace on the persisted override.
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "/Media Files")
+    let nasDraft = try #require(
+      appState.multiServerImportDrafts.first(where: { $0.serverID == nas.id })
+    )
+    #expect(nasDraft.downloadDirOverride == "/Media Files")
+
+    // Clearing and committing reverts to the inherited path.
+    appState.setMultiServerImportDownloadDir("", for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "")
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "/inherited/path")
+    let clearedDraft = try #require(
+      appState.multiServerImportDrafts.first(where: { $0.serverID == nas.id })
+    )
+    #expect(clearedDraft.downloadDirOverride == nil)
+  }
+
+  @MainActor
+  @Test("Burst of Target Path edits debounces and only probes the edited server")
+  func burstPathEditsDebounceAndProbeOnlyEditedServer() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-debounce")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.configure(host: "seedbox.lan", downloadDir: "/home/sb/data")
+    await transport.setFreeSpace(bytes: 99_000_000_000, for: "nas.lan", path: "/Media Files")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 80_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "0", count: 40))&dn=Media"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id, seedbox.id],
+      initialPaused: false
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    let nasSessionBefore = await transport.sessionGetCount(for: "nas.lan")
+    let seedboxSessionBefore = await transport.sessionGetCount(for: "seedbox.lan")
+    let nasTorrentGetBefore = await transport.torrentGetCount(for: "nas.lan")
+    let seedboxTorrentGetBefore = await transport.torrentGetCount(for: "seedbox.lan")
+    let nasFreeSpaceBefore = await transport.queriedFreeSpacePaths(for: "nas.lan").count
+    let seedboxFreeSpaceBefore = await transport.queriedFreeSpacePaths(for: "seedbox.lan").count
+
+    let burst = ["", "/", "/M", "/Me", "/Med", "/Media", "/Media ", "/Media F", "/Media Files"]
+    for step in burst {
+      appState.setMultiServerImportDownloadDir(step, for: nas.id)
+      #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == step)
+    }
+
+    // Immediately after burst: edited target free space cleared, unaffected server untouched,
+    // and probing flag stays false during debounce sleep so Execute does not flicker disabled.
+    #expect(appState.isMultiServerImportProbing == false)
+    let nasDuringBurst = try #require(
+      appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })
+    )
+    let seedboxDuringBurst = try #require(
+      appState.multiServerImportPlan?.targets.first(where: { $0.serverID == seedbox.id })
+    )
+    #expect(nasDuringBurst.availableSpace == .unknown(reason: nil))
+    if case .known = seedboxDuringBurst.availableSpace {
+    } else {
+      Issue.record("Expected unaffected server availableSpace to remain known during edits")
+    }
+    #expect(await transport.queriedFreeSpacePaths(for: "nas.lan").count == nasFreeSpaceBefore)
+    #expect(
+      await transport.queriedFreeSpacePaths(for: "seedbox.lan").count == seedboxFreeSpaceBefore
+    )
+
+    // Wait for the single debounced destination probe to finish.
+    let deadline = ContinuousClock.now + .seconds(3)
+    while ContinuousClock.now < deadline {
+      if let target = appState.multiServerImportPlan?.targets.first(where: {
+        $0.serverID == nas.id
+      }),
+        target.availableSpace == .known(bytes: 99_000_000_000, path: "/Media Files")
+      {
+        break
+      }
+      try await Task.sleep(nanoseconds: 15_000_000)
+    }
+
+    let nasPaths = await transport.queriedFreeSpacePaths(for: "nas.lan")
+    let seedboxPaths = await transport.queriedFreeSpacePaths(for: "seedbox.lan")
+    #expect(nasPaths.count == nasFreeSpaceBefore + 1)
+    #expect(nasPaths.last == "/Media Files")
+    #expect(seedboxPaths.count == seedboxFreeSpaceBefore)
+    #expect(await transport.sessionGetCount(for: "nas.lan") == nasSessionBefore)
+    #expect(await transport.sessionGetCount(for: "seedbox.lan") == seedboxSessionBefore)
+    #expect(await transport.torrentGetCount(for: "nas.lan") == nasTorrentGetBefore)
+    #expect(await transport.torrentGetCount(for: "seedbox.lan") == seedboxTorrentGetBefore)
+
+    // Adding a trailing space keeps the draft verbatim without triggering a new probe.
+    appState.setMultiServerImportDownloadDir("/Media Files ", for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "/Media Files ")
+    let nasAfterSpace = try #require(
+      appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })
+    )
+    #expect(nasAfterSpace.availableSpace == .known(bytes: 99_000_000_000, path: "/Media Files"))
+    #expect(await transport.queriedFreeSpacePaths(for: "nas.lan").count == nasFreeSpaceBefore + 1)
+  }
+
+  @MainActor
+  @Test("Execute commits uncommitted path draft and preserves final live preflight")
+  func executeCommitsPathDraftAndPreservesLivePreflight() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-execute-preflight")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.configure(
+      host: "remote.lan",
+      downloadDir: "/home/remote/data",
+      dhtEnabled: true,
+      refuseDisableDHT: true
+    )
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let remote = ServerProfile(id: UUID(), name: "Remote", host: "remote.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas, remote],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 10_000_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = false
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "1", count: 40))&dn=Media"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id, remote.id],
+      initialPaused: false
+    )
+    appState.setMultiServerImportPaused(false, for: remote.id)
+    await appState.refreshMultiServerImportProbes()
+
+    // Edit path with trailing space while debounce is still pending, and enable PT Safe Mode.
+    appState.setMultiServerImportDownloadDir("  /Media Files  ", for: nas.id)
+    appState.ptSafeModeEnabled = true
+
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.targetOutcomes[0].status == .confirmed)
+    #expect(await transport.lastAddDownloadDir(for: "nas.lan") == "/Media Files")
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "/Media Files")
+    // Final live preflight still blocks unsafe remote target.
+    #expect(result.targetOutcomes[1].status == .failed)
+    #expect(result.targetOutcomes[1].failureCategory == .ptSafeBlocked)
+    #expect(await transport.countAdds(for: "remote.lan") == 0)
+  }
+
+  @MainActor
+  @Test("Committing Target Path immediately flushes pending debounced probe")
+  func commitAcceleratesPendingDebouncedProbe() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-commit-flush")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.configure(host: "seedbox.lan", downloadDir: "/home/sb/data")
+    await transport.setFreeSpace(bytes: 77_000_000_000, for: "nas.lan", path: "/Fast Commit")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 10_000_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "2", count: 40))&dn=Commit"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id, seedbox.id],
+      initialPaused: false
+    )
+    await appState.refreshMultiServerImportProbes()
+    let nasBefore = await transport.queriedFreeSpacePaths(for: "nas.lan").count
+    let seedboxBefore = await transport.queriedFreeSpacePaths(for: "seedbox.lan").count
+
+    appState.setMultiServerImportDownloadDir("/Fast Commit ", for: nas.id)
+    #expect(await transport.queriedFreeSpacePaths(for: "nas.lan").count == nasBefore)
+
+    // Blur/Return commits and flushes immediately instead of waiting for the 10s debounce.
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    #expect(appState.multiServerImportDownloadDirDraft(for: nas.id) == "/Fast Commit")
+
+    let deadline = ContinuousClock.now + .seconds(2)
+    while ContinuousClock.now < deadline {
+      if let target = appState.multiServerImportPlan?.targets.first(where: {
+        $0.serverID == nas.id
+      }),
+        target.availableSpace == .known(bytes: 77_000_000_000, path: "/Fast Commit")
+      {
+        break
+      }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    let nasPaths = await transport.queriedFreeSpacePaths(for: "nas.lan")
+    let seedboxPaths = await transport.queriedFreeSpacePaths(for: "seedbox.lan")
+    #expect(nasPaths.count == nasBefore + 1)
+    #expect(nasPaths.last == "/Fast Commit")
+    #expect(seedboxPaths.count == seedboxBefore)
+  }
+
+  @MainActor
+  @Test("Replacing an active in-flight destination probe clears probing state immediately")
+  func replacingInFlightDestinationProbeClearsProbingFlag() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-replace-inflight")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.setFreeSpace(bytes: 44_000_000_000, for: "nas.lan", path: "/Second Path")
+    await transport.enableFreeSpaceGate(for: "nas.lan", path: "/First Path")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 5_000_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "3", count: 40))&dn=Replace"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id],
+      initialPaused: false
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    // Start first probe immediately via commit and hold it inside getFreeSpace.
+    appState.setMultiServerImportDownloadDir("/First Path", for: nas.id)
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    await transport.waitForFreeSpaceGateEntry(for: "nas.lan", path: "/First Path")
+    #expect(appState.isMultiServerImportProbing == true)
+
+    // Typing a new path replaces the active RPC task with a sleeping debounce task.
+    appState.setMultiServerImportDownloadDir("/Second Path", for: nas.id)
+    #expect(appState.isMultiServerImportProbing == false)
+
+    // Releasing the superseded RPC must not write stale free space.
+    await transport.releaseFreeSpaceGate(for: "nas.lan", path: "/First Path")
+    await transport.releaseAllGates()
+    let targetAfterRelease = try #require(
+      appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })
+    )
+    #expect(targetAfterRelease.availableSpace == .unknown(reason: nil))
+    #expect(appState.isMultiServerImportProbing == false)
+  }
+
+  @MainActor
+  @Test("Concurrent full probe marking server unavailable clears stale space and skips re-probe")
+  func concurrentFullProbeUnavailableAndExcludedMergeSafely() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-mid-probe-merge")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.configure(host: "seedbox.lan", downloadDir: "/home/sb/data")
+    await transport.setFreeSpace(bytes: 55_000_000_000, for: "nas.lan", path: "/Edited Path")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 5_000_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "4", count: 40))&dn=Merge"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id, seedbox.id],
+      initialPaused: false
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    // Gate seedbox's session-get during refresh so nas finishes probing first while refresh runs.
+    await transport.setSessionGetFails(true, for: "nas.lan")
+    await transport.enableSessionGetGate(for: "seedbox.lan")
+    let refreshTask = Task { @MainActor in
+      await appState.refreshMultiServerImportProbes()
+    }
+    await transport.waitForSessionGetGateEntry(for: "seedbox.lan")
+
+    // Complete a destination probe for nas with /Edited Path before the full refresh merges.
+    appState.setMultiServerImportDownloadDir("/Edited Path", for: nas.id)
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    let probeDeadline = ContinuousClock.now + .seconds(2)
+    while ContinuousClock.now < probeDeadline {
+      if appState.fleetBridge.multiServerImportProbes[nas.id]?.availableSpace
+        == .known(bytes: 55_000_000_000, path: "/Edited Path")
+      {
+        break
+      }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    let nasFreeSpaceBeforeRelease = await transport.queriedFreeSpacePaths(for: "nas.lan").count
+    await transport.releaseSessionGetGate(for: "seedbox.lan")
+    await refreshTask.value
+    await transport.releaseAllGates()
+
+    // Unavailable full-probe result must NOT keep stale free space from the concurrent edit.
+    let nasTarget = try #require(
+      appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })
+    )
+    #expect(nasTarget.availableSpace == .unknown(reason: nil))
+    #expect(
+      await transport.queriedFreeSpacePaths(for: "nas.lan").count == nasFreeSpaceBeforeRelease)
+  }
+
+  @MainActor
+  @Test("Dismiss and reopen keeps destination probe generations monotonic against unwinding RPC")
+  func dismissReopenDestinationProbeGenerationsStayMonotonic() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue536-monotonic-gen")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "nas.lan", downloadDir: "/volume1/default")
+    await transport.setFreeSpace(bytes: 11_000_000_000, for: "nas.lan", path: "/Old Review")
+    await transport.setFreeSpace(bytes: 22_000_000_000, for: "nas.lan", path: "/New Review")
+    await transport.enableFreeSpaceGate(for: "nas.lan", path: "/Old Review")
+    await transport.enableFreeSpaceGate(for: "nas.lan", path: "/New Review")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let appState = AppState(
+      profiles: [nas],
+      selectedProfileID: nas.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.fleetBridge.multiServerImportPathDebounceNanoseconds = 5_000_000_000
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/default",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "5", count: 40))&dn=Monotonic"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id],
+      initialPaused: false
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    // Start probe T1 and hold it inside getFreeSpace.
+    appState.setMultiServerImportDownloadDir("/Old Review", for: nas.id)
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    await transport.waitForFreeSpaceGateEntry(for: "nas.lan", path: "/Old Review")
+    let genBeforeDismiss = try #require(
+      appState.fleetBridge.multiServerImportDestinationProbeGenerations[nas.id]
+    )
+
+    // Dismiss and reopen while T1 is still unwinding.
+    appState.dismissMultiServerImportSheet()
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [nas.id],
+      initialPaused: false
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    // Start probe T2 and hold it inside getFreeSpace.
+    appState.setMultiServerImportDownloadDir("/New Review", for: nas.id)
+    appState.commitMultiServerImportDownloadDir(for: nas.id)
+    await transport.waitForFreeSpaceGateEntry(for: "nas.lan", path: "/New Review")
+    let genAfterReopen = try #require(
+      appState.fleetBridge.multiServerImportDestinationProbeGenerations[nas.id]
+    )
+    #expect(genAfterReopen > genBeforeDismiss)
+    #expect(appState.isMultiServerImportProbing == true)
+
+    // Unwinding T1 must NOT clear T2's active probing state or task slot.
+    await transport.releaseFreeSpaceGate(for: "nas.lan", path: "/Old Review")
+    try await Task.sleep(nanoseconds: 25_000_000)
+    #expect(appState.isMultiServerImportProbing == true)
+    #expect(appState.fleetBridge.multiServerImportDestinationProbeTasks[nas.id] != nil)
+
+    // Releasing T2 populates the new review's space and clears probing state.
+    await transport.releaseFreeSpaceGate(for: "nas.lan", path: "/New Review")
+    let deadline = ContinuousClock.now + .seconds(2)
+    while ContinuousClock.now < deadline {
+      if appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })?
+        .availableSpace == .known(bytes: 22_000_000_000, path: "/New Review")
+      {
+        break
+      }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let target = try #require(
+      appState.multiServerImportPlan?.targets.first(where: { $0.serverID == nas.id })
+    )
+    #expect(target.availableSpace == .known(bytes: 22_000_000_000, path: "/New Review"))
+    #expect(appState.isMultiServerImportProbing == false)
+    await transport.releaseAllGates()
   }
 
   @MainActor

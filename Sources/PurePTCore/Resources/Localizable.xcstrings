@@ -54451,6 +54451,28 @@
         }
       }
     },
+    "Searching transfers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching transfers"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscando transferencias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在搜索传输任务"
+          }
+        }
+      }
+    },
     "Review PT Safe Mode and Hit & Run protection rules.": {
       "localizations": {
         "en": {

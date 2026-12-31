@@ -1,6 +1,7 @@
 import Foundation
-import PurePTCore
 import Testing
+
+@testable import PurePTCore
 
 @Suite("Issue #336 Remote Transfer Browser")
 struct Issue336RemoteTransferBrowserTests {
@@ -580,6 +581,7 @@ struct Issue336RemoteTransferBrowserTests {
     // Search must not match raw passkeys.
     browser.setFilter(.all)
     browser.setSearchQuery("txsecret")
+    await browser.searchIndexBuildTaskForTesting?.value
     #expect(browser.viewState == .noResults(totalCount: 3))
     browser.setSearchQuery("")
     browser.setFilter(.seeding)
@@ -912,6 +914,7 @@ struct Issue336RemoteTransferBrowserTests {
 
     // Non-matching search -> .noResults(totalCount: 1), then clearFiltersAndSearch -> .populated.
     browser.setSearchQuery("nonexistent")
+    await browser.searchIndexBuildTaskForTesting?.value
     #expect(browser.viewState == .noResults(totalCount: 1))
     browser.clearFiltersAndSearch()
     #expect(browser.viewState == .populated)
@@ -1132,6 +1135,7 @@ struct Issue336RemoteTransferBrowserTests {
     let targetID = TorrentID(String(format: "%040x", 778))
     browser.selectTorrent(targetID)
     browser.setSearchQuery("cafe featured")
+    await browser.searchIndexBuildTaskForTesting?.value
     #expect(browser.visibleRows.map(\.id) == [targetID])
 
     // Sparse delta updates 2 rows and removes 2 unrelated rows; search & selection stay intact.

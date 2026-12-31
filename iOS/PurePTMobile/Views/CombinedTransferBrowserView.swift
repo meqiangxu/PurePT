@@ -128,8 +128,9 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
         selectedScopedIDs.removeAll()
       }
     }
-    .onChange(of: coordinator.visibleRows) { _, rows in
-      let valid = Set(rows.map(\.scopedID))
+    .onChange(of: coordinator.visibleRowsVersion) { _, _ in
+      guard isSelecting, !selectedScopedIDs.isEmpty else { return }
+      let valid = Set(coordinator.visibleRows.map(\.scopedID))
       selectedScopedIDs = selectedScopedIDs.intersection(valid)
     }
   }

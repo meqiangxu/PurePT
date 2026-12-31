@@ -183,36 +183,169 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     server: CombinedServerState,
     locale: String = L10n.currentLocale
   ) {
-    self.scopedID = ScopedTorrentID(serverID: server.id, torrentID: summary.id)
-    self.serverID = server.id
-    self.serverName = server.profileName
-    self.engine = server.engine
-    self.serverHealth = server.health
-    self.isServerStale = server.isStale
+    self.init(
+      summary: summary,
+      serverID: server.id,
+      serverName: server.profileName,
+      engine: server.engine,
+      serverHealth: server.health,
+      isServerStale: server.isStale,
+      previous: nil,
+      locale: locale
+    )
+  }
+
+  init(
+    summary: FleetTorrentSummary,
+    serverID: UUID,
+    serverName: String,
+    engine: EngineKind,
+    serverHealth: FleetHealthStatus,
+    isServerStale: Bool,
+    previous: CombinedTransferRowPresentation?,
+    locale: String
+  ) {
+    self.scopedID = ScopedTorrentID(serverID: serverID, torrentID: summary.id)
+    self.serverID = serverID
+    self.serverName = serverName
+    self.engine = engine
+    self.serverHealth = serverHealth
+    self.isServerStale = isServerStale
     self.torrentID = summary.id
-    let redactedName = SensitiveTextRedactor.redactTorrentSourceName(
-      summary.name,
-      isTransferTitle: true
-    ).trimmingCharacters(in: .whitespacesAndNewlines)
-    self.name =
-      (summary.hasNameEvidence && !redactedName.isEmpty)
-      ? redactedName
-      : L10n.string("Untitled Torrent", locale: locale)
+    if let previous,
+      previous.summary.name == summary.name,
+      previous.summary.hasNameEvidence == summary.hasNameEvidence
+    {
+      self.name = previous.name
+    } else {
+      let redactedName = SensitiveTextRedactor.redactTorrentSourceName(
+        summary.name,
+        isTransferTitle: true
+      ).trimmingCharacters(in: .whitespacesAndNewlines)
+      self.name =
+        (summary.hasNameEvidence && !redactedName.isEmpty)
+        ? redactedName
+        : L10n.string("Untitled Torrent", locale: locale)
+    }
     self.status = summary.status
     self.hasError = summary.hasError
     self.redactedErrorMessage = summary.redactedErrorMessage
-    self.stateLabel = summary.status.label
+    if let previous, previous.status == summary.status {
+      self.stateLabel = previous.stateLabel
+    } else {
+      self.stateLabel = summary.status.label(locale: locale)
+    }
     self.stateSymbolName =
       summary.hasError ? "exclamationmark.triangle.fill" : summary.status.symbolName
     self.progress = summary.percentDone
-    self.progressText = Formatters.percent(summary.percentDone)
-    self.sizeText = Formatters.compactBytes(summary.totalSize)
+    if let previous, previous.progress == summary.percentDone {
+      self.progressText = previous.progressText
+    } else {
+      self.progressText = Formatters.percent(summary.percentDone)
+    }
+    if let previous, previous.summary.totalSize == summary.totalSize {
+      self.sizeText = previous.sizeText
+    } else {
+      self.sizeText = Formatters.compactBytes(summary.totalSize)
+    }
     self.rateDownload = summary.rateDownload
     self.rateUpload = summary.rateUpload
-    self.downloadRateText = Formatters.compactSpeed(summary.rateDownload)
-    self.uploadRateText = Formatters.compactSpeed(summary.rateUpload)
+    if let previous, previous.rateDownload == summary.rateDownload {
+      self.downloadRateText = previous.downloadRateText
+    } else {
+      self.downloadRateText = Formatters.compactSpeed(summary.rateDownload)
+    }
+    if let previous, previous.rateUpload == summary.rateUpload {
+      self.uploadRateText = previous.uploadRateText
+    } else {
+      self.uploadRateText = Formatters.compactSpeed(summary.rateUpload)
+    }
     self.primaryTrackerHost = summary.primaryTrackerHost
     self.labels = summary.labels
+    self.summary = summary
+  }
+
+  func withServerHeader(
+    serverID: UUID,
+    serverName: String,
+    engine: EngineKind,
+    serverHealth: FleetHealthStatus,
+    isServerStale: Bool
+  ) -> CombinedTransferRowPresentation {
+    CombinedTransferRowPresentation(
+      scopedID: scopedID,
+      serverID: serverID,
+      serverName: serverName,
+      engine: engine,
+      serverHealth: serverHealth,
+      isServerStale: isServerStale,
+      torrentID: torrentID,
+      name: name,
+      status: status,
+      stateLabel: stateLabel,
+      stateSymbolName: stateSymbolName,
+      progress: progress,
+      progressText: progressText,
+      sizeText: sizeText,
+      rateDownload: rateDownload,
+      rateUpload: rateUpload,
+      downloadRateText: downloadRateText,
+      uploadRateText: uploadRateText,
+      hasError: hasError,
+      redactedErrorMessage: redactedErrorMessage,
+      primaryTrackerHost: primaryTrackerHost,
+      labels: labels,
+      summary: summary
+    )
+  }
+
+  private init(
+    scopedID: ScopedTorrentID,
+    serverID: UUID,
+    serverName: String,
+    engine: EngineKind,
+    serverHealth: FleetHealthStatus,
+    isServerStale: Bool,
+    torrentID: TorrentID,
+    name: String,
+    status: TorrentStatus,
+    stateLabel: String,
+    stateSymbolName: String,
+    progress: Double,
+    progressText: String,
+    sizeText: String,
+    rateDownload: Int64,
+    rateUpload: Int64,
+    downloadRateText: String,
+    uploadRateText: String,
+    hasError: Bool,
+    redactedErrorMessage: String?,
+    primaryTrackerHost: String?,
+    labels: [String],
+    summary: FleetTorrentSummary
+  ) {
+    self.scopedID = scopedID
+    self.serverID = serverID
+    self.serverName = serverName
+    self.engine = engine
+    self.serverHealth = serverHealth
+    self.isServerStale = isServerStale
+    self.torrentID = torrentID
+    self.name = name
+    self.status = status
+    self.stateLabel = stateLabel
+    self.stateSymbolName = stateSymbolName
+    self.progress = progress
+    self.progressText = progressText
+    self.sizeText = sizeText
+    self.rateDownload = rateDownload
+    self.rateUpload = rateUpload
+    self.downloadRateText = downloadRateText
+    self.uploadRateText = uploadRateText
+    self.hasError = hasError
+    self.redactedErrorMessage = redactedErrorMessage
+    self.primaryTrackerHost = primaryTrackerHost
+    self.labels = labels
     self.summary = summary
   }
 }
@@ -242,6 +375,8 @@ public enum CombinedTransferViewState: Equatable, Sendable {
 public final class MobileFleetTransferCoordinator {
   /// Default elapsed duration in seconds before an unrefreshed server snapshot is marked stale.
   public nonisolated static let defaultStaleThreshold: TimeInterval = 30.0
+  /// Row count at or below which projection runs synchronously on the main actor.
+  nonisolated static let defaultSyncProjectionThreshold: Int = 64
 
   /// Per-server health and freshness states ordered consistently with saved servers.
   public private(set) var serverStates: [CombinedServerState] = []
@@ -249,6 +384,8 @@ public final class MobileFleetTransferCoordinator {
   public private(set) var aggregateSummary: FleetAggregateSummary = .empty
   /// Filtered, sorted, server-scoped rows ready for rendering.
   public private(set) var visibleRows: [CombinedTransferRowPresentation] = []
+  /// Monotonic counter incremented whenever `visibleRows` is updated.
+  public private(set) var visibleRowsVersion: UInt64 = 0
   /// Per-filter counts across the currently scoped server(s).
   public private(set) var filterCounts: [TorrentFilter: Int] = [:]
   /// Active status filter.
@@ -299,6 +436,8 @@ public final class MobileFleetTransferCoordinator {
     var saved: SavedServerState
     var lastSnapshot: FleetServerSnapshot?
     var lastKnownSummaries: [FleetTorrentSummary] = []
+    var summariesRevision: UInt64 = 0
+    var cachedErrorCount: Int = 0
     var lastSuccessfulUpdatedAt: Date?
     var lastErrorMessage: String?
     var isPolling: Bool = false
@@ -308,8 +447,14 @@ public final class MobileFleetTransferCoordinator {
   private let fleetMonitor: FleetMonitor
   private let staleThreshold: TimeInterval
   private let now: @Sendable () -> Date
+  private let projector = CombinedTransferProjector()
 
   private var scopeGeneration: UInt64 = 0
+  private var projectionVersion: UInt64 = 0
+  private var committedProjectionVersion: UInt64 = 0
+  private var nextSummariesRevision: UInt64 = 0
+  private var activeProjectionTask: Task<Void, Never>?
+  private var activeProjectionTaskID: UUID?
   private var sceneActivity: TransferSceneActivity = .inactive
   private var orderedServerIDs: [UUID] = []
   private var recordsByID: [UUID: ServerRecord] = [:]
@@ -319,6 +464,14 @@ public final class MobileFleetTransferCoordinator {
   private var activeRefreshTaskTokens: [UUID: UUID] = [:]
   private var monitorControlTask: Task<Void, Never>?
   private var activeRefreshTasks: [UUID: Task<Void, Never>] = [:]
+
+  var syncProjectionThreshold: Int = MobileFleetTransferCoordinator.defaultSyncProjectionThreshold
+  @ObservationIgnored var projectionDidStartForTesting: (@Sendable (UInt64) async -> Void)?
+  @ObservationIgnored private(set) var completedProjectionCountForTesting: Int = 0
+  @ObservationIgnored private(set) var lastProjectionWasOffMainThreadForTesting: Bool = false
+  @ObservationIgnored private(set) var lastProjectionReusedEntriesForTesting: Int = 0
+  @ObservationIgnored private(set) var lastProjectionBuiltEntriesForTesting: Int = 0
+  @ObservationIgnored private(set) var lastProjectionSortedServersForTesting: Int = 0
 
   /// Creates a `MobileFleetTransferCoordinator` backed by `FleetMonitor`.
   public init(
@@ -383,8 +536,10 @@ public final class MobileFleetTransferCoordinator {
   /// Deactivates the combined view, stops all `FleetMonitor` tasks, and drops late responses.
   public func deactivate() {
     scopeGeneration &+= 1
+    let clearedGeneration = scopeGeneration
     isActive = false
     cancelActiveRefreshTasks()
+    cancelActiveProjection()
     activeRefreshCount = 0
     activePollTokensByServer.removeAll()
     for id in orderedServerIDs {
@@ -394,9 +549,10 @@ public final class MobileFleetTransferCoordinator {
     selectedScopedID = nil
     enforcingServerIDs.removeAll()
 
-    enqueueMonitorControl { [fleetMonitor] in
+    enqueueMonitorControl { [fleetMonitor, projector] in
       await fleetMonitor.setOnSnapshotUpdate(nil)
       await fleetMonitor.stopAll()
+      await projector.clearCaches(throughGeneration: clearedGeneration)
     }
 
     viewState = .inactive
@@ -419,10 +575,24 @@ public final class MobileFleetTransferCoordinator {
     {
       self.selectedScopedID = nil
     }
+    if !invalidatedIDs.isEmpty {
+      let filtered = visibleRows.filter { !invalidatedIDs.contains($0.serverID) }
+      if filtered.count != visibleRows.count {
+        visibleRows = filtered
+        visibleRowsVersion &+= 1
+      }
+    }
 
+    let activeTokens = activeServerTokensMap()
     let pollableProfiles = pollableProfilesList()
     let shouldRun = sceneActivity == .active && !pollableProfiles.isEmpty
-    enqueueMonitorControl { [weak self, fleetMonitor] in
+    enqueueMonitorControl { [weak self, fleetMonitor, projector] in
+      if !invalidatedIDs.isEmpty {
+        await projector.pruneCaches(
+          keepingTokens: activeTokens,
+          throughGeneration: expectedGen
+        )
+      }
       await fleetMonitor.setOnSnapshotUpdate { [weak self] update in
         Task { @MainActor [weak self] in
           guard let self else { return }
@@ -478,7 +648,7 @@ public final class MobileFleetTransferCoordinator {
       activePollTokensByServer[profile.id, default: []].insert(pollToken)
       recordsByID[profile.id]?.isPolling = true
     }
-    rebuildDerivedState()
+    refreshServerStatesOnly(localeID: L10n.currentLocale)
 
     defer {
       activeRefreshCount = max(0, activeRefreshCount - 1)
@@ -496,7 +666,7 @@ public final class MobileFleetTransferCoordinator {
           !(activePollTokensByServer[profile.id]?.isEmpty ?? true)
       }
       if isActive {
-        rebuildDerivedState()
+        refreshServerStatesOnly(localeID: L10n.currentLocale)
       }
     }
 
@@ -509,9 +679,16 @@ public final class MobileFleetTransferCoordinator {
       forceSessionFetch: forceSessionFetch
     )
     guard !Task.isCancelled, isActive, scopeGeneration == expectedGen else { return }
+    var didApplyAny = false
     for (id, update) in updates where tokensByID[id] == update.connectionToken {
-      applyUpdateIfCurrent(update, expectedGeneration: expectedGen)
+      if applyUpdateIfCurrent(update, expectedGeneration: expectedGen, scheduleProjection: false) {
+        didApplyAny = true
+      }
     }
+    if didApplyAny {
+      rebuildDerivedState()
+    }
+    await waitForProjection(atLeast: projectionVersion, expectedGeneration: expectedGen)
   }
 
   /// Refreshes a single server inside the combined view without affecting other servers.
@@ -532,7 +709,7 @@ public final class MobileFleetTransferCoordinator {
       self.isRefreshing = true
       self.activePollTokensByServer[id, default: []].insert(pollToken)
       self.recordsByID[id]?.isPolling = true
-      self.rebuildDerivedState()
+      self.refreshServerStatesOnly(localeID: L10n.currentLocale)
       defer {
         if var tokenSet = self.activePollTokensByServer[id] {
           tokenSet.remove(pollToken)
@@ -551,7 +728,7 @@ public final class MobileFleetTransferCoordinator {
           self.activeRefreshTasks.removeValue(forKey: id)
         }
         if self.isActive {
-          self.rebuildDerivedState()
+          self.refreshServerStatesOnly(localeID: L10n.currentLocale)
         }
       }
 
@@ -579,6 +756,10 @@ public final class MobileFleetTransferCoordinator {
         return
       }
       self.applyUpdateIfCurrent(update, expectedGeneration: expectedGen)
+      await self.waitForProjection(
+        atLeast: self.projectionVersion,
+        expectedGeneration: expectedGen
+      )
     }
     activeRefreshTasks[id] = task
     await task.value
@@ -647,7 +828,7 @@ public final class MobileFleetTransferCoordinator {
   public func setFilter(_ filter: TorrentFilter) {
     guard activeFilter != filter else { return }
     activeFilter = filter
-    rebuildDerivedState()
+    scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
   /// Filters the combined list to a single server UUID, or `nil` for all servers.
@@ -655,22 +836,23 @@ public final class MobileFleetTransferCoordinator {
     if let serverID, !orderedServerIDs.contains(serverID) { return }
     guard serverFilterID != serverID else { return }
     serverFilterID = serverID
-    rebuildDerivedState()
+    scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
   /// Updates the local multi-token search query across combined transfers.
   public func setSearchQuery(_ query: String) {
     guard searchQuery != query else { return }
     searchQuery = query
-    rebuildDerivedState()
+    scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
   /// Resets status filter, server filter, and search query to defaults.
   public func clearFiltersAndSearch() {
+    guard activeFilter != .all || serverFilterID != nil || !searchQuery.isEmpty else { return }
     activeFilter = .all
     serverFilterID = nil
     searchQuery = ""
-    rebuildDerivedState()
+    scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
   /// Records the currently selected server-scoped transfer row.
@@ -682,6 +864,33 @@ public final class MobileFleetTransferCoordinator {
   public func refreshLocalization() {
     guard isActive else { return }
     rebuildDerivedState()
+  }
+
+  func waitForPendingProjectionForTesting() async {
+    await waitForProjection(atLeast: projectionVersion, expectedGeneration: scopeGeneration)
+  }
+
+  func cachedServerIDsForTesting() async -> Set<UUID> {
+    await monitorControlTask?.value
+    return await projector.cachedServerIDs()
+  }
+
+  private func cancelActiveProjection() {
+    projectionVersion &+= 1
+    activeProjectionTask?.cancel()
+    activeProjectionTask = nil
+    activeProjectionTaskID = nil
+  }
+
+  private func waitForProjection(atLeast targetVersion: UInt64, expectedGeneration: UInt64) async {
+    while isActive,
+      scopeGeneration == expectedGeneration,
+      !Task.isCancelled,
+      committedProjectionVersion < targetVersion
+    {
+      guard let task = activeProjectionTask else { break }
+      await task.value
+    }
   }
 
   private func enqueueMonitorControl(_ operation: @escaping @Sendable () async -> Void) {
@@ -707,6 +916,18 @@ public final class MobileFleetTransferCoordinator {
       }
       return record.saved.profile
     }
+  }
+
+  private func activeServerTokensMap() -> [UUID: String] {
+    var activeTokens: [UUID: String] = [:]
+    activeTokens.reserveCapacity(orderedServerIDs.count)
+    for id in orderedServerIDs {
+      guard let record = recordsByID[id], record.saved.credentialLoadWarning == nil else {
+        continue
+      }
+      activeTokens[id] = record.saved.profile.fleetConnectionToken
+    }
+    return activeTokens
   }
 
   private func syncRecords(with servers: [SavedServerState]) -> Set<UUID> {
@@ -735,6 +956,9 @@ public final class MobileFleetTransferCoordinator {
         if tokenChanged || saved.credentialLoadWarning != nil {
           existing.lastSnapshot = nil
           existing.lastKnownSummaries = []
+          nextSummariesRevision &+= 1
+          existing.summariesRevision = nextSummariesRevision
+          existing.cachedErrorCount = 0
           existing.lastSuccessfulUpdatedAt = nil
           existing.lastErrorMessage = nil
           existing.isStaleByAge = false
@@ -747,37 +971,45 @@ public final class MobileFleetTransferCoordinator {
         }
         recordsByID[saved.id] = existing
       } else {
-        recordsByID[saved.id] = ServerRecord(saved: saved)
+        var record = ServerRecord(saved: saved)
+        nextSummariesRevision &+= 1
+        record.summariesRevision = nextSummariesRevision
+        recordsByID[saved.id] = record
       }
     }
     return invalidatedIDs
   }
 
+  @discardableResult
   private func applyUpdateIfCurrent(
     _ update: FleetSnapshotUpdate,
-    expectedGeneration: UInt64
-  ) {
-    guard isActive, scopeGeneration == expectedGeneration else { return }
+    expectedGeneration: UInt64,
+    scheduleProjection: Bool = true
+  ) -> Bool {
+    guard isActive, scopeGeneration == expectedGeneration else { return false }
     let id = update.snapshot.id
     guard var record = recordsByID[id], record.saved.credentialLoadWarning == nil else {
-      return
+      return false
     }
     guard record.saved.profile.fleetConnectionToken == update.connectionToken else {
-      return
+      return false
     }
     let lastSequence = lastAcceptedSequenceByProfile[id] ?? 0
     guard update.sequence > lastSequence else {
-      return
+      return false
     }
     lastAcceptedSequenceByProfile[id] = update.sequence
 
     // Reconciliation emits a placeholder before the first poll. It cannot clear a failure.
     if update.snapshot.health == .connecting, record.lastSnapshot?.health == .error {
-      return
+      return false
     }
     record.lastSnapshot = update.snapshot
     if update.snapshot.isConnected {
       record.lastKnownSummaries = update.snapshot.torrentSummaries
+      nextSummariesRevision &+= 1
+      record.summariesRevision = nextSummariesRevision
+      record.cachedErrorCount = update.snapshot.errorTorrentCount
       if let selectedScopedID, selectedScopedID.serverID == id,
         !record.lastKnownSummaries.contains(where: { $0.id == selectedScopedID.torrentID })
       {
@@ -796,7 +1028,10 @@ public final class MobileFleetTransferCoordinator {
     {
       onSafetyInvalidated?(id, checkedAt)
     }
-    rebuildDerivedState()
+    if scheduleProjection {
+      rebuildDerivedState()
+    }
+    return true
   }
 
   private func rebuildDerivedState() {
@@ -804,17 +1039,30 @@ public final class MobileFleetTransferCoordinator {
       viewState = .inactive
       return
     }
+    let localeID = L10n.currentLocale
+    guard refreshServerStatesOnly(localeID: localeID) else { return }
+    scheduleOrRunProjection(localeID: localeID)
+  }
+
+  @discardableResult
+  private func refreshServerStatesOnly(localeID: String) -> Bool {
+    guard isActive else {
+      viewState = .inactive
+      return false
+    }
     guard !orderedServerIDs.isEmpty else {
+      cancelActiveProjection()
       serverStates = []
       aggregateSummary = .empty
-      visibleRows = []
+      if !visibleRows.isEmpty {
+        visibleRows = []
+        visibleRowsVersion &+= 1
+      }
       filterCounts = Self.emptyFilterCounts()
       viewState = .noServers
-      return
+      return false
     }
 
-    let localeID = L10n.currentLocale
-    let locale = Locale(identifier: localeID)
     var builtStates: [CombinedServerState] = []
     var telemetryList: [FleetServerTelemetry] = []
     builtStates.reserveCapacity(orderedServerIDs.count)
@@ -822,7 +1070,7 @@ public final class MobileFleetTransferCoordinator {
 
     for id in orderedServerIDs {
       guard let record = recordsByID[id] else { continue }
-      let state = buildServerState(from: record)
+      let state = buildServerState(from: record, localeID: localeID)
       builtStates.append(state)
       telemetryList.append(
         FleetServerTelemetry(
@@ -849,172 +1097,255 @@ public final class MobileFleetTransferCoordinator {
 
     serverStates = builtStates
     aggregateSummary = FleetAggregateSummary.aggregate(from: telemetryList)
-    let stateByID = Dictionary(uniqueKeysWithValues: builtStates.map { ($0.id, $0) })
+    return true
+  }
 
-    // Build snapshots carrying preserved summaries for offline servers marked stale.
-    let scopedStates: [CombinedServerState]
-    if let serverFilterID {
-      scopedStates = builtStates.filter { $0.id == serverFilterID }
-    } else {
-      scopedStates = builtStates
+  private func scopedStatesList(from states: [CombinedServerState]) -> [CombinedServerState] {
+    guard let serverFilterID else { return states }
+    return states.filter { $0.id == serverFilterID }
+  }
+
+  private func totalScopedSummaryCount(for scopedStates: [CombinedServerState]) -> Int {
+    var total = 0
+    for state in scopedStates {
+      total += recordsByID[state.id]?.lastKnownSummaries.count ?? 0
+    }
+    return total
+  }
+
+  private func scheduleOrRunProjection(localeID: String) {
+    guard isActive else {
+      viewState = .inactive
+      return
+    }
+    guard !orderedServerIDs.isEmpty else {
+      cancelActiveProjection()
+      if !visibleRows.isEmpty {
+        visibleRows = []
+        visibleRowsVersion &+= 1
+      }
+      filterCounts = Self.emptyFilterCounts()
+      viewState = .noServers
+      return
     }
 
-    var counts = Self.emptyFilterCounts()
-    var totalScopedCount = 0
-    var snapshotsForSearch: [FleetServerSnapshot] = []
-    snapshotsForSearch.reserveCapacity(scopedStates.count)
+    let scopedStates = scopedStatesList(from: serverStates)
+    let totalCount = totalScopedSummaryCount(for: scopedStates)
+    let expectedGen = scopeGeneration
 
-    for state in scopedStates {
-      guard let record = recordsByID[state.id] else { continue }
-      let summaries = record.lastKnownSummaries
-      totalScopedCount += summaries.count
-      for summary in summaries {
-        for filter in TorrentFilter.mobileCombinedCases where filter.matches(summary) {
-          counts[filter, default: 0] += 1
-        }
+    cancelActiveProjection()
+    let version = projectionVersion
+
+    if totalCount == 0 {
+      if !visibleRows.isEmpty {
+        visibleRows = []
+        visibleRowsVersion &+= 1
       }
-      snapshotsForSearch.append(
-        FleetServerSnapshot(
-          id: state.id,
-          profileName: state.profileName,
-          displayAddress: state.redactedEndpoint,
-          engine: state.engine,
-          isSelected: false,
-          isMonitoringEnabled: state.canPoll,
-          health: state.health,
-          isConnected: state.isConnected,
-          downloadSpeed: state.downloadSpeed,
-          uploadSpeed: state.uploadSpeed,
-          activeTorrentCount: state.activeTorrentCount,
-          totalTorrentCount: state.totalTorrentCount,
-          errorTorrentCount: state.errorTorrentCount,
-          isPTSafe: state.isPTSafe,
-          unsafeProtocols: state.unsafeProtocols,
-          lastErrorMessage: state.lastErrorMessage,
-          lastUpdatedAt: state.lastUpdatedAt,
-          torrentSummaries: summaries
+      filterCounts = Self.emptyFilterCounts()
+      viewState = resolveViewState(
+        hasRows: false,
+        totalScopedCount: 0,
+        scopedStates: scopedStates,
+        localeID: localeID
+      )
+      committedProjectionVersion = version
+      return
+    }
+
+    if totalCount <= syncProjectionThreshold {
+      let request = makeProjectionRequest(
+        version: version,
+        scopeGeneration: expectedGen,
+        localeID: localeID,
+        scopedStates: scopedStates
+      )
+      let result = CombinedTransferProjector.computeSynchronously(request: request)
+      commitProjectionResult(
+        result,
+        expectedGeneration: expectedGen,
+        wasOffMainThread: false
+      )
+      return
+    }
+
+    let taskID = UUID()
+    let query = searchQuery
+    let filter = activeFilter
+    let filterServerID = serverFilterID
+    let didStartHook = projectionDidStartForTesting
+    activeProjectionTaskID = taskID
+    activeProjectionTask = Task { @MainActor [weak self] in
+      // Yield one turn so synchronous bursts of typing or poll snapshots coalesce.
+      await Task.yield()
+      guard let self else { return }
+      guard !Task.isCancelled,
+        self.isActive,
+        self.scopeGeneration == expectedGen,
+        self.projectionVersion == version,
+        self.activeProjectionTaskID == taskID
+      else {
+        if self.activeProjectionTaskID == taskID {
+          self.activeProjectionTask = nil
+          self.activeProjectionTaskID = nil
+        }
+        return
+      }
+
+      let currentScopedStates = self.scopedStatesList(from: self.serverStates)
+      let request = self.makeProjectionRequest(
+        version: version,
+        scopeGeneration: expectedGen,
+        localeID: localeID,
+        scopedStates: currentScopedStates,
+        query: query,
+        filter: filter,
+        serverFilterID: filterServerID,
+        didStartHook: didStartHook
+      )
+      let projector = self.projector
+      let result = await projector.project(request: request)
+      if self.activeProjectionTaskID == taskID {
+        self.activeProjectionTask = nil
+        self.activeProjectionTaskID = nil
+      }
+      guard !Task.isCancelled,
+        let result,
+        self.isActive,
+        self.scopeGeneration == expectedGen,
+        self.projectionVersion == version
+      else {
+        return
+      }
+      self.commitProjectionResult(
+        result,
+        expectedGeneration: expectedGen,
+        wasOffMainThread: true
+      )
+    }
+  }
+
+  private func makeProjectionRequest(
+    version: UInt64,
+    scopeGeneration: UInt64,
+    localeID: String,
+    scopedStates: [CombinedServerState],
+    query: String? = nil,
+    filter: TorrentFilter? = nil,
+    serverFilterID: UUID?? = nil,
+    didStartHook: (@Sendable (UInt64) async -> Void)? = nil
+  ) -> CombinedTransferProjector.ProjectionRequest {
+    let activeTokens = activeServerTokensMap()
+    var inputs: [CombinedTransferProjector.ServerInput] = []
+    inputs.reserveCapacity(scopedStates.count)
+    for state in scopedStates {
+      guard let record = recordsByID[state.id], record.saved.credentialLoadWarning == nil else {
+        continue
+      }
+      inputs.append(
+        CombinedTransferProjector.ServerInput(
+          header: CombinedTransferProjector.ServerHeader(
+            id: state.id,
+            profileName: state.profileName,
+            engine: state.engine,
+            health: state.health,
+            isStale: state.isStale
+          ),
+          connectionToken: state.fleetConnectionToken,
+          summariesRevision: record.summariesRevision,
+          summaries: record.lastKnownSummaries
         )
       )
     }
-    filterCounts = counts
+    return CombinedTransferProjector.ProjectionRequest(
+      version: version,
+      scopeGeneration: scopeGeneration,
+      localeID: localeID,
+      activeFilter: filter ?? activeFilter,
+      serverFilterID: serverFilterID ?? self.serverFilterID,
+      searchQuery: query ?? searchQuery,
+      activeServerTokens: activeTokens,
+      scopedServers: inputs,
+      didStartHook: didStartHook
+    )
+  }
 
-    let queryTokens =
-      searchQuery
-      .components(separatedBy: .whitespacesAndNewlines)
-      .map {
-        FleetSearchEngine.fold($0.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale)
-      }
-      .filter { !$0.isEmpty }
-
-    var matchedRows: [CombinedTransferRowPresentation] = []
-    if queryTokens.isEmpty {
-      for snapshot in snapshotsForSearch {
-        guard let serverState = stateByID[snapshot.id] else { continue }
-        for summary in snapshot.torrentSummaries where activeFilter.matches(summary) {
-          matchedRows.append(
-            CombinedTransferRowPresentation(
-              summary: summary,
-              server: serverState,
-              locale: localeID
-            )
-          )
-        }
-      }
-    } else {
-      for snapshot in snapshotsForSearch {
-        guard let serverState = stateByID[snapshot.id] else { continue }
-        let foldedServerName = FleetSearchEngine.fold(serverState.profileName, locale: locale)
-        let foldedEngine = FleetSearchEngine.fold(serverState.engine.displayName, locale: locale)
-        let remainingTokens = queryTokens.filter { token in
-          !foldedServerName.contains(token) && !foldedEngine.contains(token)
-        }
-        let filteredSummaries = snapshot.torrentSummaries.filter { activeFilter.matches($0) }
-        guard !filteredSummaries.isEmpty else { continue }
-        if remainingTokens.isEmpty {
-          for summary in filteredSummaries {
-            matchedRows.append(
-              CombinedTransferRowPresentation(
-                summary: summary,
-                server: serverState,
-                locale: localeID
-              )
-            )
-          }
-        } else {
-          let filteredSnapshot = FleetServerSnapshot(
-            id: snapshot.id,
-            profileName: snapshot.profileName,
-            displayAddress: snapshot.displayAddress,
-            engine: snapshot.engine,
-            isSelected: false,
-            isMonitoringEnabled: snapshot.isMonitoringEnabled,
-            health: snapshot.health,
-            isConnected: snapshot.isConnected,
-            downloadSpeed: snapshot.downloadSpeed,
-            uploadSpeed: snapshot.uploadSpeed,
-            activeTorrentCount: snapshot.activeTorrentCount,
-            totalTorrentCount: snapshot.totalTorrentCount,
-            errorTorrentCount: snapshot.errorTorrentCount,
-            isPTSafe: snapshot.isPTSafe,
-            unsafeProtocols: snapshot.unsafeProtocols,
-            lastErrorMessage: snapshot.lastErrorMessage,
-            lastUpdatedAt: snapshot.lastUpdatedAt,
-            torrentSummaries: filteredSummaries
-          )
-          let hits = FleetSearchEngine.search(
-            query: remainingTokens.joined(separator: " "),
-            in: [filteredSnapshot],
-            limit: max(100, filteredSummaries.count),
-            locale: locale
-          )
-          for hit in hits {
-            matchedRows.append(
-              CombinedTransferRowPresentation(
-                summary: hit.torrent,
-                server: serverState,
-                locale: localeID
-              )
-            )
-          }
-        }
+  private func commitProjectionResult(
+    _ result: CombinedTransferProjector.ProjectionResult,
+    expectedGeneration: UInt64,
+    wasOffMainThread: Bool
+  ) {
+    guard isActive,
+      scopeGeneration == expectedGeneration,
+      result.version == projectionVersion
+    else {
+      return
+    }
+    var errorCountsChanged = false
+    for update in result.perServerErrorCounts {
+      if var record = recordsByID[update.serverID],
+        record.summariesRevision == update.summariesRevision,
+        record.cachedErrorCount != update.errorCount
+      {
+        record.cachedErrorCount = update.errorCount
+        recordsByID[update.serverID] = record
+        errorCountsChanged = true
       }
     }
-
-    matchedRows.sort { lhs, rhs in
-      if lhs.hasError != rhs.hasError {
-        return lhs.hasError && !rhs.hasError
-      }
-      if lhs.summary.isActive != rhs.summary.isActive {
-        return lhs.summary.isActive && !rhs.summary.isActive
-      }
-      let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-      if nameOrder != .orderedSame {
-        return nameOrder == .orderedAscending
-      }
-      let serverOrder = lhs.serverName.localizedCaseInsensitiveCompare(rhs.serverName)
-      if serverOrder != .orderedSame {
-        return serverOrder == .orderedAscending
-      }
-      return lhs.scopedID.id < rhs.scopedID.id
+    if errorCountsChanged {
+      _ = refreshServerStatesOnly(localeID: result.localeID)
     }
 
-    visibleRows = matchedRows
+    visibleRows = result.visibleRows
+    visibleRowsVersion &+= 1
+    filterCounts = result.filterCounts
+    let currentScopedStates = scopedStatesList(from: serverStates)
+    viewState = resolveViewState(
+      hasRows: !result.visibleRows.isEmpty,
+      totalScopedCount: result.totalScopedCount,
+      scopedStates: currentScopedStates,
+      localeID: result.localeID
+    )
+    committedProjectionVersion = result.version
+    completedProjectionCountForTesting += 1
+    lastProjectionWasOffMainThreadForTesting = wasOffMainThread && result.ranOffMainThread
+    lastProjectionReusedEntriesForTesting = result.reusedEntryCount
+    lastProjectionBuiltEntriesForTesting = result.builtEntryCount
+    lastProjectionSortedServersForTesting = result.sortedServerCount
+  }
 
-    let scopedServer = serverFilterID.flatMap { stateByID[$0] }
+  private func resolveViewState(
+    hasRows: Bool,
+    totalScopedCount: Int,
+    scopedStates: [CombinedServerState],
+    localeID: String
+  ) -> CombinedTransferViewState {
+    if hasRows {
+      return .populated
+    }
+    if totalScopedCount > 0 {
+      return .noResults(totalCount: totalScopedCount)
+    }
     let anyConnected = scopedStates.contains(where: \.isConnected)
     let anyConnecting = scopedStates.contains(where: { $0.health == .connecting })
-    if !matchedRows.isEmpty {
-      viewState = .populated
-    } else if totalScopedCount > 0 {
-      viewState = .noResults(totalCount: totalScopedCount)
-    } else if anyConnecting && !anyConnected {
-      viewState = .loading
-    } else if !anyConnected {
+    if anyConnecting && !anyConnected {
+      return .loading
+    }
+    if !anyConnected {
+      let scopedServer = serverFilterID.flatMap { targetID in
+        scopedStates.first { $0.id == targetID }
+      }
       let fallbackMessage: String
       if let scopedServer, scopedStates.count == 1 {
-        fallbackMessage = L10n.format("%@ is currently offline.", scopedServer.profileName)
+        fallbackMessage = L10n.format(
+          "%@ is currently offline.",
+          locale: localeID,
+          scopedServer.profileName
+        )
       } else {
-        fallbackMessage = L10n.string("All configured servers are currently offline.")
+        fallbackMessage = L10n.string(
+          "All configured servers are currently offline.",
+          locale: localeID
+        )
       }
       let offlineMessage =
         scopedStates.compactMap { state -> String? in
@@ -1025,13 +1356,15 @@ public final class MobileFleetTransferCoordinator {
           }
           return candidate
         }.first ?? fallbackMessage
-      viewState = .allOffline(message: offlineMessage)
-    } else {
-      viewState = .empty
+      return .allOffline(message: offlineMessage)
     }
+    return .empty
   }
 
-  private func buildServerState(from record: ServerRecord) -> CombinedServerState {
+  private func buildServerState(
+    from record: ServerRecord,
+    localeID: String
+  ) -> CombinedServerState {
     let profile = record.saved.profile
     if let warning = record.saved.credentialLoadWarning {
       return CombinedServerState(
@@ -1050,7 +1383,7 @@ public final class MobileFleetTransferCoordinator {
         uploadSpeed: 0,
         activeTorrentCount: 0,
         totalTorrentCount: record.lastKnownSummaries.count,
-        errorTorrentCount: record.lastKnownSummaries.filter(\.hasError).count,
+        errorTorrentCount: record.cachedErrorCount,
         isPTSafe: nil,
         unsafeProtocols: [],
         lastErrorMessage: warning,
@@ -1081,7 +1414,8 @@ public final class MobileFleetTransferCoordinator {
       freshness = .stale(
         lastUpdated: record.lastSuccessfulUpdatedAt,
         reason: .refreshFailed(
-          message: errorMessage ?? L10n.string("Unable to connect to server."),
+          message: errorMessage
+            ?? L10n.string("Unable to connect to server.", locale: localeID),
           consecutiveFailures: 1,
           nextRetryDelay: 0
         )
@@ -1114,8 +1448,8 @@ public final class MobileFleetTransferCoordinator {
         ? (snapshot?.totalTorrentCount ?? summaries.count)
         : summaries.count,
       errorTorrentCount: isConnected
-        ? (snapshot?.errorTorrentCount ?? summaries.filter(\.hasError).count)
-        : summaries.filter(\.hasError).count,
+        ? (snapshot?.errorTorrentCount ?? record.cachedErrorCount)
+        : record.cachedErrorCount,
       isPTSafe: isConnected ? snapshot?.isPTSafe : nil,
       unsafeProtocols: isConnected ? (snapshot?.unsafeProtocols ?? []) : [],
       lastErrorMessage: errorMessage,
@@ -1132,5 +1466,718 @@ public final class MobileFleetTransferCoordinator {
       counts[filter] = 0
     }
     return counts
+  }
+}
+
+private actor CombinedTransferProjector {
+  struct ServerHeader: Equatable, Sendable {
+    let id: UUID
+    let profileName: String
+    let engine: EngineKind
+    let health: FleetHealthStatus
+    let isStale: Bool
+  }
+
+  struct ServerInput: Sendable {
+    let header: ServerHeader
+    let connectionToken: String
+    let summariesRevision: UInt64
+    let summaries: [FleetTorrentSummary]
+  }
+
+  struct ServerErrorCountUpdate: Sendable {
+    let serverID: UUID
+    let summariesRevision: UInt64
+    let errorCount: Int
+  }
+
+  struct ProjectionRequest: Sendable {
+    let version: UInt64
+    let scopeGeneration: UInt64
+    let localeID: String
+    let activeFilter: TorrentFilter
+    let serverFilterID: UUID?
+    let searchQuery: String
+    let activeServerTokens: [UUID: String]
+    let scopedServers: [ServerInput]
+    let didStartHook: (@Sendable (UInt64) async -> Void)?
+  }
+
+  struct ProjectionResult: Sendable {
+    let version: UInt64
+    let localeID: String
+    let visibleRows: [CombinedTransferRowPresentation]
+    let filterCounts: [TorrentFilter: Int]
+    let totalScopedCount: Int
+    let perServerErrorCounts: [ServerErrorCountUpdate]
+    let ranOffMainThread: Bool
+    let reusedEntryCount: Int
+    let builtEntryCount: Int
+    let sortedServerCount: Int
+  }
+
+  private struct EntryCacheKey: Hashable, Sendable {
+    let torrentID: TorrentID
+    let transmissionID: Int?
+  }
+
+  private struct PreparedSearchRecord: Sendable {
+    let name: String
+    let hasNameEvidence: Bool
+    let allTrackerHosts: [String]
+    let labels: [String]
+    let redactedErrorMessage: String?
+    let foldedName: String
+    let foldedHosts: [String]
+    let foldedLabels: [String]
+    let foldedError: String
+
+    func hasSameSourceFields(as summary: FleetTorrentSummary) -> Bool {
+      name == summary.name
+        && hasNameEvidence == summary.hasNameEvidence
+        && allTrackerHosts == summary.allTrackerHosts
+        && labels == summary.labels
+        && redactedErrorMessage == summary.redactedErrorMessage
+    }
+
+    func matchesAll(_ tokens: [String]) -> Bool {
+      for token in tokens {
+        if foldedName.contains(token) { continue }
+        if foldedHosts.contains(where: { $0.contains(token) }) { continue }
+        if foldedLabels.contains(where: { $0.contains(token) }) { continue }
+        if !foldedError.isEmpty && foldedError.contains(token) { continue }
+        return false
+      }
+      return true
+    }
+  }
+
+  private struct PreparedTransferEntry: Sendable {
+    let summary: FleetTorrentSummary
+    let presentation: CombinedTransferRowPresentation
+    let searchRecord: PreparedSearchRecord
+    let filterMask: UInt8
+
+    func sortKeyMatches(_ other: PreparedTransferEntry) -> Bool {
+      presentation.hasError == other.presentation.hasError
+        && summary.isActive == other.summary.isActive
+        && presentation.name == other.presentation.name
+        && presentation.scopedID.id == other.presentation.scopedID.id
+    }
+
+    func withServerHeader(_ header: ServerHeader) -> PreparedTransferEntry {
+      PreparedTransferEntry(
+        summary: summary,
+        presentation: presentation.withServerHeader(
+          serverID: header.id,
+          serverName: header.profileName,
+          engine: header.engine,
+          serverHealth: header.health,
+          isServerStale: header.isStale
+        ),
+        searchRecord: searchRecord,
+        filterMask: filterMask
+      )
+    }
+  }
+
+  private struct PreparedServerCache: Sendable {
+    let header: ServerHeader
+    let connectionToken: String
+    let summariesRevision: UInt64
+    let localeID: String
+    let foldedServerName: String
+    let foldedEngine: String
+    let sortedEntries: [PreparedTransferEntry]
+    let filterCounts: [TorrentFilter: Int]
+  }
+
+  private var cacheByServerID: [UUID: PreparedServerCache] = [:]
+  private var latestSeenVersion: UInt64 = 0
+  private var lastSeenGeneration: UInt64 = 0
+
+  func clearCaches(throughGeneration expectedGeneration: UInt64) {
+    guard lastSeenGeneration <= expectedGeneration else { return }
+    cacheByServerID.removeAll()
+    lastSeenGeneration = expectedGeneration
+  }
+
+  func pruneCaches(
+    keepingTokens activeServerTokens: [UUID: String],
+    throughGeneration expectedGeneration: UInt64
+  ) {
+    guard lastSeenGeneration <= expectedGeneration else { return }
+    Self.pruneCacheEntries(in: &cacheByServerID, keepingTokens: activeServerTokens)
+    lastSeenGeneration = expectedGeneration
+  }
+
+  func cachedServerIDs() -> Set<UUID> {
+    Set(cacheByServerID.keys)
+  }
+
+  private static func pruneCacheEntries(
+    in cacheByServerID: inout [UUID: PreparedServerCache],
+    keepingTokens activeServerTokens: [UUID: String]
+  ) {
+    for id in Array(cacheByServerID.keys) {
+      guard let activeToken = activeServerTokens[id],
+        cacheByServerID[id]?.connectionToken == activeToken
+      else {
+        cacheByServerID.removeValue(forKey: id)
+        continue
+      }
+    }
+  }
+
+  func project(request: ProjectionRequest) async -> ProjectionResult? {
+    guard !Task.isCancelled else { return nil }
+    if request.version < latestSeenVersion {
+      return nil
+    }
+    latestSeenVersion = request.version
+    lastSeenGeneration = max(lastSeenGeneration, request.scopeGeneration)
+
+    if let hook = request.didStartHook {
+      await hook(request.version)
+      guard !Task.isCancelled, request.version == latestSeenVersion else {
+        return nil
+      }
+    }
+
+    // Prune removed servers, rotated credentials, or servers with credential warnings immediately.
+    Self.pruneCacheEntries(in: &cacheByServerID, keepingTokens: request.activeServerTokens)
+
+    let result = Self.executeProjection(
+      request: request,
+      cacheByServerID: &cacheByServerID,
+      ranOffMainThread: Self.isCurrentlyOffMainThread(),
+      allowCancellation: true
+    )
+    guard !Task.isCancelled, request.version == latestSeenVersion else {
+      return nil
+    }
+    return result
+  }
+
+  static func computeSynchronously(request: ProjectionRequest) -> ProjectionResult {
+    var ephemeralCache: [UUID: PreparedServerCache] = [:]
+    let result = executeProjection(
+      request: request,
+      cacheByServerID: &ephemeralCache,
+      ranOffMainThread: false,
+      allowCancellation: false
+    )
+    if let result {
+      return result
+    }
+    return ProjectionResult(
+      version: request.version,
+      localeID: request.localeID,
+      visibleRows: [],
+      filterCounts: emptyFilterCounts(),
+      totalScopedCount: 0,
+      perServerErrorCounts: [],
+      ranOffMainThread: false,
+      reusedEntryCount: 0,
+      builtEntryCount: 0,
+      sortedServerCount: 0
+    )
+  }
+
+  private static func isCurrentlyOffMainThread() -> Bool {
+    !Thread.isMainThread
+  }
+
+  private static func executeProjection(
+    request: ProjectionRequest,
+    cacheByServerID: inout [UUID: PreparedServerCache],
+    ranOffMainThread: Bool,
+    allowCancellation: Bool
+  ) -> ProjectionResult? {
+    let locale = Locale(identifier: request.localeID)
+    let queryTokens =
+      request.searchQuery
+      .components(separatedBy: .whitespacesAndNewlines)
+      .map {
+        FleetSearchEngine.fold(
+          $0.trimmingCharacters(in: .whitespacesAndNewlines),
+          locale: locale
+        )
+      }
+      .filter { !$0.isEmpty }
+
+    let filterBit = filterMaskBit(for: request.activeFilter)
+    var totalCounts = emptyFilterCounts()
+    var totalScopedCount = 0
+    var perServerRows: [[CombinedTransferRowPresentation]] = []
+    perServerRows.reserveCapacity(request.scopedServers.count)
+    var errorCounts: [ServerErrorCountUpdate] = []
+    errorCounts.reserveCapacity(request.scopedServers.count)
+
+    var reusedEntryCount = 0
+    var builtEntryCount = 0
+    var sortedServerCount = 0
+
+    for input in request.scopedServers {
+      if allowCancellation && Task.isCancelled { return nil }
+      guard request.activeServerTokens[input.header.id] == input.connectionToken else {
+        continue
+      }
+
+      let existing =
+        cacheByServerID[input.header.id].flatMap { cached in
+          cached.connectionToken == input.connectionToken ? cached : nil
+        }
+
+      // Never replace a newer cached revision with an older one.
+      let cache: PreparedServerCache
+      if let existing, existing.summariesRevision > input.summariesRevision {
+        cache = existing
+        reusedEntryCount += cache.sortedEntries.count
+      } else if let existing,
+        existing.summariesRevision == input.summariesRevision,
+        existing.localeID == request.localeID
+      {
+        if existing.header == input.header {
+          cache = existing
+          reusedEntryCount += cache.sortedEntries.count
+        } else {
+          let foldedServerName =
+            existing.header.profileName == input.header.profileName
+            ? existing.foldedServerName
+            : FleetSearchEngine.fold(input.header.profileName, locale: locale)
+          let foldedEngine =
+            existing.header.engine == input.header.engine
+            ? existing.foldedEngine
+            : FleetSearchEngine.fold(input.header.engine.displayName, locale: locale)
+          let updatedEntries = existing.sortedEntries.map { $0.withServerHeader(input.header) }
+          let rebuilt = PreparedServerCache(
+            header: input.header,
+            connectionToken: input.connectionToken,
+            summariesRevision: input.summariesRevision,
+            localeID: request.localeID,
+            foldedServerName: foldedServerName,
+            foldedEngine: foldedEngine,
+            sortedEntries: updatedEntries,
+            filterCounts: existing.filterCounts
+          )
+          cacheByServerID[input.header.id] = rebuilt
+          cache = rebuilt
+          reusedEntryCount += updatedEntries.count
+        }
+      } else {
+        guard
+          let built = buildServerCache(
+            input: input,
+            previous: existing,
+            localeID: request.localeID,
+            locale: locale,
+            allowCancellation: allowCancellation
+          )
+        else {
+          return nil
+        }
+        cacheByServerID[input.header.id] = built.cache
+        cache = built.cache
+        reusedEntryCount += built.reusedCount
+        builtEntryCount += built.builtCount
+        if built.didSort {
+          sortedServerCount += 1
+        }
+      }
+
+      totalScopedCount += cache.sortedEntries.count
+      for filter in TorrentFilter.mobileCombinedCases {
+        totalCounts[filter, default: 0] += cache.filterCounts[filter] ?? 0
+      }
+      errorCounts.append(
+        ServerErrorCountUpdate(
+          serverID: cache.header.id,
+          summariesRevision: cache.summariesRevision,
+          errorCount: cache.filterCounts[.errors] ?? 0
+        )
+      )
+
+      let remainingTokens: [String]
+      if queryTokens.isEmpty {
+        remainingTokens = []
+      } else {
+        remainingTokens = queryTokens.filter { token in
+          !cache.foldedServerName.contains(token) && !cache.foldedEngine.contains(token)
+        }
+      }
+
+      var serverMatches: [CombinedTransferRowPresentation] = []
+      serverMatches.reserveCapacity(
+        remainingTokens.isEmpty ? (cache.filterCounts[request.activeFilter] ?? 0) : 0
+      )
+      var scanned = 0
+      for entry in cache.sortedEntries {
+        if allowCancellation && (scanned & 511) == 0 && Task.isCancelled {
+          return nil
+        }
+        scanned &+= 1
+        guard (entry.filterMask & filterBit) != 0 else { continue }
+        if remainingTokens.isEmpty || entry.searchRecord.matchesAll(remainingTokens) {
+          serverMatches.append(entry.presentation)
+        }
+      }
+      if !serverMatches.isEmpty {
+        perServerRows.append(serverMatches)
+      }
+    }
+
+    let mergedRows = mergeSortedRowLists(perServerRows)
+    return ProjectionResult(
+      version: request.version,
+      localeID: request.localeID,
+      visibleRows: mergedRows,
+      filterCounts: totalCounts,
+      totalScopedCount: totalScopedCount,
+      perServerErrorCounts: errorCounts,
+      ranOffMainThread: ranOffMainThread,
+      reusedEntryCount: reusedEntryCount,
+      builtEntryCount: builtEntryCount,
+      sortedServerCount: sortedServerCount
+    )
+  }
+
+  private struct BuiltCacheResult {
+    let cache: PreparedServerCache
+    let reusedCount: Int
+    let builtCount: Int
+    let didSort: Bool
+  }
+
+  private static func buildServerCache(
+    input: ServerInput,
+    previous: PreparedServerCache?,
+    localeID: String,
+    locale: Locale,
+    allowCancellation: Bool
+  ) -> BuiltCacheResult? {
+    let sameLocale = previous?.localeID == localeID
+    let foldedServerName: String
+    if sameLocale, let previous, previous.header.profileName == input.header.profileName {
+      foldedServerName = previous.foldedServerName
+    } else {
+      foldedServerName = FleetSearchEngine.fold(input.header.profileName, locale: locale)
+    }
+    let foldedEngine: String
+    if sameLocale, let previous, previous.header.engine == input.header.engine {
+      foldedEngine = previous.foldedEngine
+    } else {
+      foldedEngine = FleetSearchEngine.fold(input.header.engine.displayName, locale: locale)
+    }
+
+    var reusableIndicesByKey: [EntryCacheKey: [Int]] = [:]
+    var cursorByKey: [EntryCacheKey: Int] = [:]
+    let previousEntries = previous?.sortedEntries ?? []
+    if !previousEntries.isEmpty {
+      reusableIndicesByKey.reserveCapacity(previousEntries.count)
+      for (index, entry) in previousEntries.enumerated() {
+        let key = EntryCacheKey(
+          torrentID: entry.summary.id,
+          transmissionID: entry.summary.transmissionID
+        )
+        reusableIndicesByKey[key, default: []].append(index)
+      }
+    }
+
+    let summaries = input.summaries
+    var canPreserveOrder =
+      sameLocale
+      && previous != nil
+      && previous?.header.id == input.header.id
+      && summaries.count == previousEntries.count
+    var placedEntries: [PreparedTransferEntry?] =
+      canPreserveOrder
+      ? Array(repeating: nil, count: summaries.count)
+      : []
+    var builtEntries: [PreparedTransferEntry] = []
+    if !canPreserveOrder {
+      builtEntries.reserveCapacity(summaries.count)
+    }
+
+    var counts = emptyFilterCounts()
+    var reusedCount = 0
+    var builtCount = 0
+
+    for (index, summary) in summaries.enumerated() {
+      if allowCancellation && (index & 511) == 0 && Task.isCancelled {
+        return nil
+      }
+
+      let key = EntryCacheKey(
+        torrentID: summary.id,
+        transmissionID: summary.transmissionID
+      )
+      var previousEntry: PreparedTransferEntry?
+      var previousIndex: Int?
+      if let indices = reusableIndicesByKey[key] {
+        let cursor = cursorByKey[key] ?? 0
+        if cursor < indices.count {
+          let idx = indices[cursor]
+          cursorByKey[key] = cursor + 1
+          previousIndex = idx
+          previousEntry = previousEntries[idx]
+        }
+      }
+
+      let entry: PreparedTransferEntry
+      if let previousEntry, sameLocale {
+        if previousEntry.summary == summary {
+          if previous?.header == input.header {
+            entry = previousEntry
+          } else {
+            entry = previousEntry.withServerHeader(input.header)
+          }
+          reusedCount += 1
+        } else {
+          let searchRecord: PreparedSearchRecord
+          if previousEntry.searchRecord.hasSameSourceFields(as: summary) {
+            searchRecord = previousEntry.searchRecord
+          } else {
+            searchRecord = makeSearchRecord(for: summary, locale: locale)
+          }
+          let filterMask: UInt8
+          if previousEntry.summary.status == summary.status
+            && previousEntry.summary.isActive == summary.isActive
+            && previousEntry.summary.hasError == summary.hasError
+          {
+            filterMask = previousEntry.filterMask
+          } else {
+            filterMask = computeFilterMask(for: summary)
+          }
+          let presentation = CombinedTransferRowPresentation(
+            summary: summary,
+            serverID: input.header.id,
+            serverName: input.header.profileName,
+            engine: input.header.engine,
+            serverHealth: input.header.health,
+            isServerStale: input.header.isStale,
+            previous: previousEntry.presentation,
+            locale: localeID
+          )
+          entry = PreparedTransferEntry(
+            summary: summary,
+            presentation: presentation,
+            searchRecord: searchRecord,
+            filterMask: filterMask
+          )
+          builtCount += 1
+        }
+      } else {
+        let searchRecord = makeSearchRecord(for: summary, locale: locale)
+        let filterMask = computeFilterMask(for: summary)
+        let presentation = CombinedTransferRowPresentation(
+          summary: summary,
+          serverID: input.header.id,
+          serverName: input.header.profileName,
+          engine: input.header.engine,
+          serverHealth: input.header.health,
+          isServerStale: input.header.isStale,
+          previous: nil,
+          locale: localeID
+        )
+        entry = PreparedTransferEntry(
+          summary: summary,
+          presentation: presentation,
+          searchRecord: searchRecord,
+          filterMask: filterMask
+        )
+        builtCount += 1
+      }
+
+      accumulateFilterCounts(&counts, mask: entry.filterMask)
+
+      if canPreserveOrder, let previousIndex, let previousEntry,
+        previousEntry.sortKeyMatches(entry)
+      {
+        placedEntries[previousIndex] = entry
+      } else {
+        if canPreserveOrder {
+          canPreserveOrder = false
+          builtEntries.reserveCapacity(summaries.count)
+          for placed in placedEntries {
+            if let placed {
+              builtEntries.append(placed)
+            }
+          }
+          placedEntries.removeAll(keepingCapacity: false)
+        }
+        builtEntries.append(entry)
+      }
+    }
+
+    let sortedEntries: [PreparedTransferEntry]
+    let didSort: Bool
+    if canPreserveOrder {
+      sortedEntries = placedEntries.compactMap { $0 }
+      didSort = false
+    } else {
+      builtEntries.sort { precedesByDisplayOrder($0.presentation, $1.presentation) }
+      sortedEntries = builtEntries
+      didSort = true
+    }
+
+    return BuiltCacheResult(
+      cache: PreparedServerCache(
+        header: input.header,
+        connectionToken: input.connectionToken,
+        summariesRevision: input.summariesRevision,
+        localeID: localeID,
+        foldedServerName: foldedServerName,
+        foldedEngine: foldedEngine,
+        sortedEntries: sortedEntries,
+        filterCounts: counts
+      ),
+      reusedCount: reusedCount,
+      builtCount: builtCount,
+      didSort: didSort
+    )
+  }
+
+  private static func makeSearchRecord(
+    for summary: FleetTorrentSummary,
+    locale: Locale
+  ) -> PreparedSearchRecord {
+    PreparedSearchRecord(
+      name: summary.name,
+      hasNameEvidence: summary.hasNameEvidence,
+      allTrackerHosts: summary.allTrackerHosts,
+      labels: summary.labels,
+      redactedErrorMessage: summary.redactedErrorMessage,
+      foldedName: FleetSearchEngine.fold(summary.name, locale: locale),
+      foldedHosts: summary.allTrackerHosts.map { FleetSearchEngine.fold($0, locale: locale) },
+      foldedLabels: summary.labels.map { FleetSearchEngine.fold($0, locale: locale) },
+      foldedError: summary.redactedErrorMessage.map {
+        FleetSearchEngine.fold($0, locale: locale)
+      } ?? ""
+    )
+  }
+
+  private static func filterMaskBit(for filter: TorrentFilter) -> UInt8 {
+    guard let index = TorrentFilter.mobileCombinedCases.firstIndex(of: filter) else {
+      return 0
+    }
+    return UInt8(1 << index)
+  }
+
+  private static func computeFilterMask(for summary: FleetTorrentSummary) -> UInt8 {
+    var mask: UInt8 = 0
+    for (index, filter) in TorrentFilter.mobileCombinedCases.enumerated()
+    where filter.matches(summary) {
+      mask |= UInt8(1 << index)
+    }
+    return mask
+  }
+
+  private static func accumulateFilterCounts(_ counts: inout [TorrentFilter: Int], mask: UInt8) {
+    for (index, filter) in TorrentFilter.mobileCombinedCases.enumerated()
+    where (mask & UInt8(1 << index)) != 0 {
+      counts[filter, default: 0] += 1
+    }
+  }
+
+  private static func emptyFilterCounts() -> [TorrentFilter: Int] {
+    var counts: [TorrentFilter: Int] = [:]
+    for filter in TorrentFilter.mobileCombinedCases {
+      counts[filter] = 0
+    }
+    return counts
+  }
+
+  private static func precedesByDisplayOrder(
+    _ lhs: CombinedTransferRowPresentation,
+    _ rhs: CombinedTransferRowPresentation
+  ) -> Bool {
+    if lhs.hasError != rhs.hasError {
+      return lhs.hasError && !rhs.hasError
+    }
+    if lhs.summary.isActive != rhs.summary.isActive {
+      return lhs.summary.isActive && !rhs.summary.isActive
+    }
+    let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+    if nameOrder != .orderedSame {
+      return nameOrder == .orderedAscending
+    }
+    let serverOrder = lhs.serverName.localizedCaseInsensitiveCompare(rhs.serverName)
+    if serverOrder != .orderedSame {
+      return serverOrder == .orderedAscending
+    }
+    return lhs.scopedID.id < rhs.scopedID.id
+  }
+
+  private static func mergeSortedRowLists(
+    _ lists: [[CombinedTransferRowPresentation]]
+  ) -> [CombinedTransferRowPresentation] {
+    switch lists.count {
+    case 0:
+      return []
+    case 1:
+      return lists[0]
+    case 2:
+      return mergeTwoSortedLists(lists[0], lists[1])
+    default:
+      var totalCount = 0
+      for list in lists {
+        totalCount += list.count
+      }
+      var result: [CombinedTransferRowPresentation] = []
+      result.reserveCapacity(totalCount)
+      var cursors = Array(repeating: 0, count: lists.count)
+      var activeIndices = lists.indices.filter { !lists[$0].isEmpty }
+
+      while !activeIndices.isEmpty {
+        var bestPos = 0
+        var bestListIdx = activeIndices[0]
+        var bestRow = lists[bestListIdx][cursors[bestListIdx]]
+        if activeIndices.count > 1 {
+          for pos in 1..<activeIndices.count {
+            let listIdx = activeIndices[pos]
+            let candidate = lists[listIdx][cursors[listIdx]]
+            if precedesByDisplayOrder(candidate, bestRow) {
+              bestPos = pos
+              bestListIdx = listIdx
+              bestRow = candidate
+            }
+          }
+        }
+        result.append(bestRow)
+        let nextCursor = cursors[bestListIdx] + 1
+        cursors[bestListIdx] = nextCursor
+        if nextCursor >= lists[bestListIdx].count {
+          activeIndices.remove(at: bestPos)
+        }
+      }
+      return result
+    }
+  }
+
+  private static func mergeTwoSortedLists(
+    _ lhs: [CombinedTransferRowPresentation],
+    _ rhs: [CombinedTransferRowPresentation]
+  ) -> [CombinedTransferRowPresentation] {
+    var result: [CombinedTransferRowPresentation] = []
+    result.reserveCapacity(lhs.count + rhs.count)
+    var leftIndex = 0
+    var rightIndex = 0
+    while leftIndex < lhs.count && rightIndex < rhs.count {
+      if precedesByDisplayOrder(lhs[leftIndex], rhs[rightIndex]) {
+        result.append(lhs[leftIndex])
+        leftIndex += 1
+      } else {
+        result.append(rhs[rightIndex])
+        rightIndex += 1
+      }
+    }
+    if leftIndex < lhs.count {
+      result.append(contentsOf: lhs[leftIndex...])
+    }
+    if rightIndex < rhs.count {
+      result.append(contentsOf: rhs[rightIndex...])
+    }
+    return result
   }
 }

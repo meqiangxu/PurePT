@@ -75,13 +75,31 @@ extension AppState {
     return profile.profile(using: endpoint, includeStoredCredentials: sendCredentials)
   }
 
+  /// Returns the live active endpoint for `profile`, tracking Fleet failover switches by ID.
+  func activeEndpoint(for profile: ServerProfile) -> ServerEndpoint {
+    if profile.id == selectedProfileID {
+      return profile.activeEndpoint
+    }
+    guard profile.fleetMonitoringEnabled,
+      let monitored = fleetBridge.backgroundFleetActiveEndpoints[profile.id],
+      let authorized = EndpointFailoverCoordinator.authorizedEndpoint(
+        matching: monitored,
+        in: profile,
+        currentEndpoint: profile.primaryEndpoint
+      )
+    else {
+      return profile.activeEndpoint
+    }
+    return authorized
+  }
+
   /// Active redacted display address for `profileID`.
   func activeDisplayAddress(for profileID: UUID) -> String {
     guard let profile = profilesByID[profileID] ?? profiles.first(where: { $0.id == profileID })
     else {
       return ""
     }
-    return SensitiveTextRedactor.redactSensitiveText(profile.activeDisplayAddress)
+    return SensitiveTextRedactor.redactSensitiveText(activeEndpoint(for: profile).displayAddress)
   }
 
   /// Returns stored connection records keyed by endpoint UUID for `profileID`.
@@ -153,6 +171,9 @@ extension AppState {
       updated.activeEndpointID = nil
     }
     endpointRecordsByProfileID[profileID]?.removeValue(forKey: endpointID)
+    if fleetBridge.backgroundFleetActiveEndpoints[profileID]?.id == endpointID {
+      fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profileID)
+    }
     if pendingEndpointConfirmations[profileID]?.candidateEndpoint.id == endpointID {
       pendingEndpointConfirmations.removeValue(forKey: profileID)
     }
@@ -200,6 +221,9 @@ extension AppState {
     if shouldRevertToPrimary {
       updated.activeEndpointID = nil
     }
+    if !enabled && fleetBridge.backgroundFleetActiveEndpoints[profileID]?.id == endpointID {
+      fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profileID)
+    }
     if !enabled && pendingEndpointConfirmations[profileID]?.candidateEndpoint.id == endpointID {
       pendingEndpointConfirmations.removeValue(forKey: profileID)
     }
@@ -235,6 +259,9 @@ extension AppState {
       approved && wasActive && previousAllowCreds != nextAllowCreds
     if shouldRevertToPrimary {
       updated.activeEndpointID = nil
+    }
+    if !approved && fleetBridge.backgroundFleetActiveEndpoints[profileID]?.id == endpointID {
+      fleetBridge.backgroundFleetActiveEndpoints.removeValue(forKey: profileID)
     }
     if !approved && pendingEndpointConfirmations[profileID]?.candidateEndpoint.id == endpointID {
       pendingEndpointConfirmations.removeValue(forKey: profileID)
@@ -289,25 +316,28 @@ extension AppState {
     return outcome.record
   }
 
-  /// Refreshes cached endpoint records and pending confirmation state from `FleetMonitor`.
+  /// Refreshes active endpoint, records, and pending confirmation state from `FleetMonitor`.
   func syncFleetEndpointState(for profileID: UUID) async {
-    guard profileID != selectedProfileID else { return }
-    let records = await fleetMonitor.endpointRecords(for: profileID)
-    if !records.isEmpty {
-      var merged = endpointRecordsByProfileID[profileID] ?? [:]
-      for (id, record) in records {
-        if let existing = merged[id], existing.timestamp > record.timestamp {
-          continue
-        }
-        merged[id] = record
-      }
-      endpointRecordsByProfileID[profileID] = merged
+    guard profileID != selectedProfileID,
+      let profile = profilesByID[profileID] ?? profiles.first(where: { $0.id == profileID }),
+      profile.fleetMonitoringEnabled
+    else {
+      return
     }
-    if let pending = await fleetMonitor.pendingEndpointConfirmation(for: profileID) {
-      pendingEndpointConfirmations[profileID] = pending
-    } else {
-      pendingEndpointConfirmations.removeValue(forKey: profileID)
+    let expectedToken = profile.fleetConnectionToken
+    let expectedStamp = currentFleetUpdateStamp(for: profileID)
+    let update = await fleetMonitor.cachedSnapshotUpdates()[profileID]
+    guard !Task.isCancelled,
+      profileID != selectedProfileID,
+      expectedStamp == currentFleetUpdateStamp(for: profileID),
+      let liveProfile = profilesByID[profileID] ?? profiles.first(where: { $0.id == profileID }),
+      liveProfile.fleetMonitoringEnabled,
+      liveProfile.fleetConnectionToken == expectedToken
+    else {
+      return
     }
+    guard let update else { return }
+    applyBackgroundFleetSnapshotUpdate(update, expectedStamp: expectedStamp)
   }
 
   /// Manually retries connection for `profileID`, probing the active endpoint first.
@@ -391,8 +421,12 @@ extension AppState {
         verifiedIdentity: request.candidateIdentity
       )
     } else if profile.fleetMonitoringEnabled {
+      let confirmationID = request.id
       enqueueFleetControl { [weak self] monitor in
-        let update = await monitor.confirmPendingEndpointSwitch(for: profileID)
+        let update = await monitor.confirmPendingEndpointSwitch(
+          for: profileID,
+          confirmationID: confirmationID
+        )
         await Task { @MainActor [weak self] in
           guard let self else { return }
           if let update {
@@ -407,10 +441,17 @@ extension AppState {
 
   /// Dismisses a pending endpoint identity confirmation request without switching addresses.
   func dismissPendingEndpointSwitch(for profileID: UUID) {
-    pendingEndpointConfirmations.removeValue(forKey: profileID)
+    guard let removed = pendingEndpointConfirmations.removeValue(forKey: profileID) else {
+      return
+    }
+    let confirmationID = removed.id
+    fleetBridge.dismissedEndpointConfirmationIDsByProfileID[profileID] = confirmationID
     if profileID != selectedProfileID {
-      Task { [weak self] in
-        await self?.fleetMonitor.dismissPendingEndpointSwitch(for: profileID)
+      enqueueFleetControl { monitor in
+        await monitor.dismissPendingEndpointSwitch(
+          for: profileID,
+          confirmationID: confirmationID
+        )
       }
     }
   }

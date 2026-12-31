@@ -453,8 +453,26 @@ struct Issue339FleetBatchAppTests {
     #expect(state.isBatchHistorySheetPresented)
     #expect(state.pendingMainWindowSheet == nil)
 
+    // Closing the main window with Operation History presented clears isBatchHistorySheetPresented
+    // so a queued Add Torrent request flushes on reopen without manually resetting the flag.
+    let queuedMagnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    state.openAddTorrentSheet(magnetURL: queuedMagnet)
+    #expect(!state.isAddTorrentSheetPresented)
+    #expect(state.queuedAddTorrentCount == 1)
+
+    state.setMainWindowOpen(false)
+    #expect(!state.isBatchHistorySheetPresented)
+    #expect(!state.isAnyModalSheetPresented)
+
+    state.setMainWindowOpen(true)
+    #expect(state.isAddTorrentSheetPresented)
+    #expect(state.pendingMagnetURL == queuedMagnet)
+    #expect(state.queuedAddTorrentCount == 0)
+    state.isAddTorrentSheetPresented = false
+    state.handleAddTorrentSheetDismissed()
+    #expect(!state.isAnyModalSheetPresented)
+
     // Window close clears isFleetBatchSheetPresented so isAnyModalSheetPresented cannot stick.
-    state.isBatchHistorySheetPresented = false
     state.isFleetBatchSheetPresented = true
     state.setMainWindowOpen(false)
     #expect(!state.isFleetBatchSheetPresented)
