@@ -63,7 +63,10 @@ final class FleetBrowserCoordinator {
   @ObservationIgnored private var rateDatasetVersion: UInt64 = 0
   @ObservationIgnored private var isApplyingPrunedSelection: Bool = false
   @ObservationIgnored private var lastEvaluatedQuery: String = ""
+  @ObservationIgnored private var lastEvaluatedFilter: FleetBrowserFilter?
   @ObservationIgnored private var pendingFilter: FleetBrowserFilter?
+  @ObservationIgnored private var isSortOrderFrozen: Bool = false
+  @ObservationIgnored private var needsPendingResort: Bool = false
 
   private static let defaultSearchDebounceNanoseconds: UInt64 = 90_000_000
   private static let maxRebuildRefilterAttempts = 3
@@ -225,13 +228,23 @@ final class FleetBrowserCoordinator {
       )
     }
 
+    let sortSpecChanged = hasSortSpecChanged(for: appliedFilter)
+    let preserveFrozenOrder = lastDatasetKey != nil && isSortOrderFrozen && !sortSpecChanged
     dataset = result.dataset
     committedDatasetVersion &+= 1
     facets = result.dataset.facets
     availabilityCounts = result.dataset.availabilityCounts
-    setVisibleRows(finalRows)
-    lastDatasetKey = key
+    lastEvaluatedFilter = appliedFilter
     lastEvaluatedQuery = appliedFilter.query
+    lastDatasetKey = key
+    if preserveFrozenOrder {
+      let merged = Self.preservingOrder(of: rows, with: finalRows)
+      needsPendingResort = merged.orderDiffers || appliedFilter.sortColumn.isLiveVolatile
+      setVisibleRows(merged.rows)
+    } else {
+      needsPendingResort = false
+      setVisibleRows(finalRows)
+    }
     buildCountForTesting += 1
     applyPrunedSelection(against: result.dataset)
 
@@ -272,8 +285,20 @@ final class FleetBrowserCoordinator {
         else {
           return
         }
+        let sortSpecChanged = self.hasSortSpecChanged(for: deferredRefilter)
+        let preserveFrozenOrder =
+          self.lastDatasetKey != nil && self.isSortOrderFrozen && !sortSpecChanged
+        self.lastEvaluatedFilter = deferredRefilter
         self.lastEvaluatedQuery = deferredRefilter.query
-        self.setVisibleRows(finalDeferred)
+        if preserveFrozenOrder {
+          let merged = Self.preservingOrder(of: self.rows, with: finalDeferred)
+          self.needsPendingResort =
+            merged.orderDiffers || deferredRefilter.sortColumn.isLiveVolatile
+          self.setVisibleRows(merged.rows)
+        } else {
+          self.needsPendingResort = false
+          self.setVisibleRows(finalDeferred)
+        }
       }
     }
   }
@@ -344,9 +369,30 @@ final class FleetBrowserCoordinator {
       return
     }
 
+    let sortSpecChanged = hasSortSpecChanged(for: filter)
+    let preserveFrozenOrder =
+      !sortSpecChanged
+      && isSortOrderFrozen
+      && (needsPendingResort || startRateVersion != rateDatasetVersion)
+    lastEvaluatedFilter = filter
     lastEvaluatedQuery = filter.query
-    setVisibleRows(finalRows)
+    if preserveFrozenOrder {
+      let merged = Self.preservingOrder(of: rows, with: finalRows)
+      setVisibleRows(merged.rows)
+      needsPendingResort = merged.orderDiffers || filter.sortColumn.isLiveVolatile
+    } else {
+      needsPendingResort = false
+      setVisibleRows(finalRows)
+    }
     filterCountForTesting += 1
+  }
+
+  /// Updates whether volatile row sorting is frozen and applies any pending sort on exit.
+  func setSortOrderFrozen(_ frozen: Bool, filter: FleetBrowserFilter) {
+    isSortOrderFrozen = frozen
+    if !frozen {
+      applyPendingResortIfNeeded(filter: filter)
+    }
   }
 
   /// Applies volatile rate updates in place while preserving hover-frozen order and live totals.
@@ -356,7 +402,8 @@ final class FleetBrowserCoordinator {
     freezeSortOrder: Bool
   ) {
     guard !patches.isEmpty else { return }
-    let (nextDataset, changedIDs) = dataset.updatingRates(patches)
+    let previousDataset = dataset
+    let (nextDataset, changedIDs) = previousDataset.updatingRates(patches)
     guard !changedIDs.isEmpty else { return }
     dataset = nextDataset
     availabilityCounts = nextDataset.availabilityCounts
@@ -364,15 +411,57 @@ final class FleetBrowserCoordinator {
     rateDatasetVersion &+= 1
 
     let changedSet = Set(changedIDs)
-    let needsResort =
-      filter.activity == .active || (filter.sortColumn.isLiveVolatile && !freezeSortOrder)
-    if needsResort && nextDataset.rows.count <= Self.syncResortRowThreshold {
-      if let resorted = FleetBrowserEngine.filterAndSort(dataset: nextDataset, filter: filter) {
-        setVisibleRows(resorted)
+    var anyBecameActive = false
+    var anyBecameInactive = false
+    if filter.activity == .active {
+      for id in changedSet {
+        guard let oldIndex = previousDataset.rowIndexByID[id],
+          let newIndex = nextDataset.rowIndexByID[id]
+        else { continue }
+        let wasActive = previousDataset.rows[oldIndex].summary.isActive
+        let isActive = nextDataset.rows[newIndex].summary.isActive
+        if !wasActive && isActive {
+          anyBecameActive = true
+        } else if wasActive && !isActive {
+          anyBecameInactive = true
+        }
+      }
+    }
+
+    let membershipChanged = anyBecameActive || anyBecameInactive
+    let hasVolatileSort = filter.sortColumn.isLiveVolatile
+
+    // When unfrozen, resort if active membership changed or the sort column is live-volatile.
+    if !freezeSortOrder {
+      let needsResort = (filter.activity == .active && membershipChanged) || hasVolatileSort
+      if needsResort && nextDataset.rows.count <= Self.syncResortRowThreshold {
+        if let resorted = FleetBrowserEngine.filterAndSort(
+          dataset: nextDataset,
+          filter: filter,
+          locale: Locale(identifier: nextDataset.localeIdentifier)
+        ) {
+          needsPendingResort = false
+          setVisibleRows(resorted)
+        }
+        return
+      }
+
+      var updatedVisible = rows
+      for index in updatedVisible.indices {
+        let rowID = updatedVisible[index].id
+        if changedSet.contains(rowID), let dataIndex = nextDataset.rowIndexByID[rowID] {
+          updatedVisible[index] = nextDataset.rows[dataIndex]
+        }
+      }
+      setVisibleRows(updatedVisible)
+
+      if needsResort {
+        scheduleAsyncPatchFilter(dataset: nextDataset, filter: filter, frozenAtStart: false)
       }
       return
     }
 
+    // Frozen path: separate membership updates from volatile ordering so surviving rows stay put.
     var updatedVisible = rows
     for index in updatedVisible.indices {
       let rowID = updatedVisible[index].id
@@ -380,37 +469,212 @@ final class FleetBrowserCoordinator {
         updatedVisible[index] = nextDataset.rows[dataIndex]
       }
     }
-    setVisibleRows(updatedVisible)
+    if filter.activity == .active && anyBecameInactive {
+      updatedVisible.removeAll { !$0.summary.isActive }
+    }
+    if hasVolatileSort {
+      needsPendingResort = true
+    }
 
-    if needsResort {
-      let capturedBuildGen = latestBuildGeneration
-      let capturedDatasetVersion = committedDatasetVersion
-      let capturedRateVersion = rateDatasetVersion
-      latestFilterGeneration &+= 1
-      let capturedFilterGen = latestFilterGeneration
-      let capturedFilter = filter
-      Task { @MainActor [weak self] in
-        let worker = Task.detached(priority: .userInitiated) {
-          FleetBrowserEngine.filterAndSort(dataset: nextDataset, filter: capturedFilter)
+    if filter.activity == .active && anyBecameActive {
+      guard nextDataset.rows.count <= Self.syncResortRowThreshold else {
+        setVisibleRows(updatedVisible)
+        needsPendingResort = true
+        scheduleAsyncPatchFilter(dataset: nextDataset, filter: filter, frozenAtStart: true)
+        return
+      }
+      if let filtered = FleetBrowserEngine.filterAndSort(
+        dataset: nextDataset,
+        filter: filter,
+        locale: Locale(identifier: nextDataset.localeIdentifier)
+      ) {
+        let merged = Self.preservingOrder(of: updatedVisible, with: filtered)
+        setVisibleRows(merged.rows)
+        if merged.orderDiffers {
+          needsPendingResort = true
         }
-        let resorted = await withTaskCancellationHandler {
-          await worker.value
-        } onCancel: {
-          worker.cancel()
-        }
-        guard let self,
-          !Task.isCancelled,
-          capturedBuildGen == self.latestBuildGeneration,
-          capturedFilterGen == self.latestFilterGeneration,
-          capturedDatasetVersion == self.committedDatasetVersion,
-          capturedRateVersion == self.rateDatasetVersion,
-          let resorted
-        else {
-          return
-        }
-        self.setVisibleRows(resorted)
+        return
       }
     }
+
+    setVisibleRows(updatedVisible)
+  }
+
+  private func applyPendingResortIfNeeded(filter: FleetBrowserFilter) {
+    guard needsPendingResort else { return }
+    guard lastDatasetKey != nil else {
+      needsPendingResort = false
+      return
+    }
+    let currentDataset = dataset
+    let locale = Locale(identifier: currentDataset.localeIdentifier)
+    if currentDataset.rows.count <= Self.syncResortRowThreshold {
+      needsPendingResort = false
+      latestFilterGeneration &+= 1
+      if let resorted = FleetBrowserEngine.filterAndSort(
+        dataset: currentDataset,
+        filter: filter,
+        locale: locale
+      ) {
+        lastEvaluatedFilter = filter
+        lastEvaluatedQuery = filter.query
+        setVisibleRows(resorted)
+      }
+      return
+    }
+
+    let capturedBuildGen = latestBuildGeneration
+    let capturedDatasetVersion = committedDatasetVersion
+    latestFilterGeneration &+= 1
+    let capturedFilterGen = latestFilterGeneration
+    let capturedFilter = filter
+    Task { @MainActor [weak self] in
+      let worker = Task.detached(priority: .userInitiated) {
+        FleetBrowserEngine.filterAndSort(
+          dataset: currentDataset,
+          filter: capturedFilter,
+          locale: locale
+        )
+      }
+      let resorted = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: {
+        worker.cancel()
+      }
+      guard let self,
+        !Task.isCancelled,
+        capturedBuildGen == self.latestBuildGeneration,
+        capturedFilterGen == self.latestFilterGeneration,
+        capturedDatasetVersion == self.committedDatasetVersion,
+        let resorted
+      else {
+        return
+      }
+      self.applyAsyncFilteredRows(
+        resorted,
+        filter: capturedFilter,
+        capturedRateVersion: nil,
+        preserveIfFrozen: self.isSortOrderFrozen
+      )
+    }
+  }
+
+  private func scheduleAsyncPatchFilter(
+    dataset nextDataset: FleetBrowserDataset,
+    filter: FleetBrowserFilter,
+    frozenAtStart: Bool
+  ) {
+    let capturedBuildGen = latestBuildGeneration
+    let capturedDatasetVersion = committedDatasetVersion
+    let capturedRateVersion = rateDatasetVersion
+    latestFilterGeneration &+= 1
+    let capturedFilterGen = latestFilterGeneration
+    let capturedFilter = filter
+    let locale = Locale(identifier: nextDataset.localeIdentifier)
+    Task { @MainActor [weak self] in
+      let worker = Task.detached(priority: .userInitiated) {
+        FleetBrowserEngine.filterAndSort(
+          dataset: nextDataset,
+          filter: capturedFilter,
+          locale: locale
+        )
+      }
+      let resorted = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: {
+        worker.cancel()
+      }
+      guard let self,
+        !Task.isCancelled,
+        capturedBuildGen == self.latestBuildGeneration,
+        capturedFilterGen == self.latestFilterGeneration,
+        capturedDatasetVersion == self.committedDatasetVersion,
+        let resorted
+      else {
+        return
+      }
+      self.applyAsyncFilteredRows(
+        resorted,
+        filter: capturedFilter,
+        capturedRateVersion: capturedRateVersion,
+        preserveIfFrozen: self.isSortOrderFrozen || (frozenAtStart && self.needsPendingResort)
+      )
+    }
+  }
+
+  private func hasSortSpecChanged(for filter: FleetBrowserFilter) -> Bool {
+    lastEvaluatedFilter.map {
+      $0.sortColumn != filter.sortColumn || $0.sortAscending != filter.sortAscending
+    } ?? true
+  }
+
+  private func applyAsyncFilteredRows(
+    _ resorted: [FleetBrowserRow],
+    filter: FleetBrowserFilter,
+    capturedRateVersion: UInt64?,
+    preserveIfFrozen: Bool
+  ) {
+    let sortSpecChanged = hasSortSpecChanged(for: filter)
+    if preserveIfFrozen && !sortSpecChanged {
+      var refreshed = Self.refreshingRows(resorted, from: dataset)
+      if filter.activity == .active {
+        refreshed.removeAll { !$0.summary.isActive }
+      }
+      lastEvaluatedFilter = filter
+      lastEvaluatedQuery = filter.query
+      let merged = Self.preservingOrder(of: rows, with: refreshed)
+      setVisibleRows(merged.rows)
+      needsPendingResort = merged.orderDiffers || filter.sortColumn.isLiveVolatile
+      return
+    }
+
+    if let capturedRateVersion,
+      filter.sortColumn.isLiveVolatile,
+      capturedRateVersion != rateDatasetVersion
+    {
+      return
+    }
+
+    var refreshed = Self.refreshingRows(resorted, from: dataset)
+    if filter.activity == .active {
+      refreshed.removeAll { !$0.summary.isActive }
+    }
+    lastEvaluatedFilter = filter
+    lastEvaluatedQuery = filter.query
+    needsPendingResort = false
+    setVisibleRows(refreshed)
+  }
+
+  private static func preservingOrder(
+    of existingRows: [FleetBrowserRow],
+    with candidateRows: [FleetBrowserRow]
+  ) -> (rows: [FleetBrowserRow], orderDiffers: Bool) {
+    var candidateByID: [FleetRowID: FleetBrowserRow] = [:]
+    candidateByID.reserveCapacity(candidateRows.count)
+    for row in candidateRows {
+      candidateByID[row.id] = row
+    }
+
+    var merged: [FleetBrowserRow] = []
+    merged.reserveCapacity(candidateRows.count)
+    var emittedIDs = Set<FleetRowID>()
+    emittedIDs.reserveCapacity(candidateRows.count)
+
+    for existing in existingRows {
+      if let updated = candidateByID[existing.id] {
+        merged.append(updated)
+        emittedIDs.insert(existing.id)
+      }
+    }
+
+    for candidate in candidateRows where !emittedIDs.contains(candidate.id) {
+      merged.append(candidate)
+    }
+
+    let orderDiffers =
+      merged.count != candidateRows.count
+      || zip(merged, candidateRows).contains { $0.id != $1.id }
+    return (merged, orderDiffers)
   }
 
   private func reconcileWithLatestRates(

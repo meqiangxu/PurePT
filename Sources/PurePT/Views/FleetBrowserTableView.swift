@@ -733,6 +733,11 @@ struct FleetBrowserTableView: View {
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .onHover { hovering in
           isTableHovered = hovering
+          coordinator.setSortOrderFrozen(hovering, filter: filter)
+        }
+        .onDisappear {
+          isTableHovered = false
+          coordinator.setSortOrderFrozen(false, filter: filter)
         }
         .onKeyPress(.return) {
           let visibleSelected = coordinator.visibleSelectedRows
