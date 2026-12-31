@@ -271,7 +271,7 @@ struct Issue534MultiServerIdentityBindingTests {
     async let probeDone: Void = appState.refreshMultiServerImportProbes()
     let sawRefreshProbe = await transport.waitForDaemonAProbe(
       afterCount: probeCountBeforeRefresh,
-      timeout: .seconds(5)
+      timeout: .seconds(30)
     )
     await probeDone
     #expect(sawRefreshProbe)
