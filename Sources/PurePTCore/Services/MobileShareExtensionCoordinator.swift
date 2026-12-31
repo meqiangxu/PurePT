@@ -130,8 +130,22 @@ public final class MobileShareExtensionCoordinator {
   private let onLanguageModeChanged: (@MainActor (AppLanguageMode) -> Void)?
   private let maxTorrentBytes: Int
 
+  private struct SavedRetryEdits {
+    let serverID: UUID
+    let submissionKey: String
+    let destinationDir: String?
+    let isDestinationOverridden: Bool
+    let startImmediately: Bool
+    let fileSelection: MobileImportFileSelection?
+    let selectedCategory: String?
+    let isCategoryOverridden: Bool
+    let selectedLabels: [String]
+    let isLabelsOverridden: Bool
+  }
+
   private let tempFilesBox = ShareTempFilesBox()
   private var reusableInput: MobileImportInput?
+  private var pendingRetryEdits: SavedRetryEdits?
   private var serverRecords: [MobileShareServerRecord] = []
   private var ptSafeModeEnabled: Bool = true
   private var hitAndRunPolicy = HitAndRunPolicy()
@@ -174,6 +188,7 @@ public final class MobileShareExtensionCoordinator {
     importCoordinator?.cancel()
     importCoordinator = nil
     reusableInput = nil
+    pendingRetryEdits = nil
     availableServers = []
     credentialFailedServers = []
     selectedServer = nil
@@ -225,6 +240,7 @@ public final class MobileShareExtensionCoordinator {
     }
     importCoordinator?.cancel()
     importCoordinator = nil
+    pendingRetryEdits = nil
     generation &+= 1
     let currentGen = generation
     selectedServer = next
@@ -235,18 +251,45 @@ public final class MobileShareExtensionCoordinator {
   /// Retries validation, PT Safe Mode check, and preview loading against the selected server.
   public func retryPrepare() async {
     guard !isSubmitting, !submitInFlight, !isCompleted,
-      phase == .ready, selectedServer != nil, reusableInput != nil
+      phase == .ready, let currentServerID = selectedServer?.id, reusableInput != nil
     else {
       return
+    }
+    let edits: SavedRetryEdits?
+    if case .preview(let preview) = importCoordinator?.state {
+      let captured = SavedRetryEdits(
+        serverID: currentServerID,
+        submissionKey: preview.prepared.submissionKey,
+        destinationDir: preview.destinationDir,
+        isDestinationOverridden: preview.isDestinationOverridden,
+        startImmediately: preview.startImmediately,
+        fileSelection: preview.prepared.supportsFileSelection ? preview.fileSelection : nil,
+        selectedCategory: preview.selectedCategory,
+        isCategoryOverridden: preview.isCategoryOverridden,
+        selectedLabels: preview.selectedLabels,
+        isLabelsOverridden: preview.isLabelsOverridden
+      )
+      pendingRetryEdits = captured
+      edits = captured
+    } else if let pendingRetryEdits, pendingRetryEdits.serverID == currentServerID {
+      edits = pendingRetryEdits
+    } else {
+      pendingRetryEdits = nil
+      edits = nil
     }
     generation &+= 1
     let currentGen = generation
     importCoordinator?.cancel()
     importCoordinator = nil
     guard await verifyAccess(generation: currentGen),
-      refreshServers(preferredID: selectedServer?.id)
-    else { return }
-    await prepareCurrentServer(generation: currentGen)
+      refreshServers(preferredID: currentServerID)
+    else {
+      if currentGen == generation {
+        pendingRetryEdits = nil
+      }
+      return
+    }
+    await prepareCurrentServer(generation: currentGen, retryEdits: edits)
   }
 
   /// Submits the active preview with a strict single-flight guard against duplicate taps.
@@ -274,6 +317,7 @@ public final class MobileShareExtensionCoordinator {
     switch outcome {
     case .added, .duplicate, .unconfirmedUpload, .uncertainAfterConnectionLoss:
       isCompleted = true
+      pendingRetryEdits = nil
       tempFilesBox.cleanupAll()
     case .cancelled:
       break
@@ -289,6 +333,7 @@ public final class MobileShareExtensionCoordinator {
     importCoordinator?.cancel()
     importCoordinator = nil
     reusableInput = nil
+    pendingRetryEdits = nil
     isSubmitting = false
     submitInFlight = false
     tempFilesBox.cleanupAll()
@@ -300,6 +345,7 @@ public final class MobileShareExtensionCoordinator {
     activeLoadTask = nil
     importCoordinator?.cleanupTrackedFiles()
     reusableInput = nil
+    pendingRetryEdits = nil
     tempFilesBox.cleanupAll()
   }
 
@@ -442,6 +488,7 @@ public final class MobileShareExtensionCoordinator {
       importCoordinator?.cancel()
       importCoordinator = nil
       reusableInput = nil
+      pendingRetryEdits = nil
       tempFilesBox.cleanupAll()
       selectedServer = nil
       availableServers = []
@@ -453,8 +500,23 @@ public final class MobileShareExtensionCoordinator {
     return true
   }
 
-  private func prepareCurrentServer(generation targetGen: UInt64) async {
+  private func prepareCurrentServer(
+    generation targetGen: UInt64,
+    retryEdits: SavedRetryEdits? = nil
+  ) async {
     guard let server = selectedServer, let input = reusableInput else { return }
+    let matchingEdits = retryEdits.flatMap { $0.serverID == server.id ? $0 : nil }
+    var initialDestinationDir: String?
+    var invalidDestinationToRestore: String?
+    if let matchingEdits, matchingEdits.isDestinationOverridden,
+      let rawDir = matchingEdits.destinationDir
+    {
+      do {
+        initialDestinationDir = try MobileTorrentImporter.validateDestinationDir(rawDir)
+      } catch {
+        invalidDestinationToRestore = rawDir
+      }
+    }
     prepareGeneration &+= 1
     let pinnedID = server.id
     let coordinator = MobileTorrentImportCoordinator(
@@ -485,7 +547,103 @@ public final class MobileShareExtensionCoordinator {
       enableAutoClassificationProvider: { true }
     )
     importCoordinator = coordinator
-    await coordinator.prepare(input: input, profile: server.profile)
+    await coordinator.prepare(
+      input: input,
+      profile: server.profile,
+      destinationDir: initialDestinationDir,
+      startImmediately: matchingEdits?.startImmediately ?? true,
+      fileSelection: matchingEdits?.fileSelection
+    )
+    guard generation == targetGen,
+      importCoordinator === coordinator,
+      case .preview(let freshPreview) = coordinator.state
+    else {
+      return
+    }
+    if let matchingEdits, matchingEdits.submissionKey == freshPreview.prepared.submissionKey {
+      applyRetryEdits(
+        matchingEdits,
+        to: coordinator,
+        freshPreview: freshPreview,
+        profile: server.profile,
+        invalidDestinationToRestore: invalidDestinationToRestore
+      )
+      pendingRetryEdits = nil
+    }
+  }
+
+  private func applyRetryEdits(
+    _ edits: SavedRetryEdits,
+    to coordinator: MobileTorrentImportCoordinator,
+    freshPreview: MobileImportPreview,
+    profile: ServerProfile,
+    invalidDestinationToRestore: String?
+  ) {
+    var compatibilityErrors: [MobileImportValidationError] = []
+
+    if let invalidDestinationToRestore {
+      coordinator.updateDestinationDir(invalidDestinationToRestore)
+      compatibilityErrors.append(.invalidDestinationDirectory)
+    } else if edits.isDestinationOverridden && edits.destinationDir == nil {
+      coordinator.updateDestinationDir(nil)
+    }
+
+    if let savedSelection = edits.fileSelection,
+      freshPreview.prepared.supportsFileSelection,
+      let metadata = freshPreview.prepared.metadata
+    {
+      let supported = Set(freshPreview.supportedFilePriorities)
+      var seenLevels = Set<TorrentFilePriority>()
+      for file in metadata.files where !file.isPadding && savedSelection.isWanted(file.index) {
+        let level = savedSelection.priority(for: file.index)
+        if level != .normal && !supported.contains(level) && seenLevels.insert(level).inserted {
+          compatibilityErrors.append(
+            .submissionFailed(
+              L10n.format(
+                "%@ does not support %@ file priority.",
+                profile.engine.displayName,
+                level.label
+              )
+            )
+          )
+        }
+      }
+    }
+
+    if edits.isCategoryOverridden {
+      coordinator.updateCategory(edits.selectedCategory)
+      if let category = edits.selectedCategory {
+        let safeCategory = MobileTorrentImporter.displayText(
+          category,
+          secrets: [profile.password]
+        )
+        if !profile.capabilities.supportsCategories {
+          compatibilityErrors.append(.unsupportedCategory(safeCategory))
+        } else if freshPreview.autoClassification.categoriesLoaded,
+          !freshPreview.autoClassification.availableCategories.contains(where: {
+            $0.name == category
+          })
+        {
+          compatibilityErrors.append(.unavailableCategory(safeCategory))
+        }
+      }
+    }
+
+    if edits.isLabelsOverridden {
+      coordinator.updateLabels(edits.selectedLabels)
+      if !edits.selectedLabels.isEmpty && !freshPreview.autoClassification.supportsLabels {
+        compatibilityErrors.append(
+          .labelsUnavailable(L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"))
+        )
+      }
+    }
+
+    if compatibilityErrors.count == 1 {
+      coordinator.setLastError(compatibilityErrors[0])
+    } else if compatibilityErrors.count > 1 {
+      let combined = compatibilityErrors.compactMap(\.errorDescription).joined(separator: "\n")
+      coordinator.setLastError(.submissionFailed(combined))
+    }
   }
 
   private func applySharedStateMetadata(_ state: MobileShareExtensionSharedState) {
