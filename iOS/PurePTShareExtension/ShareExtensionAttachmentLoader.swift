@@ -8,10 +8,17 @@ enum ShareExtensionAttachmentLoader {
   private static let torrentTypeIdentifier = "org.bittorrent.torrent"
   private nonisolated static let maxTextBytes = 64 * 1024
 
+  typealias TorrentParser =
+    @Sendable (MobileImportInput, Int) throws -> MobileImportPreparedSource
+
   static func load(
     from extensionContext: NSExtensionContext?,
-    maxTorrentBytes: Int = TorrentFileParser.maxTorrentFileBytes
+    maxTorrentBytes: Int = TorrentFileParser.maxTorrentFileBytes,
+    parser: @escaping TorrentParser = { input, maxBytes in
+      try MobileTorrentImporter.parseInput(input, maxTorrentBytes: maxBytes)
+    }
   ) async -> MobileShareLoadBatch {
+    let safeMaxBytes = max(0, maxTorrentBytes)
     guard let items = extensionContext?.inputItems as? [NSExtensionItem], !items.isEmpty else {
       return MobileShareLoadBatch(candidates: [], loadErrors: [])
     }
@@ -37,21 +44,32 @@ enum ShareExtensionAttachmentLoader {
         if Task.isCancelled {
           return MobileShareLoadBatch(candidates: [], loadErrors: [])
         }
-        let outcome = await loadProvider(provider, maxTorrentBytes: maxTorrentBytes)
+        let outcome = await loadProvider(provider, maxTorrentBytes: safeMaxBytes)
+        if Task.isCancelled {
+          return MobileShareLoadBatch(candidates: [], loadErrors: [])
+        }
         switch outcome {
-        case .loaded(let candidate):
-          if case .torrentData(let bytes, let name) = candidate {
-            // Stop at the first valid torrent. Never accumulate large attachments or write
-            // tracker-bearing data to the extension sandbox, even if the process is killed.
-            do {
-              _ = try MobileTorrentImporter.parseInput(
-                .torrentData(bytes, sourceName: name, temporaryFileURL: nil))
-              return MobileShareLoadBatch(candidates: [candidate])
-            } catch {
-              loadErrors.append(SafetyRedactor.redactError(error))
-              continue
-            }
+        case .loaded(.torrentData(let bytes, let name)):
+          // Stop at the first valid torrent. Parse off the main actor and pass validated
+          // metadata directly so raw bytes are not retained alongside metainfoBase64.
+          guard
+            let parseResult = await parseTorrentOffMainActor(
+              bytes,
+              suggestedName: name,
+              maxTorrentBytes: safeMaxBytes,
+              parser: parser
+            )
+          else {
+            return MobileShareLoadBatch(candidates: [], loadErrors: [])
           }
+          switch parseResult {
+          case .success(let prepared):
+            return MobileShareLoadBatch(candidates: [.preparedTorrent(prepared)])
+          case .failure(let error):
+            loadErrors.append(mapTorrentParseError(error, maxBytes: safeMaxBytes))
+            continue
+          }
+        case .loaded(let candidate):
           candidates.append(candidate)
         case .failed(let message):
           loadErrors.append(SafetyRedactor.redactForLog(message))
@@ -62,6 +80,51 @@ enum ShareExtensionAttachmentLoader {
     }
 
     return MobileShareLoadBatch(candidates: candidates, loadErrors: loadErrors)
+  }
+
+  private static func parseTorrentOffMainActor(
+    _ bytes: Data,
+    suggestedName: String?,
+    maxTorrentBytes: Int,
+    parser: @escaping TorrentParser
+  ) async -> Result<MobileImportPreparedSource, Error>? {
+    if Task.isCancelled { return nil }
+    let parseTask = Task.detached(priority: .userInitiated) {
+      () -> Result<MobileImportPreparedSource, Error>? in
+      if Task.isCancelled { return nil }
+      do {
+        let prepared = try parser(
+          .torrentData(bytes, sourceName: suggestedName, temporaryFileURL: nil),
+          maxTorrentBytes
+        )
+        if Task.isCancelled { return nil }
+        return .success(prepared)
+      } catch {
+        if Task.isCancelled { return nil }
+        return .failure(error)
+      }
+    }
+    return await withTaskCancellationHandler {
+      await parseTask.value
+    } onCancel: {
+      parseTask.cancel()
+    }
+  }
+
+  private static func mapTorrentParseError(
+    _ error: Error,
+    maxBytes: Int
+  ) -> String {
+    let tooLargeMessage = SafetyRedactor.redactError(
+      TorrentFileParser.ParseError.fileTooLarge(maxBytes: maxBytes)
+    )
+    if let validation = error as? MobileImportValidationError,
+      case .invalidTorrentFile(let detail) = validation,
+      detail == tooLargeMessage
+    {
+      return MobileShareInputFailure.fileTooLarge(maxBytes: maxBytes).errorDescription ?? detail
+    }
+    return SafetyRedactor.redactError(error)
   }
 
   private enum ProviderLoadOutcome: Sendable {
@@ -173,13 +236,14 @@ enum ShareExtensionAttachmentLoader {
     suggestedName: String?,
     maxBytes: Int
   ) async -> ProviderLoadOutcome {
-    await withCheckedContinuation { continuation in
+    let safeMaxBytes = max(0, maxBytes)
+    return await withCheckedContinuation { continuation in
       provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, error in
         if let data {
-          guard data.count <= maxBytes else {
+          guard data.count <= safeMaxBytes else {
             continuation.resume(
               returning: .failed(
-                MobileShareInputFailure.fileTooLarge(maxBytes: maxBytes).errorDescription ?? ""
+                MobileShareInputFailure.fileTooLarge(maxBytes: safeMaxBytes).errorDescription ?? ""
               )
             )
             return

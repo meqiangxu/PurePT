@@ -384,6 +384,36 @@ public struct MobileImportPreparedSource: Equatable, Sendable {
     self.magnetPendingMetadataNotice = magnetPendingMetadataNotice
     self.paddingExcludedCount = paddingExcludedCount
   }
+
+  /// Returns a copy with `displayName` re-redacted for `secrets` without re-parsing metadata.
+  public func redacted(
+    secrets: [String],
+    temporaryFileURLs: [URL]? = nil
+  ) -> MobileImportPreparedSource {
+    let safeDisplayName: String
+    if let metadata {
+      let safeTitle = SafetyRedactor.sharedTitle(metadata.name, secrets: secrets)
+      safeDisplayName = safeTitle.isEmpty ? L10n.string("Untitled Torrent") : safeTitle
+    } else if let magnetURI, let parsed = MagnetLinkParser.parse(magnetURI) {
+      let rawTitle = parsed.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      let safeTitle = SafetyRedactor.sharedTitle(rawTitle, secrets: secrets)
+      safeDisplayName = safeTitle.isEmpty ? L10n.string("Magnet Transfer") : safeTitle
+    } else {
+      safeDisplayName = SafetyRedactor.sharedTitle(displayName, secrets: secrets)
+    }
+    return MobileImportPreparedSource(
+      source: source,
+      metadata: metadata,
+      magnetURI: magnetURI,
+      infoHash: infoHash,
+      displayName: safeDisplayName,
+      temporaryFileURLs: temporaryFileURLs ?? self.temporaryFileURLs,
+      supportsFileSelection: supportsFileSelection,
+      supportsFilePriorities: supportsFilePriorities,
+      magnetPendingMetadataNotice: magnetPendingMetadataNotice,
+      paddingExcludedCount: paddingExcludedCount
+    )
+  }
 }
 
 /// Complete, redacted preview snapshot reviewed before adding a remote transfer.
@@ -615,8 +645,10 @@ public enum MobileTorrentImporter: Sendable {
   /// Parses and validates a raw `.torrent` file, data buffer, or `magnet:` URI.
   public static func parseInput(
     _ input: MobileImportInput,
-    secrets: [String] = []
+    secrets: [String] = [],
+    maxTorrentBytes: Int = TorrentFileParser.maxTorrentFileBytes
   ) throws(MobileImportValidationError) -> MobileImportPreparedSource {
+    let safeMaxBytes = max(0, maxTorrentBytes)
     switch input {
     case .torrentFile(let url, let cleanupTemporaryFile):
       let tempURLs = cleanupTemporaryFile ? [url] : []
@@ -627,7 +659,11 @@ public enum MobileTorrentImporter: Sendable {
         )
       }
       do {
-        let metadata = try TorrentFileParser.parse(url: url, requirePayload: true)
+        let metadata = try TorrentFileParser.parse(
+          url: url,
+          maxBytes: safeMaxBytes,
+          requirePayload: true
+        )
         return try makePreparedTorrent(
           metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
       } catch {
@@ -649,7 +685,11 @@ public enum MobileTorrentImporter: Sendable {
       }
       do {
         let metadata = try TorrentFileParser.parse(
-          data: data, sourceURL: fallbackURL, requirePayload: true)
+          data: data,
+          sourceURL: fallbackURL,
+          maxBytes: safeMaxBytes,
+          requirePayload: true
+        )
         return try makePreparedTorrent(
           metadata: metadata, temporaryFileURLs: tempURLs, secrets: secrets)
       } catch {
@@ -728,9 +768,69 @@ public enum MobileTorrentImporter: Sendable {
     enableAutoClassification: Bool = false
   ) async throws -> MobileImportPreview {
     let snapshot = await backend.profileSnapshot
+    let prepared = try parseInput(input, secrets: [snapshot.profile.password])
+    return try await buildPreview(
+      prepared: prepared,
+      snapshot: snapshot,
+      destinationDir: destinationDir,
+      startImmediately: startImmediately,
+      entryPoint: entryPoint,
+      using: backend,
+      safetyGuard: safetyGuard,
+      timeout: timeout,
+      now: now,
+      autoCategoryRules: autoCategoryRules,
+      enableAutoClassification: enableAutoClassification
+    )
+  }
+
+  /// Prepares a redacted preview from pre-validated source metadata without re-parsing it.
+  public static func preparePreview(
+    prepared: MobileImportPreparedSource,
+    destinationDir: String? = nil,
+    startImmediately: Bool = true,
+    entryPoint: SafetyEntryPoint = .manualImport,
+    using backend: any TorrentBackend,
+    safetyGuard: MobileSafetyGuard,
+    timeout: TimeInterval = 10,
+    now: Date = Date(),
+    autoCategoryRules: [MobileAutoCategoryRule] = [],
+    enableAutoClassification: Bool = false
+  ) async throws -> MobileImportPreview {
+    let snapshot = await backend.profileSnapshot
+    let secrets = [snapshot.profile.password]
+    try validatePreparedSource(prepared, secrets: secrets)
+    let redactedPrepared = prepared.redacted(secrets: secrets)
+    return try await buildPreview(
+      prepared: redactedPrepared,
+      snapshot: snapshot,
+      destinationDir: destinationDir,
+      startImmediately: startImmediately,
+      entryPoint: entryPoint,
+      using: backend,
+      safetyGuard: safetyGuard,
+      timeout: timeout,
+      now: now,
+      autoCategoryRules: autoCategoryRules,
+      enableAutoClassification: enableAutoClassification
+    )
+  }
+
+  private static func buildPreview(
+    prepared: MobileImportPreparedSource,
+    snapshot: BackendProfileSnapshot,
+    destinationDir: String?,
+    startImmediately: Bool,
+    entryPoint: SafetyEntryPoint,
+    using backend: any TorrentBackend,
+    safetyGuard: MobileSafetyGuard,
+    timeout: TimeInterval,
+    now: Date,
+    autoCategoryRules: [MobileAutoCategoryRule],
+    enableAutoClassification: Bool
+  ) async throws -> MobileImportPreview {
     let profile = snapshot.profile
     let secrets = [profile.password]
-    let prepared = try parseInput(input, secrets: secrets)
     let normalizedDir = try validateDestinationDir(destinationDir)
     let binding = BackendProfileBinding(
       backendID: UInt(bitPattern: ObjectIdentifier(backend)),
@@ -1426,14 +1526,56 @@ public enum MobileTorrentImporter: Sendable {
     }
   }
 
+  static func validatePreparedTorrentMetadata(_ metadata: TorrentFileMetadata) throws {
+    guard let pieceLength = metadata.pieceLength, pieceLength > 0,
+      let hash = metadata.infoHash, hash.count == 64 || metadata.pieceCount > 0
+    else { throw TorrentFileParser.ParseError.invalidBencode }
+  }
+
+  static func validatePreparedSource(
+    _ prepared: MobileImportPreparedSource,
+    secrets: [String] = []
+  ) throws(MobileImportValidationError) {
+    if let metadata = prepared.metadata {
+      do {
+        try validatePreparedTorrentMetadata(metadata)
+      } catch {
+        throw .invalidTorrentFile(SafetyRedactor.redactError(error, secrets: secrets))
+      }
+      return
+    }
+    if let magnetURI = prepared.magnetURI {
+      let trimmed = magnetURI.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw .emptyInput
+      }
+      guard !trimmed.unicodeScalars.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" })
+      else {
+        throw .invalidMagnetURI(
+          L10n.string("Magnet link contains invalid line breaks or control characters.")
+        )
+      }
+      guard trimmed.lowercased().hasPrefix("magnet:?") else {
+        throw .unsupportedInput(
+          L10n.string("Enter a valid magnet: link starting with magnet:? or pick a .torrent file.")
+        )
+      }
+      guard MagnetLinkParser.parse(trimmed) != nil else {
+        throw .invalidMagnetURI(
+          L10n.string("This magnet: link is missing a valid BitTorrent infohash (btih or btmh).")
+        )
+      }
+      return
+    }
+    throw .emptyInput
+  }
+
   private static func makePreparedTorrent(
     metadata: TorrentFileMetadata,
     temporaryFileURLs: [URL],
     secrets: [String]
   ) throws -> MobileImportPreparedSource {
-    guard let pieceLength = metadata.pieceLength, pieceLength > 0,
-      let hash = metadata.infoHash, hash.count == 64 || metadata.pieceCount > 0
-    else { throw TorrentFileParser.ParseError.invalidBencode }
+    try validatePreparedTorrentMetadata(metadata)
     let safeTitle = SafetyRedactor.sharedTitle(metadata.name, secrets: secrets)
     let hasFiles = metadata.hasKnownFileLayout && !metadata.files.isEmpty
     let paddingCount = metadata.files.filter(\.isPadding).count
@@ -1641,6 +1783,74 @@ public final class MobileTorrentImportCoordinator {
     startImmediately: Bool = true,
     fileSelection: MobileImportFileSelection? = nil
   ) async {
+    var newTempURLs: [URL] = []
+    switch input {
+    case .torrentFile(let url, let cleanup):
+      if cleanup { newTempURLs.append(url) }
+    case .torrentData(_, _, let tempURL):
+      if let tempURL { newTempURLs.append(tempURL) }
+    case .magnetURI:
+      break
+    }
+    await runPrepare(
+      newTempURLs: newTempURLs,
+      profile: profile,
+      startImmediately: startImmediately,
+      fileSelection: fileSelection
+    ) { [entryPoint] backend, safetyGuard, autoRules, enableAutoClassification in
+      try await MobileTorrentImporter.preparePreview(
+        input: input,
+        destinationDir: destinationDir,
+        startImmediately: startImmediately,
+        entryPoint: entryPoint,
+        using: backend,
+        safetyGuard: safetyGuard,
+        autoCategoryRules: autoRules,
+        enableAutoClassification: enableAutoClassification
+      )
+    }
+  }
+
+  /// Prepares a preview from pre-validated source metadata without re-parsing it.
+  public func prepare(
+    prepared: MobileImportPreparedSource,
+    profile: ServerProfile,
+    destinationDir: String? = nil,
+    startImmediately: Bool = true,
+    fileSelection: MobileImportFileSelection? = nil
+  ) async {
+    await runPrepare(
+      newTempURLs: prepared.temporaryFileURLs,
+      profile: profile,
+      startImmediately: startImmediately,
+      fileSelection: fileSelection
+    ) { [entryPoint] backend, safetyGuard, autoRules, enableAutoClassification in
+      try await MobileTorrentImporter.preparePreview(
+        prepared: prepared,
+        destinationDir: destinationDir,
+        startImmediately: startImmediately,
+        entryPoint: entryPoint,
+        using: backend,
+        safetyGuard: safetyGuard,
+        autoCategoryRules: autoRules,
+        enableAutoClassification: enableAutoClassification
+      )
+    }
+  }
+
+  private func runPrepare(
+    newTempURLs: [URL],
+    profile: ServerProfile,
+    startImmediately: Bool,
+    fileSelection: MobileImportFileSelection?,
+    buildPreview:
+      @escaping @MainActor (
+        any TorrentBackend,
+        MobileSafetyGuard,
+        [MobileAutoCategoryRule],
+        Bool
+      ) async throws -> MobileImportPreview
+  ) async {
     if case .submitting = state { return }
     cancelOperation?()
     previewBackend = nil
@@ -1651,15 +1861,6 @@ public final class MobileTorrentImportCoordinator {
     lastError = nil
     state = .preparing
 
-    var newTempURLs: [URL] = []
-    switch input {
-    case .torrentFile(let url, let cleanup):
-      if cleanup { newTempURLs.append(url) }
-    case .torrentData(_, _, let tempURL):
-      if let tempURL { newTempURLs.append(tempURL) }
-    case .magnetURI:
-      break
-    }
     trackedTempFiles = newTempURLs
     MobileImportTempFileCleaner.removeTemporaryFiles(
       previousTempFiles.filter { !newTempURLs.contains($0) }
@@ -1671,17 +1872,8 @@ public final class MobileTorrentImportCoordinator {
     let enableAutoClassification = enableAutoClassificationProvider()
 
     do {
-      let preview = try await runOperation(profile: profile) { [entryPoint] in
-        try await MobileTorrentImporter.preparePreview(
-          input: input,
-          destinationDir: destinationDir,
-          startImmediately: startImmediately,
-          entryPoint: entryPoint,
-          using: backend,
-          safetyGuard: safetyGuard,
-          autoCategoryRules: autoRules,
-          enableAutoClassification: enableAutoClassification
-        )
+      let preview = try await runOperation(profile: profile) {
+        try await buildPreview(backend, safetyGuard, autoRules, enableAutoClassification)
       }
       guard currentGen == generation else { return }
       previewBackend = backend

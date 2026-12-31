@@ -127,6 +127,7 @@ public final class MobileShareExtensionCoordinator {
   private let credentialStore: any CredentialStoring
   private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   private let inputLoader: @Sendable () async -> MobileShareLoadBatch
+  private let inputParser: MobileShareInputExtractor.TorrentParser
   private let onLanguageModeChanged: (@MainActor (AppLanguageMode) -> Void)?
   private let maxTorrentBytes: Int
 
@@ -144,19 +145,19 @@ public final class MobileShareExtensionCoordinator {
   }
 
   private let tempFilesBox = ShareTempFilesBox()
-  private var reusableInput: MobileImportInput?
+  private var reusablePrepared: MobileImportPreparedSource?
   private var pendingRetryEdits: SavedRetryEdits?
   private var serverRecords: [MobileShareServerRecord] = []
   private var ptSafeModeEnabled: Bool = true
   private var hitAndRunPolicy = HitAndRunPolicy()
   private var autoCategoryRules: [MobileAutoCategoryRule] = []
   private var currentPurchaseState: MobilePurchaseState = .free
-  private var activeLoadTask: Task<Void, Never>?
+  private var cancelLoadOperation: (() -> Void)?
   private var generation: UInt64 = 0
   private var submitInFlight = false
 
   /// Creates a Share Extension coordinator with injectable mirrors, Keychain, and backend.
-  public init(
+  public convenience init(
     appGroupAccessible: Bool,
     sharedStateMirror: MobileShareExtensionSharedStateMirror,
     entitlementMirror: MobileProEntitlementMirror,
@@ -167,6 +168,32 @@ public final class MobileShareExtensionCoordinator {
     onLanguageModeChanged: (@MainActor (AppLanguageMode) -> Void)? = nil,
     maxTorrentBytes: Int = TorrentFileParser.maxTorrentFileBytes
   ) {
+    self.init(
+      appGroupAccessible: appGroupAccessible,
+      sharedStateMirror: sharedStateMirror,
+      entitlementMirror: entitlementMirror,
+      proStoreClient: proStoreClient,
+      credentialStore: credentialStore,
+      backendFactory: backendFactory,
+      inputLoader: inputLoader,
+      onLanguageModeChanged: onLanguageModeChanged,
+      maxTorrentBytes: maxTorrentBytes,
+      inputParser: MobileShareInputExtractor.defaultParse
+    )
+  }
+
+  init(
+    appGroupAccessible: Bool,
+    sharedStateMirror: MobileShareExtensionSharedStateMirror,
+    entitlementMirror: MobileProEntitlementMirror,
+    proStoreClient: any MobileProStoreClient,
+    credentialStore: any CredentialStoring,
+    backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
+    inputLoader: @escaping @Sendable () async -> MobileShareLoadBatch,
+    onLanguageModeChanged: (@MainActor (AppLanguageMode) -> Void)? = nil,
+    maxTorrentBytes: Int = TorrentFileParser.maxTorrentFileBytes,
+    inputParser: @escaping MobileShareInputExtractor.TorrentParser
+  ) {
     self.appGroupAccessible = appGroupAccessible
     self.sharedStateMirror = sharedStateMirror
     self.entitlementMirror = entitlementMirror
@@ -176,6 +203,7 @@ public final class MobileShareExtensionCoordinator {
     self.inputLoader = inputLoader
     self.onLanguageModeChanged = onLanguageModeChanged
     self.maxTorrentBytes = maxTorrentBytes
+    self.inputParser = inputParser
   }
 
   deinit {
@@ -184,10 +212,11 @@ public final class MobileShareExtensionCoordinator {
 
   /// Runs entitlement verification, shared-state loading, Keychain hydration, and preview setup.
   public func load() async {
-    activeLoadTask?.cancel()
+    cancelLoadOperation?()
+    cancelLoadOperation = nil
     importCoordinator?.cancel()
     importCoordinator = nil
-    reusableInput = nil
+    reusablePrepared = nil
     pendingRetryEdits = nil
     availableServers = []
     credentialFailedServers = []
@@ -208,20 +237,46 @@ public final class MobileShareExtensionCoordinator {
     guard await verifyAccess(generation: currentGen) else { return }
 
     guard refreshServers(preferredID: nil) else { return }
-    let batch = await inputLoader()
-    guard currentGen == generation, !Task.isCancelled else {
-      cleanupBatchTempFiles(batch)
+    let batch = await runTrackedLoadOperation(generation: currentGen) { [inputLoader] in
+      await inputLoader()
+    }
+    guard let batch, currentGen == generation, !Task.isCancelled else {
+      if let batch {
+        Self.cleanupBatchTempFiles(batch)
+      }
       return
     }
 
-    switch MobileShareInputExtractor.extract(from: batch, maxTorrentBytes: maxTorrentBytes) {
+    let extracted = await runTrackedLoadOperation(generation: currentGen) {
+      [maxTorrentBytes, inputParser] in
+      if Task.isCancelled {
+        Self.cleanupBatchTempFiles(batch)
+        return nil as MobileSharePreparedExtractionResult?
+      }
+      return MobileShareInputExtractor.extractPrepared(
+        from: batch,
+        maxTorrentBytes: maxTorrentBytes,
+        parser: inputParser
+      )
+    }
+    let extractionResult = extracted.flatMap { $0 }
+    guard let extractionResult, currentGen == generation, !Task.isCancelled else {
+      if case .resolved(_, let ownedTempFiles)? = extractionResult {
+        MobileImportTempFileCleaner.removeTemporaryFiles(ownedTempFiles)
+      } else {
+        Self.cleanupBatchTempFiles(batch)
+      }
+      return
+    }
+
+    switch extractionResult {
     case .unsupported(let failure):
       tempFilesBox.cleanupAll()
       phase = .invalidInput(failure)
       return
-    case .resolved(let input, let ownedTempFiles):
+    case .resolved(let prepared, let ownedTempFiles):
       tempFilesBox.replace(with: ownedTempFiles)
-      reusableInput = input
+      reusablePrepared = prepared
     }
 
     // Files may have spent minutes retrieving the attachment from iCloud.
@@ -251,7 +306,7 @@ public final class MobileShareExtensionCoordinator {
   /// Retries validation, PT Safe Mode check, and preview loading against the selected server.
   public func retryPrepare() async {
     guard !isSubmitting, !submitInFlight, !isCompleted,
-      phase == .ready, let currentServerID = selectedServer?.id, reusableInput != nil
+      phase == .ready, let currentServerID = selectedServer?.id, reusablePrepared != nil
     else {
       return
     }
@@ -328,11 +383,11 @@ public final class MobileShareExtensionCoordinator {
   /// Cancels any active operation and deletes all owned temporary files.
   public func cancel() {
     generation &+= 1
-    activeLoadTask?.cancel()
-    activeLoadTask = nil
+    cancelLoadOperation?()
+    cancelLoadOperation = nil
     importCoordinator?.cancel()
     importCoordinator = nil
-    reusableInput = nil
+    reusablePrepared = nil
     pendingRetryEdits = nil
     isSubmitting = false
     submitInFlight = false
@@ -341,10 +396,10 @@ public final class MobileShareExtensionCoordinator {
 
   /// Idempotently cleans up owned temporary files when completing the extension request.
   public func finish() {
-    activeLoadTask?.cancel()
-    activeLoadTask = nil
+    cancelLoadOperation?()
+    cancelLoadOperation = nil
     importCoordinator?.cleanupTrackedFiles()
-    reusableInput = nil
+    reusablePrepared = nil
     pendingRetryEdits = nil
     tempFilesBox.cleanupAll()
   }
@@ -487,7 +542,7 @@ public final class MobileShareExtensionCoordinator {
       currentPurchaseState = Self.purchaseState(for: reason)
       importCoordinator?.cancel()
       importCoordinator = nil
-      reusableInput = nil
+      reusablePrepared = nil
       pendingRetryEdits = nil
       tempFilesBox.cleanupAll()
       selectedServer = nil
@@ -504,7 +559,7 @@ public final class MobileShareExtensionCoordinator {
     generation targetGen: UInt64,
     retryEdits: SavedRetryEdits? = nil
   ) async {
-    guard let server = selectedServer, let input = reusableInput else { return }
+    guard let server = selectedServer, let prepared = reusablePrepared else { return }
     let matchingEdits = retryEdits.flatMap { $0.serverID == server.id ? $0 : nil }
     var initialDestinationDir: String?
     var invalidDestinationToRestore: String?
@@ -548,7 +603,7 @@ public final class MobileShareExtensionCoordinator {
     )
     importCoordinator = coordinator
     await coordinator.prepare(
-      input: input,
+      prepared: prepared,
       profile: server.profile,
       destinationDir: initialDestinationDir,
       startImmediately: matchingEdits?.startImmediately ?? true,
@@ -713,10 +768,38 @@ public final class MobileShareExtensionCoordinator {
     }
   }
 
-  private func cleanupBatchTempFiles(_ batch: MobileShareLoadBatch) {
-    let urls = batch.candidates.compactMap { candidate -> URL? in
-      guard case .torrentFileURL(let url, let cleanup) = candidate, cleanup else { return nil }
-      return url
+  private func runTrackedLoadOperation<T: Sendable>(
+    generation targetGen: UInt64,
+    _ operation: @escaping @Sendable () async -> T
+  ) async -> T? {
+    guard targetGen == generation, !Task.isCancelled else { return nil }
+    let task = Task.detached(priority: .userInitiated) {
+      await operation()
+    }
+    cancelLoadOperation = { task.cancel() }
+    defer {
+      if targetGen == generation {
+        cancelLoadOperation = nil
+      }
+    }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  private nonisolated static func cleanupBatchTempFiles(_ batch: MobileShareLoadBatch) {
+    var urls: [URL] = []
+    for candidate in batch.candidates {
+      switch candidate {
+      case .torrentFileURL(let url, let cleanup) where cleanup:
+        urls.append(url)
+      case .preparedTorrent(let prepared):
+        urls.append(contentsOf: prepared.temporaryFileURLs)
+      default:
+        break
+      }
     }
     MobileImportTempFileCleaner.removeTemporaryFiles(urls)
   }
