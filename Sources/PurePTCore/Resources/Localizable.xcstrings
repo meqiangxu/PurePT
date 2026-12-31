@@ -42857,6 +42857,28 @@
         }
       }
     },
+    "Show Transfers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Transfers"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar transferencias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示传输列表"
+          }
+        }
+      }
+    },
     "Show input": {
       "localizations": {
         "en": {
