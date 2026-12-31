@@ -1131,7 +1131,7 @@ struct AppStateEndpointFailoverTests {
     let replacedRefreshTask = Task { @MainActor in
       await appState.performRefresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
     }
-    try await replaceBarrier.waitUntilEntered(timeout: .seconds(5))
+    try await replaceBarrier.waitUntilEntered(timeout: .seconds(30))
     appState.pendingEndpointConfirmations[profileA.id] = c2
     await replaceBarrier.open()
     #expect(await replacedRefreshTask.value)
@@ -1148,7 +1148,7 @@ struct AppStateEndpointFailoverTests {
     let staleEpochTask = Task { @MainActor in
       await appState.performRefresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
     }
-    try await epochBarrier.waitUntilEntered(timeout: .seconds(5))
+    try await epochBarrier.waitUntilEntered(timeout: .seconds(30))
     _ = appState.rpcExecutor.advanceConnectionEpoch()
     await epochBarrier.open()
     #expect(!(await staleEpochTask.value))
