@@ -765,18 +765,24 @@ public enum MobileTorrentImporter: Sendable {
 
     let autoClassification: MobileAutoCategoryPreview
     if enableAutoClassification {
+      // Match source metadata only. Redaction masks and display fallbacks are not keywords.
       let trackerHosts: [String]
+      let torrentName: String
       if let metadata = prepared.metadata {
+        torrentName = metadata.name
         trackerHosts = ImportRoutingResolver.extractTrackerHosts(from: metadata)
       } else if let magnetURI = prepared.magnetURI {
+        torrentName =
+          MagnetLinkParser.parseIdentities(magnetURI, useHashAsFallbackName: false)?.name ?? ""
         trackerHosts = ImportRoutingResolver.extractTrackerHosts(fromSource: magnetURI)
       } else {
+        torrentName = ""
         trackerHosts = []
       }
       let filePaths = prepared.metadata?.files.map(\.relativePath) ?? []
       autoClassification = MobileAutoCategoryResolver.resolve(
         trackerHosts: trackerHosts,
-        torrentName: prepared.displayName,
+        torrentName: torrentName,
         filePaths: filePaths,
         serverProfile: profile,
         capabilities: backend.capabilities,

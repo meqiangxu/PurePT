@@ -1220,7 +1220,7 @@ public enum MagnetLinkParser {
   }
 
   static func parseIdentities(
-    _ raw: String
+    _ raw: String, useHashAsFallbackName: Bool = true
   ) -> (infoHash: String, name: String, hybridInfoHashV2: String?)? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.lowercased().hasPrefix("magnet:?"),
@@ -1265,7 +1265,7 @@ public enum MagnetLinkParser {
 
     guard let resolvedHash = infoHash ?? fallbackV2Hash else { return nil }
     return (
-      resolvedHash, displayName.isEmpty ? resolvedHash : displayName,
+      resolvedHash, displayName.isEmpty && useHashAsFallbackName ? resolvedHash : displayName,
       infoHash == nil ? nil : fallbackV2Hash
     )
   }

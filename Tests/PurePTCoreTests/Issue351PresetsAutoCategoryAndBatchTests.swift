@@ -1053,6 +1053,38 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(result?.blockedCount == 1)
     #expect(await backend.startedIDs.isEmpty)
     #expect(await backend.enforcements == 0)
+    #expect(result?.retryableTargets.isEmpty == true)
+  }
+
+  @Test(
+    "An interrupted PT read before dispatch retries only after fresh confirmation",
+    arguments: [false, true])
+  @MainActor
+  func testRetryDisconnectedResume(duringFinalCheck: Bool) async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let row = Self.makeTorrent(
+      hash: String(repeating: "d", count: 40), name: "movie", status: .stopped, isPrivate: false)
+    let backend = MockBatchBackend(profile: profile, torrents: [row])
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
+    let targets = [MobileBatchTarget(serverID: profile.id, torrentID: row.id, name: row.name)]
+    await batch.preparePreview(action: .resume, targets: targets)
+    if duringFinalCheck {
+      batch.beforeServerDispatch = { _, _ in await backend.setFailSessionRead(true) }
+    } else {
+      await backend.setFailSessionRead(true)
+    }
+    let result = await batch.executeConfirmedPreview()
+    #expect(result?.failedCount == 1)
+    #expect(result?.retryableTargets == targets)
+    #expect(await backend.startedIDs.isEmpty)
+    batch.beforeServerDispatch = nil
+    await backend.setFailSessionRead(false)
+    await batch.prepareRetryForFailedItems()
+    #expect(await backend.startedIDs.isEmpty)
+    let retried = await batch.executeConfirmedPreview()
+    #expect(retried?.succeededCount == 1)
+    #expect(await backend.startedIDs == [[row.id]])
   }
 
   @Test("Batch preview and results redact the server password in names and proxy paths")
@@ -1722,13 +1754,38 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(await backendB.totalMutationCount() == 0)
   }
 
+  @Test("Keywords match the original magnet name while the preview hides known secrets")
+  func testRuleMatchesBeforeDisplayRedaction() async throws {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission, password: "bluebird")
+    let backend = MockBatchBackend(profile: profile)
+    let original = MobileAutoCategoryRule(
+      name: "Film", nameKeywords: ["bluebird"], labels: ["film"])
+    let mask = MobileAutoCategoryRule(name: "Mask", nameKeywords: ["REDACTED"], labels: ["other"])
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: .magnetURI(
+        "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=bluebird.Movie"),
+      startImmediately: false, using: backend, safetyGuard: MobileSafetyGuard(),
+      autoCategoryRules: [mask, original], enableAutoClassification: true)
+    #expect(!preview.prepared.displayName.contains(profile.password))
+    #expect(preview.autoClassification.winningRuleID == original.id)
+    #expect(preview.selectedLabels == ["film"])
+    #expect(!preview.autoClassification.hasOverlappingRules)
+    let unnamed = try await MobileTorrentImporter.preparePreview(
+      input: .magnetURI("magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+      startImmediately: false, using: backend, safetyGuard: MobileSafetyGuard(),
+      autoCategoryRules: [MobileAutoCategoryRule(name: "No hash matching", nameKeywords: ["aaaa"])],
+      enableAutoClassification: true)
+    #expect(unnamed.autoClassification.winningRuleID == nil)
+  }
+
   @Test("missingPresetNotice is populated independent of locale")
   func testMissingPresetNoticeAcrossLocales() {
-    let server = Self.makeProfile(name: "qB", engine: .qbittorrent, presets: ["/data/ok"])
+    let server = Self.makeProfile(
+      name: "NAS bluebird", engine: .qbittorrent, presets: ["/data/ok"], password: "bluebird")
     let rule = MobileAutoCategoryRule(
       name: "Missing Preset Rule",
       trackerHost: "tracker.example.org",
-      directoryPreset: "/data/missing"
+      directoryPreset: "/data/missing/bluebird"
     )
     for mode in [AppLanguageMode.english, .spanish, .simplifiedChinese] {
       let preview = L10n.withLanguageMode(mode) {
@@ -1744,6 +1801,8 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
         )
       }
       #expect(preview.missingPresetNotice?.contains("/data/missing") == true)
+      #expect(preview.missingPresetNotice?.contains(server.password) == false)
+      #expect(!preview.notices.joined().contains(server.password))
     }
   }
 

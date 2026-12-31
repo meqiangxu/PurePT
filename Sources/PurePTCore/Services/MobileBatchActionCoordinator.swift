@@ -1118,6 +1118,15 @@ public final class MobileBatchActionCoordinator {
     }
   }
 
+  private nonisolated static func ptBlockReason(
+    _ assessment: PTSafeModeAssessment
+  ) -> MobileBatchBlockReason {
+    if case .unavailable(.disconnected) = assessment.state {
+      return .serverOffline(message: assessment.explanation)
+    }
+    return .ptSafeModeBlocked(message: assessment.explanation)
+  }
+
   private nonisolated static func mapBlockReasons(
     from item: TransferSafetyItem,
     siblingNamesByID: [TorrentID: String],
@@ -1129,7 +1138,7 @@ public final class MobileBatchActionCoordinator {
     return item.restrictions.map { restriction in
       switch restriction {
       case .ptSafeModeNotVerified(let assessment):
-        return .ptSafeModeBlocked(message: assessment.explanation)
+        return ptBlockReason(assessment)
       case .hitAndRunProtected(let evaluation):
         return .hitAndRunProtected(summary: evaluation.detailedRemainingDescription)
       case .hitAndRunRemovalWarning(let evaluation):
@@ -1371,11 +1380,15 @@ public final class MobileBatchActionCoordinator {
           using: backend, enforceIfUnsafe: false, timeout: timeout, now: now())
       }
       if !verification.assessment.isVerified, !Task.isCancelled {
-        let reason = MobileBatchBlockReason.ptSafeModeBlocked(
-          message: verification.assessment.explanation)
+        let reason = ptBlockReason(verification.assessment)
+        // No start RPC has been sent. Only a disconnected read can be retried.
+        let status: MobileBatchItemOutcomeStatus =
+          reason.isRetryableOutage
+          ? .failed(message: reason.localizedDescription, isUncertain: false)
+          : .blocked(reason)
         for target in dispatchTargets {
           outcomesByID[target.scopedID] = MobileBatchItemOutcome(
-            target: target, status: .blocked(reason))
+            target: target, status: status, blockReasons: [reason])
         }
         return finalize()
       }

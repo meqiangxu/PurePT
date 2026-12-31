@@ -385,8 +385,8 @@ public struct MobileAutoCategoryPreview: Equatable, Sendable {
       presetStatus = .missingPreset(requestedPath: path, fallbackDir: defaultDir)
       let notice = L10n.format(
         "Preset \"%@\" is missing on %@.",
-        SensitiveTextRedactor.redactSensitiveText(path),
-        SensitiveTextRedactor.redactSensitiveText(profile.name))
+        SafetyRedactor.redactText(path, secrets: [profile.password]),
+        SafetyRedactor.redactText(profile.name, secrets: [profile.password]))
       missingPresetNotice = notice
       notices.append(notice)
     }
