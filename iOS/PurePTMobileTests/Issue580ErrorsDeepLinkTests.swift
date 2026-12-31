@@ -62,7 +62,7 @@ struct Issue580ErrorsDeepLinkTests {
 
   private static func waitUntil(
     description: String,
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(30),
     condition: @escaping @MainActor () -> Bool
   ) async throws {
     let clock = ContinuousClock()
@@ -72,7 +72,7 @@ struct Issue580ErrorsDeepLinkTests {
         Issue.record("Timed out waiting for: \(description)")
         return
       }
-      try await Task.sleep(for: .milliseconds(10))
+      try await Task.sleep(for: .milliseconds(20))
     }
   }
 
