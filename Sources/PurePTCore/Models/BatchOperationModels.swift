@@ -455,6 +455,13 @@ public enum BatchOperationSanitizer: Sendable {
     TorrentID("pending:\(token.uuidString.lowercased())")
   }
 
+  static func identityKey(for id: TorrentID) -> String {
+    if id.rawValue.hasPrefix("pending:") {
+      return id.rawValue
+    }
+    return id.stableIdentityKey
+  }
+
   /// Attempts to extract a canonical infohash from a magnet URI without persisting the URI.
   public static func extractInfoHash(fromMagnet raw: String) -> TorrentID? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -678,11 +685,11 @@ public struct BatchOperationItem: Codable, Equatable, Identifiable, Sendable {
       BatchOperationSanitizer.isAllowlistedTorrentID(torrentID)
       ? torrentID
       : BatchOperationSanitizer.makePendingImportTorrentID()
-    let candidateKey = torrentIdentityKey ?? safeID.stableIdentityKey
+    let candidateKey = torrentIdentityKey ?? BatchOperationSanitizer.identityKey(for: safeID)
     let safeKey =
       BatchOperationSanitizer.isValidTorrentIdentityKey(candidateKey)
       ? candidateKey
-      : safeID.stableIdentityKey
+      : BatchOperationSanitizer.identityKey(for: safeID)
     let safeDigest =
       evidenceDigest.flatMap { BatchOperationSanitizer.isValidSHA256Hex($0) ? $0 : nil }
 
@@ -739,7 +746,7 @@ public struct BatchOperationItem: Codable, Equatable, Identifiable, Sendable {
   public mutating func resolveImportedTorrentID(_ resolvedID: TorrentID) {
     guard BatchOperationSanitizer.isAllowlistedTorrentID(resolvedID) else { return }
     torrentID = resolvedID
-    torrentIdentityKey = resolvedID.stableIdentityKey
+    torrentIdentityKey = BatchOperationSanitizer.identityKey(for: resolvedID)
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -755,6 +762,27 @@ public struct BatchOperationItem: Codable, Equatable, Identifiable, Sendable {
     case updatedAt
     case isUndone
     case undoneAt
+  }
+
+  /// Encodes an item while omitting default `false` boolean flags to reduce persisted log size.
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(torrentID, forKey: .torrentID)
+    try container.encode(torrentIdentityKey, forKey: .torrentIdentityKey)
+    try container.encode(status, forKey: .status)
+    try container.encodeIfPresent(failureCategory, forKey: .failureCategory)
+    try container.encodeIfPresent(evidenceDigest, forKey: .evidenceDigest)
+    try container.encodeIfPresent(labelDelta, forKey: .labelDelta)
+    if wasLocalDataDeletionRequested {
+      try container.encode(true, forKey: .wasLocalDataDeletionRequested)
+    }
+    try container.encodeIfPresent(reconciledAt, forKey: .reconciledAt)
+    try container.encode(updatedAt, forKey: .updatedAt)
+    if isUndone {
+      try container.encode(true, forKey: .isUndone)
+    }
+    try container.encodeIfPresent(undoneAt, forKey: .undoneAt)
   }
 
   /// Decodes an item while rejecting non-allowlisted identifiers or digests.
@@ -872,6 +900,25 @@ public struct BatchOperationRecord: Codable, Equatable, Identifiable, Sendable {
     case parentBatchID
     case isUndoRecord
     case undoneFromRecordID
+  }
+
+  /// Encodes a record while omitting default `false` for `isUndoRecord`.
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(createdAt, forKey: .createdAt)
+    try container.encode(updatedAt, forKey: .updatedAt)
+    try container.encode(serverID, forKey: .serverID)
+    try container.encode(serverEngine, forKey: .serverEngine)
+    try container.encode(serverConnectionToken, forKey: .serverConnectionToken)
+    try container.encode(kind, forKey: .kind)
+    try container.encode(isDestructive, forKey: .isDestructive)
+    try container.encode(items, forKey: .items)
+    try container.encodeIfPresent(parentBatchID, forKey: .parentBatchID)
+    if isUndoRecord {
+      try container.encode(true, forKey: .isUndoRecord)
+    }
+    try container.encodeIfPresent(undoneFromRecordID, forKey: .undoneFromRecordID)
   }
 
   /// Decodes a batch operation record while rejecting non-SHA-256 `serverConnectionToken` values.
@@ -1063,16 +1110,20 @@ public struct BatchHistoryArchive: Codable, Equatable, Sendable {
   public var retention: BatchHistoryRetentionPolicy
   /// Retained records ordered newest-first.
   public var records: [BatchOperationRecord]
+  /// Highest delta journal sequence number incorporated into this snapshot, if compacted.
+  public var appliedDeltaSequence: UInt64?
 
   /// Creates a batch history archive.
   public init(
     schemaVersion: Int = BatchHistoryArchive.currentSchemaVersion,
     retention: BatchHistoryRetentionPolicy = .default,
-    records: [BatchOperationRecord] = []
+    records: [BatchOperationRecord] = [],
+    appliedDeltaSequence: UInt64? = nil
   ) {
     self.schemaVersion = schemaVersion
     self.retention = retention.clamped
     self.records = records
+    self.appliedDeltaSequence = appliedDeltaSequence
   }
 
   /// Decodes an archive while rejecting unsupported newer schema versions.
@@ -1094,6 +1145,10 @@ public struct BatchHistoryArchive: Codable, Equatable, Sendable {
       ?? .default).clamped
     self.records =
       try container.decodeIfPresent([BatchOperationRecord].self, forKey: .records) ?? []
+    self.appliedDeltaSequence = try container.decodeIfPresent(
+      UInt64.self,
+      forKey: .appliedDeltaSequence
+    )
   }
 
   /// Applies expiry and max-count bounds, ordering retained records newest-first.
