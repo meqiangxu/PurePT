@@ -255,6 +255,11 @@ public final class MobileFleetTransferCoordinator {
   public private(set) var activeFilter: TorrentFilter = .all
   /// Optional server filter UUID (`nil` shows all servers).
   public private(set) var serverFilterID: UUID?
+  /// Server state for the active single-server filter, or `nil` when showing all servers.
+  public var filteredServerState: CombinedServerState? {
+    guard let serverFilterID else { return nil }
+    return serverStates.first { $0.id == serverFilterID }
+  }
   /// Active local search query.
   public private(set) var searchQuery: String = ""
   /// Currently selected server-scoped torrent ID.
@@ -995,8 +1000,9 @@ public final class MobileFleetTransferCoordinator {
 
     visibleRows = matchedRows
 
-    let anyConnected = builtStates.contains(where: \.isConnected)
-    let anyConnecting = builtStates.contains(where: { $0.health == .connecting })
+    let scopedServer = serverFilterID.flatMap { stateByID[$0] }
+    let anyConnected = scopedStates.contains(where: \.isConnected)
+    let anyConnecting = scopedStates.contains(where: { $0.health == .connecting })
     if !matchedRows.isEmpty {
       viewState = .populated
     } else if totalScopedCount > 0 {
@@ -1004,9 +1010,21 @@ public final class MobileFleetTransferCoordinator {
     } else if anyConnecting && !anyConnected {
       viewState = .loading
     } else if !anyConnected {
+      let fallbackMessage: String
+      if let scopedServer, scopedStates.count == 1 {
+        fallbackMessage = L10n.format("%@ is currently offline.", scopedServer.profileName)
+      } else {
+        fallbackMessage = L10n.string("All configured servers are currently offline.")
+      }
       let offlineMessage =
-        builtStates.compactMap { $0.credentialLoadWarning ?? $0.lastErrorMessage }.first
-        ?? L10n.string("All configured servers are currently offline.")
+        scopedStates.compactMap { state -> String? in
+          let candidate = state.credentialLoadWarning ?? state.lastErrorMessage
+          guard let candidate, !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          else {
+            return nil
+          }
+          return candidate
+        }.first ?? fallbackMessage
       viewState = .allOffline(message: offlineMessage)
     } else {
       viewState = .empty
