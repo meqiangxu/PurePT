@@ -5764,8 +5764,7 @@ struct QBittorrentBackendTests {
         await probeGate.open()
       }
       group.addTask {
-        // Guard against deadlock, allowing for simulator contention while both syncs run.
-        try await Task.sleep(for: .seconds(120))
+        try await Task.sleep(for: .seconds(10))
         throw URLError(.timedOut)
       }
 

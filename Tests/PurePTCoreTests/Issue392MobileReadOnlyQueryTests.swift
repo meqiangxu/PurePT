@@ -626,8 +626,7 @@ struct Issue392MobileReadOnlyQueryTests {
         return (Data(json.utf8), makeHTTPResponse())
       }
       let result = await MobileReadOnlyQueryService(
-        store: store, backendFactory: { TransmissionRPCClient(profile: $0, transport: transport) },
-        requestTimeout: 120  // Keep simulator contention from triggering the UI timeout.
+        store: store, backendFactory: { TransmissionRPCClient(profile: $0, transport: transport) }
       ).getTransferStatus()
       if rotateAgain {
         #expect(result.availability == .unknown)
@@ -767,8 +766,7 @@ struct Issue392MobileReadOnlyQueryTests {
       let backend = RecordingReadOnlyTorrentBackend(
         profile: profile, torrents: [makeTorrent(status: .seedWait)], detailedTorrents: [])
       let result = await MobileReadOnlyQueryService(
-        store: store, backendFactory: { _ in backend },
-        requestTimeout: 120  // Keep simulator contention from triggering the UI timeout.
+        store: store, backendFactory: { _ in backend }
       ).getTransferStatus()
       #expect(result.availability == .live)
       #expect(result.activeTaskCount == 0)
