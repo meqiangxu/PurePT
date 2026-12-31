@@ -204,6 +204,12 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         }
       }
       .interactiveDismissDisabled(isSubmitting)
+      .onChange(of: profileWithLivePresets.downloadDirPresets) { _, presets in
+        coordinator.refreshDirectoryPresets(presets)
+        if case .preview(let preview) = coordinator.state, !preview.isDestinationOverridden {
+          showDestination(preview.destinationDir)
+        }
+      }
       .onChange(of: shouldDismissInvalidDestination, initial: true) { _, invalid in
         guard invalid else { return }
         coordinator.cancel()
@@ -552,6 +558,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
           }
         ),
         maskedPlaceholder: maskedDestination,
+        usesCategoryRouting: preview.usesCategoryRouting,
         ruleRequestedPreset: requestedPreset,
         secrets: [profile.password],
         onSelectPath: { path in
@@ -887,7 +894,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         $0 != preview.autoClassification.missingPresetNotice
       }
       ForEach(displayNotices, id: \.self) { notice in
-        Label(notice, systemImage: "info.circle.fill")
+        Label(displayText(notice), systemImage: "info.circle.fill")
           .font(.caption)
           .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
           .fixedSize(horizontal: false, vertical: true)
@@ -900,19 +907,22 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
             get: { preview.selectedCategory ?? "" },
             set: { newValue in
               coordinator.updateCategory(newValue.isEmpty ? nil : newValue)
+              if case .preview(let updated) = coordinator.state, !updated.isDestinationOverridden {
+                showDestination(updated.destinationDir)
+              }
             }
           )
         ) {
           Text(L10n.string("Uncategorized")).tag("")
           ForEach(preview.autoClassification.availableCategories) { category in
-            Text(category.name).tag(category.name)
+            Text(displayText(category.name)).tag(category.name)
           }
           if let selected = preview.selectedCategory,
             !preview.autoClassification.availableCategories.contains(where: {
               $0.name == selected
             })
           {
-            Text(selected).tag(selected)
+            Text(displayText(selected)).tag(selected)
           }
         }
       } else {
@@ -924,29 +934,35 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
         .foregroundStyle(.secondary)
       }
 
-      TextField(
-        L10n.string("Labels (comma-separated)"),
-        text: Binding(
-          get: { labelsText },
-          set: { newValue in
-            labelsText = newValue
-            let parsed =
-              newValue
-              .split(separator: ",")
-              .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-              .filter { !$0.isEmpty }
-            coordinator.updateLabels(parsed)
-          }
+      if preview.autoClassification.supportsLabels {
+        TextField(
+          L10n.string("Labels (comma-separated)"),
+          text: Binding(
+            get: { labelsText },
+            set: { newValue in
+              labelsText = newValue
+              let parsed =
+                newValue
+                .split(separator: ",")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+              coordinator.updateLabels(parsed)
+            }
+          )
         )
-      )
-      .textInputAutocapitalization(.never)
-      .autocorrectionDisabled()
-      .font(.callout)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .font(.callout)
+      } else {
+        Text(L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"))
+          .font(.caption)
+      }
     }
   }
 
   private func prepareInput(_ input: MobileImportInput) async {
     await coordinator.prepare(input: input, profile: profile)
+    coordinator.refreshDirectoryPresets(profileWithLivePresets.downloadDirPresets)
     if case .preview(let preview) = coordinator.state {
       showDestination(preview.destinationDir)
       labelsText = preview.selectedLabels.joined(separator: ", ")

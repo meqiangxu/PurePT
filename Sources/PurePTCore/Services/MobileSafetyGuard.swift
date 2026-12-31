@@ -277,6 +277,16 @@ public struct TransferActionSafetyReport: Equatable, Sendable {
   fileprivate let binding: BackendProfileBinding
   fileprivate let payloads: [TorrentID: ReviewedPayload]
 
+  /// Only the structural data needed to bind a batch removal to its reviewed payload.
+  struct RemovalScope: Equatable, Sendable {
+    fileprivate let payloads: [TorrentID: ReviewedPayload]
+    fileprivate let hardlinks: BatchHardlinkInspectionSummary
+  }
+
+  var removalScope: RemovalScope {
+    RemovalScope(payloads: payloads, hardlinks: hardlinks)
+  }
+
   /// Creates a transfer action safety report.
   fileprivate init(
     binding: BackendProfileBinding,

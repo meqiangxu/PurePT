@@ -126,6 +126,28 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
       )
     }
 
+    private var sessionReadHook: (@Sendable () async -> Void)?
+    private var safeReadsRemaining: Int?
+    private var failSessionRead = false
+
+    func setFailSessionRead(_ fail: Bool) { failSessionRead = fail }
+    private(set) var enforcements = 0
+
+    func onSessionRead(_ hook: @escaping @Sendable () async -> Void) {
+      sessionReadHook = hook
+    }
+
+    func becomeUnsafeAfterOneRead() { safeReadsRemaining = 1 }
+
+    func resetLogin() {
+      sessionSyncState = BackendSessionSyncState(sessionID: nil, rotationCount: 0)
+    }
+
+    func login() {
+      sessionSyncState = BackendSessionSyncState(
+        sessionID: "authenticated", rotationCount: sessionSyncState.rotationCount + 1)
+    }
+
     func setTorrents(_ next: [Torrent]) { torrents = next }
     func setCategories(_ next: [TorrentCategory]) { categories = next }
     func setFetchError(_ error: (any Error & Sendable)?) { fetchError = error }
@@ -157,6 +179,17 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
 
     func getSession() async throws -> SessionConfig {
       if let fetchError { throw fetchError }
+      if sessionSyncState.sessionID == nil { login() }
+      if failSessionRead { throw TransmissionRPCError.networkError("session unavailable") }
+      await sessionReadHook?()
+      if let remaining = safeReadsRemaining {
+        if remaining == 0 {
+          return SessionConfig(
+            version: "4.0.6", rpcVersion: 17, downloadDir: "/downloads",
+            dhtEnabled: true, pexEnabled: true, lpdEnabled: true)
+        }
+        safeReadsRemaining = remaining - 1
+      }
       return sessionConfig
     }
 
@@ -167,6 +200,7 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     func setSession(_ updates: SessionUpdate) async throws {}
 
     func enforcePTSafeMode() async throws {
+      enforcements += 1
       sessionConfig = SessionConfig(
         version: sessionConfig.version,
         rpcVersion: sessionConfig.rpcVersion,
@@ -208,6 +242,7 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
       includePieces: Bool
     ) async throws -> [Torrent] {
       if let fetchError { throw fetchError }
+      if sessionSyncState.sessionID == nil { login() }
       guard let ids else { return torrents }
       let set = Set(ids)
       return torrents.filter { set.contains($0.id) }
@@ -1706,5 +1741,255 @@ struct Issue351PresetsAutoCategoryAndBatchTests {
     #expect(result?.succeededCount == 0)
     #expect(result?.blockedCount == 1)
     #expect(await backend.totalMutationCount() == 0)
+  }
+
+  @Test("First login is allowed, later session changes and uncertain replies are not retried")
+  @MainActor
+  func testSessionAndRetryBoundary() async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let row = Self.makeTorrent(
+      hash: String(repeating: "1", count: 40), name: "movie", isPrivate: false)
+    let backend = MockBatchBackend(profile: profile, torrents: [row])
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
+    let targets = [MobileBatchTarget(serverID: profile.id, torrentID: row.id, name: row.name)]
+    await batch.preparePreview(action: .pause, targets: targets)
+    await backend.resetLogin()
+    let first = await batch.executeConfirmedPreview()
+    #expect(first?.succeededCount == 1)
+    await batch.preparePreview(action: .pause, targets: targets)
+    batch.beforeServerDispatch = { _, _ in await backend.login() }
+    let rotated = await batch.executeConfirmedPreview()
+    #expect(rotated?.blockedCount == 1)
+    batch.beforeServerDispatch = nil
+    await batch.preparePreview(action: .pause, targets: targets)
+    await backend.setMutationError(TransmissionRPCError.decodingError("truncated reply"))
+    let uncertain = await batch.executeConfirmedPreview()
+    #expect(uncertain?.failedCount == 1)
+    #expect(uncertain?.retryableTargets.isEmpty == true)
+    #expect(await backend.stoppedIDs == [[row.id]])
+  }
+
+  @Test("Removal never deletes moved files or data shared with a newly protected target")
+  @MainActor
+  func testDeletionScopeDrift() async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let files = [TorrentFile(name: "shared.mkv", length: 100, bytesCompleted: 100)]
+    func row(_ digit: String, directory: String = "/downloads", protected: Bool = false) -> Torrent
+    {
+      Self.makeTorrent(
+        hash: String(repeating: digit, count: 40), name: digit, downloadDir: directory,
+        seedingSeconds: protected ? 60 : 360000, uploadRatio: protected ? 0.01 : 2, files: files)
+    }
+    let a = row("1")
+    let b = row("2")
+    let backend = MockBatchBackend(profile: profile, torrents: [a, b])
+    let policy = HitAndRunPolicy(
+      isEnabled: true,
+      defaultRule: HitAndRunRule(
+        isEnabled: true, minimumSeedHours: 72, targetRatio: 1, conditionMode: .either))
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) },
+      safetyGuardProvider: { MobileSafetyGuard(hitAndRunPolicy: policy) })
+    let targets = [a, b].map {
+      MobileBatchTarget(serverID: profile.id, torrentID: $0.id, name: $0.name)
+    }
+    await batch.preparePreview(action: .remove(deleteLocalData: true), targets: targets)
+    await backend.setTorrents([a, row("2", protected: true)])
+    let shrunk = await batch.executeConfirmedPreview()
+    #expect(shrunk?.blockedCount == 2)
+    #expect(await backend.removedCalls.isEmpty)
+    await batch.preparePreview(action: .remove(deleteLocalData: true), targets: targets)
+    if case .preview(let preview) = batch.state {
+      #expect(preview.totalEligibleCount == 0)
+    } else {
+      Issue.record("Missing preview")
+    }
+    await backend.setTorrents([a])
+    await batch.preparePreview(action: .remove(deleteLocalData: true), targets: [targets[0]])
+    await backend.setTorrents([row("1", directory: "/other")])
+    let moved = await batch.executeConfirmedPreview()
+    #expect(moved?.blockedCount == 1)
+    #expect(await backend.removedCalls.isEmpty)
+    await batch.preparePreview(action: .remove(deleteLocalData: true), targets: [targets[0]])
+    let confirmed = await batch.executeConfirmedPreview()
+    #expect(confirmed?.succeededCount == 1)
+    #expect(await backend.removedCalls.count == 1)
+
+    let independent = row("3", directory: "/independent")
+    await backend.setTorrents([a, row("2", protected: true), independent])
+    let third = MobileBatchTarget(
+      serverID: profile.id, torrentID: independent.id, name: independent.name)
+    await batch.preparePreview(action: .remove(deleteLocalData: true), targets: targets + [third])
+    let mixed = await batch.executeConfirmedPreview()
+    #expect(mixed?.succeededCount == 1)
+    #expect(mixed?.blockedCount == 2)
+    #expect(await backend.removedCalls.last?.ids == [independent.id])
+  }
+
+  @Test("Cancellation during resume preview prevents later safety mutations")
+  @MainActor
+  func testCancelResumeProbe() async {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let backend = MockBatchBackend(profile: profile, isPTSafe: false)
+    let batch = MobileBatchActionCoordinator(
+      resolveServer: { _ in MobileBatchResolvedServer(profile: profile, backend: backend) })
+    await backend.onSessionRead { [weak batch] in await batch?.cancel() }
+    let target = MobileBatchTarget(
+      serverID: profile.id,
+      torrentID: TorrentID(String(repeating: "3", count: 40)), name: "movie")
+    await batch.preparePreview(action: .resume, targets: [target])
+    #expect(batch.state == .idle)
+    #expect(await backend.enforcements == 0)
+  }
+
+  @Test("Transmission label support and discovery flags are checked before starting")
+  func testImportSessionDrift() async throws {
+    let profile = Self.makeProfile(name: "NAS", engine: .transmission)
+    let backend = MockBatchBackend(profile: profile)
+    let safety = MobileSafetyGuard(ptSafeModeEnabled: true)
+    let input = MobileImportInput.magnetURI(
+      "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Film")
+    let rule = MobileAutoCategoryRule(name: "film", nameKeywords: ["Film"], category: "Movies")
+    await backend.setRPCVersion(15)
+    let legacy = try await MobileTorrentImporter.preparePreview(
+      input: input,
+      using: backend, safetyGuard: safety, autoCategoryRules: [rule], enableAutoClassification: true
+    )
+    #expect(legacy.selectedLabels.isEmpty)
+    #expect(!legacy.autoClassification.notices.isEmpty)
+    await backend.setRPCVersion(17)
+    let preview = try await MobileTorrentImporter.preparePreview(
+      input: input,
+      startImmediately: true, using: backend, safetyGuard: safety
+    ).withLabels(["movie"])
+    await backend.setFailSessionRead(true)
+    do {
+      _ = try await MobileTorrentImporter.submit(
+        preview: preview, using: backend, safetyGuard: safety)
+      Issue.record("Unverified labels must not be sent")
+    } catch {
+      guard case .labelsUnavailable = error else {
+        Issue.record("Unexpected error: \(error)")
+        return
+      }
+    }
+    await backend.setFailSessionRead(false)
+    await backend.becomeUnsafeAfterOneRead()
+    do {
+      _ = try await MobileTorrentImporter.submit(
+        preview: preview, using: backend, safetyGuard: safety)
+      Issue.record("Expected an unsafe start to be blocked")
+    } catch {
+      guard case .ptSafeModeBlocked = error else {
+        Issue.record("Unexpected error: \(error)")
+        return
+      }
+    }
+    #expect(await backend.addCallCount == 0)
+  }
+
+  @Test("A malformed tracker cannot turn a scoped rule into a keyword-only rule")
+  func testMalformedHost() throws {
+    let rule = MobileAutoCategoryRule(
+      name: "film", trackerHost: "tracker.example:badport",
+      nameKeywords: ["film"], labels: ["movie"])
+    #expect(throws: MobileAutoCategoryRuleError.self) { try rule.validate() }
+    var ip = MobileAutoCategoryRule(name: "Local", trackerHost: "127.0.0.1", labels: ["lan"])
+    try ip.validate()
+    ip.trackerMatchKind = .domainSuffix
+    #expect(throws: MobileAutoCategoryRuleError.self) { try ip.validate() }
+    let data = try JSONEncoder().encode(rule)
+    #expect(throws: (any Error).self) {
+      try JSONDecoder().decode(MobileAutoCategoryRule.self, from: data)
+    }
+  }
+
+  @Test("Changing saved presets refreshes category routing while preserving manual edits")
+  @MainActor
+  func testLivePresetEdits() async throws {
+    let profile = Self.makeProfile(name: "NAS", engine: .qbittorrent, presets: ["/films"])
+    let backend = MockBatchBackend(
+      profile: profile,
+      categories: [TorrentCategory(name: "Movies", savePath: "/movies")])
+    let rule = MobileAutoCategoryRule(
+      name: "film", nameKeywords: ["Film"], category: "Movies",
+      directoryPreset: "/films")
+    let coordinator = MobileTorrentImportCoordinator(
+      backendFactory: { _ in backend }, safetyGuardProvider: { MobileSafetyGuard() },
+      autoCategoryRulesProvider: { [rule] }, enableAutoClassificationProvider: { true })
+    await coordinator.prepare(
+      input: .magnetURI(
+        "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=Film"), profile: profile)
+    func current() throws -> MobileImportPreview {
+      let preview: MobileImportPreview? =
+        if case .preview(let value) = coordinator.state { value } else { nil }
+      return try #require(preview)
+    }
+    #expect(try current().destinationDir == "/films")
+    coordinator.refreshDirectoryPresets([])
+    let missing = try current()
+    #expect(missing.usesCategoryRouting)
+    #expect(missing.destinationDir == nil)
+    #expect(missing.autoClassification.missingPresetNotice != nil)
+    #expect(missing.withCategory(nil).destinationDir == "/downloads")
+    coordinator.updateDestinationDir("/manual")
+    coordinator.refreshDirectoryPresets(["/films"])
+    let restored = try current()
+    #expect(restored.autoClassification.missingPresetNotice == nil)
+    #expect(restored.destinationDir == "/manual")
+    #expect(!restored.usesCategoryRouting)
+    _ = await coordinator.submit(profile: profile)
+    #expect(await backend.addedDirs == ["/manual"])
+  }
+
+  @Test("Stop remaining retains prior successes and checks live authorization at dispatch")
+  @MainActor
+  func testPartialCancellationAndAuthorization() async {
+    let a = Self.makeProfile(name: "A", engine: .transmission)
+    let b = Self.makeProfile(name: "B", engine: .transmission)
+    let row = Self.makeTorrent(
+      hash: String(repeating: "f", count: 40), name: "task", isPrivate: false)
+    let first = MockBatchBackend(profile: a, torrents: [row])
+    let second = MockBatchBackend(profile: b, torrents: [row])
+    let batch = MobileBatchActionCoordinator(
+      maxConcurrentServers: 1,
+      resolveServer: { id in
+        id == a.id
+          ? MobileBatchResolvedServer(profile: a, backend: first)
+          : MobileBatchResolvedServer(profile: b, backend: second)
+      })
+    let targets = [a, b].map {
+      MobileBatchTarget(serverID: $0.id, torrentID: row.id, name: row.name)
+    }
+    batch.beforeServerDispatch = { [weak batch] id, _ in
+      if id == b.id { await batch?.cancelRemaining() }
+    }
+    var refreshed: Set<UUID> = []
+    batch.onAfterExecution = { refreshed = $0 }
+    await batch.preparePreview(action: .pause, targets: targets)
+    let partial = await batch.executeConfirmedPreview()
+    #expect(partial?.succeededCount == 1)
+    #expect(partial?.cancelledCount == 1)
+    #expect(partial?.retryableTargets.isEmpty == true)
+    #expect(refreshed == [a.id])
+    batch.beforeServerDispatch = { [weak batch] _, _ in
+      guard let batch else { return }
+      await MainActor.run { batch.serverIsCurrent = { _ in false } }
+    }
+    await batch.preparePreview(action: .pause, targets: [targets[1]])
+    let stale = await batch.executeConfirmedPreview()
+    #expect(stale?.blockedCount == 1)
+    batch.serverIsCurrent = { _ in true }
+    batch.beforeServerDispatch = { [weak batch] _, _ in
+      guard let batch else { return }
+      await MainActor.run {
+        batch.safetyGuardProvider = { MobileSafetyGuard(ptSafeModeEnabled: false) }
+      }
+    }
+    await batch.preparePreview(action: .pause, targets: [targets[1]])
+    let changed = await batch.executeConfirmedPreview()
+    #expect(changed?.blockedCount == 1)
+    #expect(await second.totalMutationCount() == 0)
   }
 }

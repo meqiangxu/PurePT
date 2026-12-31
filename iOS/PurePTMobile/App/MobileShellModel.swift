@@ -257,6 +257,13 @@ final class MobileShellModel {
         )
       }
     }
+    self.batchCoordinator.serverIsCurrent = { [weak self] profile in
+      guard let self, hasProAccess,
+        let saved = savedServers.first(where: { $0.id == profile.id }),
+        saved.credentialLoadWarning == nil
+      else { return false }
+      return saved.profile.fleetConnectionToken == profile.fleetConnectionToken
+    }
     self.batchCoordinator.safetyGuardProvider = { [weak self] in
       self?.makeSafetyGuard() ?? MobileSafetyGuard()
     }

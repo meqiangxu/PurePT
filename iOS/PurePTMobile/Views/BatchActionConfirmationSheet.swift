@@ -257,7 +257,7 @@ struct BatchActionConfirmationSheet: View {
       .multilineTextAlignment(.center)
       .padding(.horizontal)
       Button(L10n.string("Cancel Remaining"), role: .cancel) {
-        coordinator.cancel()
+        coordinator.cancelRemaining()
       }
       .buttonStyle(.bordered)
     }

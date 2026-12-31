@@ -12,6 +12,7 @@ struct MobileDirectoryPresetPicker: View {
   let model: MobileDirectoryPresetPickerModel
   @Binding var destinationText: String
   let maskedPlaceholder: String?
+  let usesCategoryRouting: Bool
   let ruleRequestedPreset: String?
   let secrets: [String]
   let onSelectPath: (String) -> Void
@@ -23,6 +24,7 @@ struct MobileDirectoryPresetPicker: View {
     model: MobileDirectoryPresetPickerModel,
     destinationText: Binding<String>,
     maskedPlaceholder: String? = nil,
+    usesCategoryRouting: Bool = false,
     ruleRequestedPreset: String? = nil,
     secrets: [String] = [],
     onSelectPath: @escaping (String) -> Void,
@@ -33,6 +35,7 @@ struct MobileDirectoryPresetPicker: View {
     self.model = model
     self._destinationText = destinationText
     self.maskedPlaceholder = maskedPlaceholder
+    self.usesCategoryRouting = usesCategoryRouting
     self.ruleRequestedPreset = ruleRequestedPreset
     self.secrets = secrets
     self.onSelectPath = onSelectPath
@@ -44,7 +47,10 @@ struct MobileDirectoryPresetPicker: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       TextField(
-        maskedPlaceholder ?? L10n.string("Server default directory"),
+        maskedPlaceholder
+          ?? (usesCategoryRouting
+            ? L10n.string("Server chooses directory by category")
+            : L10n.string("Server default directory")),
         text: $destinationText
       )
       .textInputAutocapitalization(.never)

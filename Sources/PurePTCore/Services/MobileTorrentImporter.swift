@@ -241,6 +241,8 @@ public enum MobileImportValidationError: LocalizedError, Equatable, Sendable {
   case unsupportedCategory(String)
   /// Requested category does not exist on the target server.
   case unavailableCategory(String)
+  /// Selected labels cannot be applied safely to the current server.
+  case labelsUnavailable(String)
   /// Active server profile or epoch changed while preparing or submitting.
   case serverChanged
   /// Daemon rejected or failed to add the transfer.
@@ -259,6 +261,7 @@ public enum MobileImportValidationError: LocalizedError, Equatable, Sendable {
       .invalidMagnetURI(let detail),
       .invalidTorrentFile(let detail),
       .serverUnavailable(let detail),
+      .labelsUnavailable(let detail),
       .ptSafeModeBlocked(let detail),
       .submissionFailed(let detail):
       return detail
@@ -366,7 +369,7 @@ public struct MobileImportPreview: Equatable, Sendable {
   /// Fresh PT Safe Mode and H&R preflight report from `MobileSafetyGuard`.
   public let safetyReport: ImportSafetyReport
   /// Normalized remote destination directory, or `nil` to use the daemon default.
-  public let destinationDir: String?
+  public fileprivate(set) var destinationDir: String?
   /// Suggested remote directories merged from daemon default, presets, and active tasks.
   public let directorySuggestions: [DownloadDirectorySuggestion]
   /// Matching task already present on the server, if detected during preview.
@@ -380,7 +383,7 @@ public struct MobileImportPreview: Equatable, Sendable {
   /// Explanation of backend or source capability limitations, if any.
   public let capabilitiesNotice: String?
   /// Automatic rule preview evaluating categories, labels, and presets for this import.
-  public let autoClassification: MobileAutoCategoryPreview
+  public fileprivate(set) var autoClassification: MobileAutoCategoryPreview
   /// Selected category override or resolved automatic category (`nil` means uncategorized).
   public let selectedCategory: String?
   /// Selected label overrides or resolved automatic labels.
@@ -392,7 +395,7 @@ public struct MobileImportPreview: Equatable, Sendable {
   /// True when the user explicitly overrode the destination directory before submitting.
   public let isDestinationOverridden: Bool
   /// True when the destination came from an explicit override or a rule's directory preset.
-  public let isDestinationExplicitOrPreset: Bool
+  public fileprivate(set) var isDestinationExplicitOrPreset: Bool
 
   fileprivate let binding: BackendProfileBinding
 
@@ -432,6 +435,15 @@ public struct MobileImportPreview: Equatable, Sendable {
     self.isLabelsOverridden = isLabelsOverridden
     self.isDestinationOverridden = isDestinationOverridden
     self.isDestinationExplicitOrPreset = isDestinationExplicitOrPreset
+  }
+
+  /// qBittorrent chooses the path according to its category and management settings.
+  public var usesCategoryRouting: Bool {
+    selectedCategory != nil && !isDestinationExplicitOrPreset
+  }
+
+  fileprivate var defaultDirectory: String? {
+    directorySuggestions.first { $0.source == .daemonDefault }?.path
   }
 
   /// Returns a copy with an updated remote destination directory.
@@ -507,11 +519,13 @@ public struct MobileImportPreview: Equatable, Sendable {
 
   /// Returns a copy with an overridden category choice (`nil` clears to uncategorized).
   public func withCategory(_ raw: String?) -> MobileImportPreview {
-    MobileImportPreview(
+    let category = TorrentCategoryUtility.normalizeName(raw)
+    return MobileImportPreview(
       binding: binding,
       prepared: prepared,
       safetyReport: safetyReport,
-      destinationDir: destinationDir,
+      destinationDir: isDestinationExplicitOrPreset || isDestinationOverridden
+        ? destinationDir : (category == nil ? defaultDirectory : nil),
       directorySuggestions: directorySuggestions,
       existingTaskMatch: existingTaskMatch,
       startImmediately: startImmediately,
@@ -519,7 +533,7 @@ public struct MobileImportPreview: Equatable, Sendable {
       supportedFilePriorities: supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
-      selectedCategory: TorrentCategoryUtility.normalizeName(raw),
+      selectedCategory: category,
       selectedLabels: selectedLabels,
       isCategoryOverridden: true,
       isLabelsOverridden: isLabelsOverridden,
@@ -713,6 +727,7 @@ public enum MobileTorrentImporter: Sendable {
 
     }
     var sessionDownloadDir: String?
+    var supportsLabels = true
     var matchedTorrent: Torrent?
     var existingTorrents: [Torrent] = []
     var availableCategories: [TorrentCategory]?
@@ -720,6 +735,7 @@ public enum MobileTorrentImporter: Sendable {
       try await BackendProfileBinding.withBinding(binding) {
         if let session = try? await backend.getSession(timeout: timeout) {
           sessionDownloadDir = session.downloadDir
+          supportsLabels = backend.engineKind != .transmission || session.supportsLabels
         }
         if backend.capabilities.supportsCategories {
           availableCategories = try? await backend.getCategories()
@@ -766,7 +782,7 @@ public enum MobileTorrentImporter: Sendable {
         capabilities: backend.capabilities,
         sessionDownloadDir: sessionDownloadDir,
         availableCategories: availableCategories,
-        rules: autoCategoryRules
+        rules: autoCategoryRules, supportsLabels: supportsLabels
       )
     } else {
       autoClassification = MobileAutoCategoryPreview(
@@ -782,7 +798,7 @@ public enum MobileTorrentImporter: Sendable {
           $0.name.localizedStandardCompare($1.name) == .orderedAscending
         },
         categoriesLoaded: availableCategories != nil,
-        notices: []
+        notices: [], supportsLabels: supportsLabels
       )
     }
 
@@ -791,9 +807,8 @@ public enum MobileTorrentImporter: Sendable {
     let effectiveDestination =
       normalizedDir
       ?? autoClassification.resolvedDirectoryPreset
-      ?? sessionDownloadDir.flatMap {
-        DownloadDirectoryCatalog.normalizePath($0)
-      }
+      ?? (autoClassification.resolvedCategory == nil
+        ? sessionDownloadDir.flatMap(DownloadDirectoryCatalog.normalizePath) : nil)
     let capabilitiesNotice = buildCapabilitiesNotice(
       prepared: prepared,
       engine: backend.engineKind,
@@ -920,8 +935,56 @@ public enum MobileTorrentImporter: Sendable {
       )
     }
 
-    // Check discovery flags after inventory, which can take long enough for another client
-    // to change them without rotating the session.
+    if let selectedCategory {
+      do {
+        let liveCategories = try await BackendProfileBinding.withBinding(binding) {
+          try await backend.getCategories()
+        }
+        if Task.isCancelled { return .cancelled }
+        guard await backend.profileSnapshot == snapshot,
+          await backend.sessionSyncState == confirmedSession
+        else { throw MobileImportValidationError.serverChanged }
+        guard liveCategories.contains(where: { $0.name == selectedCategory }) else {
+          throw MobileImportValidationError.unavailableCategory(
+            displayText(selectedCategory, secrets: secrets))
+        }
+      } catch let validationError as MobileImportValidationError {
+        throw validationError
+      } catch is CancellationError {
+        return .cancelled
+      } catch TransmissionRPCError.profileChanged {
+        throw .serverChanged
+      } catch {
+        throw .submissionFailed(SafetyRedactor.redactError(error, secrets: secrets))
+      }
+    }
+
+    // Check Transmission RPC version before sending labels on add (v16 silently drops them).
+    var addLabels = selectedLabels
+    var pendingLabels: [String] = []
+    if backend.engineKind == .transmission && !selectedLabels.isEmpty {
+      let verifiedSession = try? await BackendProfileBinding.withBinding(binding) {
+        try await backend.getSession(timeout: timeout)
+      }
+      if Task.isCancelled { return .cancelled }
+      guard await backend.profileSnapshot == snapshot,
+        await backend.sessionSyncState == confirmedSession
+      else { throw .serverChanged }
+      guard let verifiedSession else {
+        throw .labelsUnavailable(
+          L10n.string("Could not verify label support. Retry or clear the labels."))
+      }
+      guard verifiedSession.supportsLabels else {
+        throw .labelsUnavailable(L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"))
+      }
+      if !verifiedSession.supportsLabelsOnAdd {
+        addLabels = []
+        pendingLabels = selectedLabels
+      }
+    }
+
+    // Check discovery flags last. Inventory and category/label reads can outlive a
+    // change to the daemon's safety settings without any session rotation.
     let freshSafety = await BackendProfileBinding.$current.withValue(binding) {
       await safetyGuard.prepareImport(
         source: preview.prepared.source,
@@ -948,51 +1011,6 @@ public enum MobileTorrentImporter: Sendable {
 
     if Task.isCancelled {
       return .cancelled
-    }
-
-    if let selectedCategory {
-      do {
-        let liveCategories = try await BackendProfileBinding.withBinding(binding) {
-          try await backend.getCategories()
-        }
-        if Task.isCancelled { return .cancelled }
-        guard await backend.profileSnapshot == snapshot,
-          await backend.sessionSyncState == confirmedSession
-        else { throw MobileImportValidationError.serverChanged }
-        guard liveCategories.contains(where: { $0.name == selectedCategory }) else {
-          throw MobileImportValidationError.unavailableCategory(selectedCategory)
-        }
-      } catch let validationError as MobileImportValidationError {
-        throw validationError
-      } catch is CancellationError {
-        return .cancelled
-      } catch TransmissionRPCError.profileChanged {
-        throw .serverChanged
-      } catch {
-        throw .submissionFailed(SafetyRedactor.redactError(error, secrets: secrets))
-      }
-    }
-
-    // Check Transmission RPC version before sending labels on add (v16 silently drops them).
-    var addLabels = selectedLabels
-    var pendingLabels: [String] = []
-    if backend.engineKind == .transmission && !selectedLabels.isEmpty {
-      let verifiedSession = try? await BackendProfileBinding.withBinding(binding) {
-        try await backend.getSession(timeout: timeout)
-      }
-      if Task.isCancelled { return .cancelled }
-      guard await backend.profileSnapshot == snapshot,
-        await backend.sessionSyncState == confirmedSession
-      else { throw .serverChanged }
-      let supportsLabels = verifiedSession?.supportsLabels ?? true
-      let supportsLabelsOnAdd = verifiedSession?.supportsLabelsOnAdd ?? true
-      if !supportsLabels {
-        addLabels = []
-        pendingLabels = []
-      } else if !supportsLabelsOnAdd {
-        addLabels = []
-        pendingLabels = selectedLabels
-      }
     }
 
     // When a category is chosen without an explicit directory or rule preset, omit savepath so
@@ -1660,6 +1678,25 @@ public final class MobileTorrentImportCoordinator {
     }
   }
 
+  /// Reconcile presets without losing manual edits, file choices or the bound backend.
+  public func refreshDirectoryPresets(_ presets: [String]) {
+    guard case .preview(var preview) = state, var profile = previewProfile else { return }
+    let requested: String
+    switch preview.autoClassification.presetStatus {
+    case .matchedPreset(let path), .missingPreset(let path, _): requested = path
+    case .serverDefault, .manualEntry: return
+    }
+    profile.downloadDirPresets = presets
+    let defaultDir = preview.defaultDirectory
+    preview.autoClassification.resolvePreset(requested, profile: profile, defaultDir: defaultDir)
+    if !preview.isDestinationOverridden {
+      let preset = preview.autoClassification.resolvedDirectoryPreset
+      preview.isDestinationExplicitOrPreset = preset != nil
+      preview.destinationDir = preset ?? (preview.selectedCategory == nil ? defaultDir : nil)
+    }
+    state = .preview(preview)
+  }
+
   /// Updates the remote destination directory on the active preview.
   public func updateDestinationDir(_ path: String?) {
     guard case .preview(let preview) = state else { return }
@@ -1751,7 +1788,7 @@ public final class MobileTorrentImportCoordinator {
       // PT Safe Mode block so the user can fix the selection or switch to Start Paused.
       switch error {
       case .noFilesSelected, .invalidDestinationDirectory, .ptSafeModeBlocked,
-        .unsupportedCategory, .unavailableCategory:
+        .unsupportedCategory, .unavailableCategory, .labelsUnavailable:
         lastError = error
         state = .preview(preview)
       default:

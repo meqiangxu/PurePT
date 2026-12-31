@@ -8823,6 +8823,72 @@
         }
       }
     },
+    "Preset \"%@\" is missing on %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset \"%@\" is missing on %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta el preajuste «%@» en %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”在 %@ 上不存在。"
+          }
+        }
+      }
+    },
+    "Server chooses directory by category": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server chooses directory by category"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor elige la carpeta según la categoría"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器根据分类选择目录"
+          }
+        }
+      }
+    },
+    "Could not verify label support. Retry or clear the labels.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not verify label support. Retry or clear the labels."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar la compatibilidad con etiquetas. Vuelve a intentarlo o borra las etiquetas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证标签支持。请重试或清空标签。"
+          }
+        }
+      }
+    },
     "Change Category Save Path?": {
       "localizations": {
         "en": {

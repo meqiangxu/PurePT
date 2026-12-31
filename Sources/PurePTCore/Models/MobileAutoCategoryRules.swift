@@ -202,6 +202,10 @@ public struct MobileAutoCategoryRule: Codable, Identifiable, Equatable, Hashable
     }
     let rawTracker = try container.decodeIfPresent(String.self, forKey: .trackerHost)
     let normalizedTracker = Self.normalizeTrackerHost(rawTracker)
+    guard normalizedTracker != "" else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .trackerHost, in: container, debugDescription: "Invalid tracker host")
+    }
     let rawKeywords = try container.decodeIfPresent([String].self, forKey: .nameKeywords) ?? []
     let normalizedKeywords = Self.normalizeKeywords(rawKeywords)
     guard normalizedTracker != nil || !normalizedKeywords.isEmpty else {
@@ -250,8 +254,9 @@ public struct MobileAutoCategoryRule: Codable, Identifiable, Equatable, Hashable
     guard category != nil || !labels.isEmpty || directoryPreset != nil else {
       throw .missingAction
     }
-    if let trackerHost, trackerMatchKind == .domainSuffix,
-      !TrackerHostRule.isValidSuffixHost(trackerHost)
+    if let trackerHost,
+      trackerHost.isEmpty
+        || (trackerMatchKind == .domainSuffix && !TrackerHostRule.isValidSuffixHost(trackerHost))
     {
       throw .invalidTrackerHost(trackerHost)
     }
@@ -286,8 +291,8 @@ public struct MobileAutoCategoryRule: Codable, Identifiable, Equatable, Hashable
 
   private static func normalizeTrackerHost(_ raw: String?) -> String? {
     guard let raw else { return nil }
-    let normalized = TrackerHitAndRunOverride.normalizeHost(raw)
-    return normalized.isEmpty ? nil : normalized
+    // Preserve invalid input as an empty host, not a missing filter. Never retain raw secrets.
+    return TrackerHitAndRunOverride.normalizeHost(raw)
   }
 
   private static func normalizeOptionalLabel(_ raw: String?) -> String? {
@@ -346,24 +351,45 @@ public struct MobileAutoCategoryPreview: Equatable, Sendable {
   public let resolvedCategory: String?
   /// Resolved normalized labels including any Transmission category fallback label.
   public let resolvedLabels: [String]
+  /// False when the server explicitly reports no support for labels.
+  public let supportsLabels: Bool
   /// Resolved saved preset path verified present on the target server, if any.
-  public let resolvedDirectoryPreset: String?
+  public private(set) var resolvedDirectoryPreset: String?
   /// Category capability and availability status.
   public let categoryStatus: MobileAutoCategoryStatus
   /// Preset verification status for any rule-requested destination preset.
-  public let presetStatus: MobilePresetResolutionStatus
+  public private(set) var presetStatus: MobilePresetResolutionStatus
   /// Dedicated localized warning when the winning rule's preset is missing on the target server.
-  public let missingPresetNotice: String?
+  public private(set) var missingPresetNotice: String?
   /// Server-reported categories available for pre-submit override pickers.
   public let availableCategories: [TorrentCategory]
   /// True when the server's category list was loaded successfully during preview.
   public let categoriesLoaded: Bool
   /// Redacted, localized explanation notices covering overlaps and category fallbacks.
-  public let notices: [String]
+  public private(set) var notices: [String]
 
   /// True when more than one enabled rule matched and a deterministic winner was chosen.
   public var hasOverlappingRules: Bool {
     !shadowedRuleNames.isEmpty
+  }
+
+  mutating func resolvePreset(_ path: String, profile: ServerProfile, defaultDir: String?) {
+    if let previous = missingPresetNotice { notices.removeAll { $0 == previous } }
+    if profile.downloadDirPresets.compactMap(DownloadDirectoryCatalog.normalizePath).contains(path)
+    {
+      resolvedDirectoryPreset = path
+      presetStatus = .matchedPreset(path: path)
+      missingPresetNotice = nil
+    } else {
+      resolvedDirectoryPreset = nil
+      presetStatus = .missingPreset(requestedPath: path, fallbackDir: defaultDir)
+      let notice = L10n.format(
+        "Preset \"%@\" is missing on %@.",
+        SensitiveTextRedactor.redactSensitiveText(path),
+        SensitiveTextRedactor.redactSensitiveText(profile.name))
+      missingPresetNotice = notice
+      notices.append(notice)
+    }
   }
 
   /// Creates a `MobileAutoCategoryPreview`.
@@ -379,8 +405,10 @@ public struct MobileAutoCategoryPreview: Equatable, Sendable {
     missingPresetNotice: String? = nil,
     availableCategories: [TorrentCategory],
     categoriesLoaded: Bool,
-    notices: [String]
+    notices: [String],
+    supportsLabels: Bool = true
   ) {
+    self.supportsLabels = supportsLabels
     self.winningRuleID = winningRuleID
     self.winningRuleName = winningRuleName
     self.shadowedRuleNames = shadowedRuleNames
@@ -418,7 +446,8 @@ public enum MobileAutoCategoryResolver: Sendable {
     capabilities: BackendCapabilities,
     sessionDownloadDir: String?,
     availableCategories: [TorrentCategory]?,
-    rules: [MobileAutoCategoryRule]
+    rules: [MobileAutoCategoryRule],
+    supportsLabels: Bool = true
   ) -> MobileAutoCategoryPreview {
     let normalizedTrackers = TrackerProfileResolver.normalizeStructuredHosts(trackerHosts)
     let normalizedSessionDir = sessionDownloadDir.flatMap(DownloadDirectoryCatalog.normalizePath)
@@ -466,7 +495,7 @@ public enum MobileAutoCategoryResolver: Sendable {
         presetStatus: .serverDefault,
         availableCategories: sortedAvailable,
         categoriesLoaded: categoriesLoaded,
-        notices: []
+        notices: [], supportsLabels: supportsLabels
       )
     }
 
@@ -485,15 +514,19 @@ public enum MobileAutoCategoryResolver: Sendable {
       )
     }
 
-    var resolvedLabels = TorrentLabelUtility.normalizeList(winner.labels)
+    var resolvedLabels = supportsLabels ? TorrentLabelUtility.normalizeList(winner.labels) : []
+    if !supportsLabels && (!winner.labels.isEmpty || winner.category != nil) {
+      notices.append(L10n.string("Torrent labels require Transmission 3.0+ (RPC v16+)"))
+    }
     var resolvedCategory: String?
     let categoryStatus: MobileAutoCategoryStatus
 
     if let requestedCategory = winner.category {
       if !capabilities.supportsCategories {
         let fallbackLabel =
-          winner.fallbackLabelWhenCategoryUnsupported
-          ?? TorrentLabelUtility.normalizeSingleLabel(requestedCategory)
+          supportsLabels
+          ? (winner.fallbackLabelWhenCategoryUnsupported
+            ?? TorrentLabelUtility.normalizeSingleLabel(requestedCategory)) : nil
         if let fallbackLabel, !fallbackLabel.isEmpty {
           resolvedLabels = TorrentLabelUtility.normalizeList(resolvedLabels + [fallbackLabel])
           notices.append(
@@ -552,53 +585,23 @@ public enum MobileAutoCategoryResolver: Sendable {
       categoryStatus = .noRuleMatched
     }
 
-    let resolvedPreset: String?
-    let presetStatus: MobilePresetResolutionStatus
-    let missingPresetNotice: String?
-    if let requestedRaw = winner.directoryPreset,
-      let requestedNormalized = DownloadDirectoryCatalog.normalizePath(requestedRaw)
-    {
-      let savedPresets = Set(
-        serverProfile.downloadDirPresets.compactMap(DownloadDirectoryCatalog.normalizePath)
-      )
-      if savedPresets.contains(requestedNormalized) {
-        resolvedPreset = requestedNormalized
-        presetStatus = .matchedPreset(path: requestedNormalized)
-        missingPresetNotice = nil
-      } else {
-        resolvedPreset = nil
-        presetStatus = .missingPreset(
-          requestedPath: requestedNormalized,
-          fallbackDir: normalizedSessionDir
-        )
-        let notice = L10n.format(
-          "Preset \"%@\" is missing on %@. Falling back to server default directory.",
-          SensitiveTextRedactor.redactSensitiveText(requestedNormalized),
-          SensitiveTextRedactor.redactSensitiveText(serverProfile.name)
-        )
-        missingPresetNotice = notice
-        notices.append(notice)
-      }
-    } else {
-      resolvedPreset = nil
-      presetStatus = .serverDefault
-      missingPresetNotice = nil
-    }
-
-    return MobileAutoCategoryPreview(
+    var result = MobileAutoCategoryPreview(
       winningRuleID: winner.id,
       winningRuleName: winner.name,
       shadowedRuleNames: shadowedNames,
       resolvedCategory: resolvedCategory,
       resolvedLabels: resolvedLabels,
-      resolvedDirectoryPreset: resolvedPreset,
+      resolvedDirectoryPreset: nil,
       categoryStatus: categoryStatus,
-      presetStatus: presetStatus,
-      missingPresetNotice: missingPresetNotice,
+      presetStatus: .serverDefault,
       availableCategories: sortedAvailable,
       categoriesLoaded: categoriesLoaded,
-      notices: notices
+      notices: notices, supportsLabels: supportsLabels
     )
+    if let raw = winner.directoryPreset, let path = DownloadDirectoryCatalog.normalizePath(raw) {
+      result.resolvePreset(path, profile: serverProfile, defaultDir: normalizedSessionDir)
+    }
+    return result
   }
 
   private static func evaluateMatch(

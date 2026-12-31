@@ -265,6 +265,8 @@ public struct MobileBatchServerPreview: Identifiable, Equatable, Sendable {
   /// All selected tasks belonging to this server.
   public let items: [MobileBatchPreviewItem]
 
+  fileprivate var removalScope: TransferActionSafetyReport.RemovalScope?
+
   /// Eligible items scheduled for live re-verification and dispatch.
   public var eligibleItems: [MobileBatchPreviewItem] {
     items.filter(\.isEligible)
@@ -597,6 +599,11 @@ public final class MobileBatchActionCoordinator {
   private let requestTimeout: TimeInterval
   private let now: @Sendable () -> Date
   private var generation: UInt64 = 0
+  /// Revalidate the saved profile even when the backend is an isolated actor.
+  @ObservationIgnored public var serverIsCurrent: @MainActor @Sendable (ServerProfile) -> Bool = {
+    _ in true
+  }
+  private var previewTask: Task<MobileBatchPreview, Never>?
   private var activeTask: Task<MobileBatchExecutionResult, Never>?
 
   /// Creates a `MobileBatchActionCoordinator`.
@@ -615,6 +622,22 @@ public final class MobileBatchActionCoordinator {
     self.safetyGuardProvider = safetyGuardProvider
   }
 
+  private func currentSafetyGuard() -> MobileSafetyGuard {
+    var guardSnapshot = safetyGuardProvider()
+    let original = guardSnapshot.selectionIsCurrent
+    let pt = guardSnapshot.ptSafeModeEnabled
+    let hr = guardSnapshot.hitAndRunPolicy
+    let token = generation
+    guardSnapshot.selectionIsCurrent = { [weak self] snapshot in
+      guard let self, generation == token, !Task.isCancelled,
+        original?(snapshot) ?? true, serverIsCurrent(snapshot.profile)
+      else { return false }
+      let current = safetyGuardProvider()
+      return current.ptSafeModeEnabled == pt && current.hitAndRunPolicy == hr
+    }
+    return guardSnapshot
+  }
+
   /// Evaluates live safety checks per server and transitions to `.preview`.
   public func preparePreview(
     action: MobileBatchAction,
@@ -627,13 +650,14 @@ public final class MobileBatchActionCoordinator {
       return
     }
 
+    previewTask?.cancel()
     activeTask?.cancel()
     generation &+= 1
     let expectedGen = generation
     isUpdatingPreview = false
     state = .preparing(action: action, targetCount: uniqueTargets.count)
 
-    let guardSnapshot = safetyGuardProvider()
+    let guardSnapshot = currentSafetyGuard()
     let preview = await buildPreview(
       action: action,
       targets: uniqueTargets,
@@ -653,13 +677,14 @@ public final class MobileBatchActionCoordinator {
       return
     }
 
+    previewTask?.cancel()
     activeTask?.cancel()
     generation &+= 1
     let expectedGen = generation
     let nextAction = MobileBatchAction.remove(deleteLocalData: deleteLocalData)
     let targets = currentPreview.originalTargets
     let isRetry = currentPreview.isRetryPreview
-    let guardSnapshot = safetyGuardProvider()
+    let guardSnapshot = currentSafetyGuard()
 
     isUpdatingPreview = true
     let updatedPreview = await buildPreview(
@@ -683,7 +708,7 @@ public final class MobileBatchActionCoordinator {
     generation &+= 1
     let expectedGen = generation
     state = .executing(preview)
-    let guardSnapshot = safetyGuardProvider()
+    let guardSnapshot = currentSafetyGuard()
     let resolver = resolveServer
     let beforeDispatch = beforeServerDispatch
     let timeout = requestTimeout
@@ -750,7 +775,11 @@ public final class MobileBatchActionCoordinator {
     }
 
     activeTask = task
-    let result = await task.value
+    let result = await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
     guard generation == expectedGen else {
       return nil
     }
@@ -783,9 +812,16 @@ public final class MobileBatchActionCoordinator {
     await preparePreview(action: result.action, targets: retryTargets, isRetryPreview: true)
   }
 
+  /// Stop pending dispatches while retaining completed outcomes and refresh callbacks.
+  public func cancelRemaining() {
+    activeTask?.cancel()
+  }
+
   /// Cancels any active preparation or execution and resets the coordinator to `.idle`.
   public func cancel() {
     generation &+= 1
+    previewTask?.cancel()
+    previewTask = nil
     activeTask?.cancel()
     activeTask = nil
     isUpdatingPreview = false
@@ -795,6 +831,26 @@ public final class MobileBatchActionCoordinator {
   // MARK: - Preview Helpers
 
   private func buildPreview(
+    action: MobileBatchAction,
+    targets: [MobileBatchTarget],
+    safetyGuard: MobileSafetyGuard,
+    isRetryPreview: Bool
+  ) async -> MobileBatchPreview {
+    let task = Task {
+      await collectPreview(
+        action: action, targets: targets, safetyGuard: safetyGuard,
+        isRetryPreview: isRetryPreview)
+    }
+    previewTask = task
+    defer { if previewTask == task { previewTask = nil } }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  private func collectPreview(
     action: MobileBatchAction,
     targets: [MobileBatchTarget],
     safetyGuard: MobileSafetyGuard,
@@ -813,7 +869,7 @@ public final class MobileBatchActionCoordinator {
       var nextIndex = 0
 
       func enqueueNext() {
-        guard nextIndex < serverIDs.count else { return }
+        guard !Task.isCancelled, nextIndex < serverIDs.count else { return }
         let serverID = serverIDs[nextIndex]
         nextIndex += 1
         let serverTargets = grouped[serverID] ?? []
@@ -954,16 +1010,27 @@ public final class MobileBatchActionCoordinator {
       now: now()
     )
 
-    let reportItemsByID = Dictionary(
-      uniqueKeysWithValues: report.items.map { ($0.id, $0) }
-    )
+    // Probes exclude the selected IDs from sibling checks. Each pass removes at least
+    // one blocked task, so the final probe covers precisely the eligible deletion set.
+    var reviewed = report
+    var reportItemsByID = Dictionary(uniqueKeysWithValues: report.items.map { ($0.id, $0) })
+    var siblingNamesByID = makeSiblingNamesByID(from: report)
+    while action.deletesLocalData, !Task.isCancelled {
+      let eligible = reviewed.eligibleItems.map(\.id)
+      guard !eligible.isEmpty, eligible.count < reviewed.items.count else { break }
+      reviewed = await safetyGuard.prepareTransferAction(
+        targetIDs: eligible, action: action.protectedTransferAction,
+        entryPoint: .batchAction, using: backend, timeout: timeout, now: now())
+      for item in reviewed.items { reportItemsByID[item.id] = item }
+      siblingNamesByID.merge(makeSiblingNamesByID(from: reviewed)) { _, new in new }
+    }
     let allInventoryUnavailable = report.items.allSatisfy {
       $0.restrictions.contains(.inventoryUnavailable)
     }
     let serverMessage: String?
     if allInventoryUnavailable {
       serverMessage = report.items.first?.explanation
-    } else if report.collisionProbeDidFail {
+    } else if reviewed.collisionProbeDidFail {
       serverMessage = L10n.string(
         "Cross-seed collision verification was incomplete. Deleting remote data is blocked."
       )
@@ -971,7 +1038,6 @@ public final class MobileBatchActionCoordinator {
       serverMessage = nil
     }
 
-    let siblingNamesByID = makeSiblingNamesByID(from: report)
     let previewItems = targets.map { target -> MobileBatchPreviewItem in
       if nonCanonicalSet.contains(target.torrentID) {
         return MobileBatchPreviewItem(target: target, disposition: .blocked(.unverifiedTarget))
@@ -991,7 +1057,7 @@ public final class MobileBatchActionCoordinator {
       )
     }
 
-    return MobileBatchServerPreview(
+    var preview = MobileBatchServerPreview(
       serverID: serverID,
       serverName: safeName,
       redactedEndpoint: safeEndpoint,
@@ -999,9 +1065,17 @@ public final class MobileBatchActionCoordinator {
       connectionToken: profile.fleetConnectionToken,
       isServerReachable: !allInventoryUnavailable,
       serverMessage: serverMessage,
-      collisionProbeDidFail: report.collisionProbeDidFail,
+      collisionProbeDidFail: reviewed.collisionProbeDidFail,
       items: previewItems
     )
+    if action.deletesLocalData { preview.removalScope = reviewed.removalScope }
+    return preview
+  }
+
+  private nonisolated static var removalChanged: MobileBatchBlockReason {
+    .incompleteCollisionCheck(
+      message: L10n.string(
+        "Safety conditions changed before removal. Review the updated warning and confirm again."))
   }
 
   private nonisolated static func makeSiblingNamesByID(
@@ -1189,6 +1263,13 @@ public final class MobileBatchActionCoordinator {
       expectedProfileID: snapshot.profile.id,
       expectedEpoch: snapshot.epoch
     )
+    // A new backend must complete the initial 409 challenge or cookie login before
+    // pinning the session across the entire safety probe and mutation.
+    if await backend.sessionSyncState.sessionID == nil {
+      _ = try? await BackendProfileBinding.withBinding(binding) {
+        try await backend.getSession(timeout: timeout)
+      }
+    }
     let confirmedSession = await backend.sessionSyncState
 
     let candidateIDs = candidates.map(\.torrentID)
@@ -1261,6 +1342,18 @@ public final class MobileBatchActionCoordinator {
       return finalize()
     }
 
+    // A narrowed deletion can destroy files belonging to a newly blocked target.
+    // Never dispatch until the exact scope and payload are confirmed again.
+    if action.deletesLocalData,
+      dispatchTargets.count != candidates.count || group.removalScope != freshReport.removalScope
+    {
+      for target in dispatchTargets {
+        outcomesByID[target.scopedID] = MobileBatchItemOutcome(
+          target: target, status: .blocked(removalChanged))
+      }
+      return finalize()
+    }
+
     let dispatchIDs = dispatchTargets.map(\.torrentID)
     await beforeServerDispatch?(group.serverID, dispatchIDs)
 
@@ -1271,7 +1364,13 @@ public final class MobileBatchActionCoordinator {
       return finalize()
     }
 
-    guard await backend.profileSnapshot == snapshot,
+    let allowSubmission: @Sendable () async -> Bool = {
+      guard !Task.isCancelled, snapshot.profile.id == group.serverID,
+        snapshot.profile.fleetConnectionToken == group.connectionToken
+      else { return false }
+      return await safetyGuard.selectionIsCurrent?(snapshot) ?? true
+    }
+    guard await allowSubmission(), await backend.profileSnapshot == snapshot,
       await backend.sessionSyncState == confirmedSession
     else {
       for target in dispatchTargets {
@@ -1284,46 +1383,27 @@ public final class MobileBatchActionCoordinator {
     }
 
     do {
-      try await BackendProfileBinding.withBinding(binding) {
-        try await BackendProfileBinding.$confirmedSession.withValue(confirmedSession) {
-          switch action {
-          case .pause:
-            try await backend.stopTorrents(ids: dispatchIDs)
-          case .resume:
-            try await backend.startTorrents(ids: dispatchIDs)
-          case .remove(let deleteLocalData):
-            try await backend.removeTorrents(ids: dispatchIDs, deleteLocalData: deleteLocalData)
+      try Task.checkCancellation()
+      try await BackendProfileBinding.withSubmissionCheck(allowSubmission) {
+        try await BackendProfileBinding.withBinding(binding) {
+          try await BackendProfileBinding.$confirmedSession.withValue(confirmedSession) {
+            switch action {
+            case .pause:
+              try await backend.stopTorrents(ids: dispatchIDs)
+            case .resume:
+              try await backend.startTorrents(ids: dispatchIDs)
+            case .remove(let deleteLocalData):
+              try await backend.removeTorrents(ids: dispatchIDs, deleteLocalData: deleteLocalData)
+            }
           }
         }
       }
       for target in dispatchTargets {
         outcomesByID[target.scopedID] = MobileBatchItemOutcome(target: target, status: .succeeded)
       }
-    } catch is CancellationError {
-      for target in dispatchTargets {
-        outcomesByID[target.scopedID] = MobileBatchItemOutcome(target: target, status: .cancelled)
-      }
-    } catch let urlError as URLError {
-      if urlError.code == .cancelled {
-        for target in dispatchTargets {
-          outcomesByID[target.scopedID] = MobileBatchItemOutcome(
-            target: target,
-            status: .cancelled
-          )
-        }
-      } else {
-        let message = SafetyRedactor.redactError(urlError, secrets: [resolved.profile.password])
-        let uncertain = isUncertainURLError(urlError.code)
-        for target in dispatchTargets {
-          outcomesByID[target.scopedID] = MobileBatchItemOutcome(
-            target: target,
-            status: .failed(message: message, isUncertain: uncertain)
-          )
-        }
-      }
     } catch {
       let message = SafetyRedactor.redactError(error, secrets: [resolved.profile.password])
-      let uncertain = isUncertainError(error)
+      let uncertain = BatchFailureCategory.classify(error: error).isUncertainAfterDispatch
       for target in dispatchTargets {
         outcomesByID[target.scopedID] = MobileBatchItemOutcome(
           target: target,
@@ -1369,20 +1449,5 @@ public final class MobileBatchActionCoordinator {
       result.append(target)
     }
     return result
-  }
-
-  private nonisolated static func isUncertainError(_ error: Error) -> Bool {
-    guard case TransmissionRPCError.networkError = error else { return false }
-    return true
-  }
-
-  private nonisolated static func isUncertainURLError(_ code: URLError.Code) -> Bool {
-    switch code {
-    case .timedOut, .networkConnectionLost, .cannotLoadFromNetwork, .internationalRoamingOff,
-      .dataNotAllowed, .notConnectedToInternet:
-      return true
-    default:
-      return false
-    }
   }
 }
