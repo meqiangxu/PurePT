@@ -2860,9 +2860,12 @@ struct AppStateEndpointFailoverTests {
     appState.selectedProfileID = profile.id
 
     // Start automatic polling and verify healthy connection on LAN.
+    appState.pollingInterval = 0.5
     appState.startPolling(initialManualRefresh: false)
-    for _ in 0..<200 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
     }
     #expect(appState.connectionState.isConnected)
     #expect(appState.selectedProfile.activeEndpointID == nil)
@@ -2882,18 +2885,16 @@ struct AppStateEndpointFailoverTests {
     await dropAddReply.set(false)
     #expect(await transport.recordedAddAttempts() == 1)
 
-    // Drop LAN and trigger failover via a poll refresh (no manual retry).
+    // Drop LAN and let automatic polling trigger failover (no competing performRefresh or manual
+    // retry).
     await lanUp.set(false)
-    let refreshed = await appState.performRefresh(
-      forceSessionFetch: true,
-      forceFullSync: true,
-      isManual: false
-    )
-    #expect(!refreshed)
-    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
 
     // Wait until the replacement client fails its first safety read and parks on retry backoff.
-    await retrySleepBarrier.waitUntilEntered()
+    try await retrySleepBarrier.waitUntilEntered(timeout: .seconds(30))
     #expect(!appState.connectionState.isConnected)
     #expect(appState.sessionConfig == nil)
     #expect(!appState.isDaemonVerifiedPTSafeForAutoAdd)
@@ -2904,8 +2905,10 @@ struct AppStateEndpointFailoverTests {
 
     // Release the retry sleep; the next safety read succeeds and polling resumes automatically.
     await retrySleepBarrier.open()
-    for _ in 0..<200 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "Polling resumed on VPN") {
+      appState.connectionState.isConnected
+        && appState.activeServerTelemetry.displayAddress == "\(vpnHost):9091"
+        && appState.currentBackoffDelay == nil
     }
 
     #expect(appState.connectionState.isConnected)
@@ -2993,22 +2996,29 @@ struct AppStateEndpointFailoverTests {
     appState.profiles = [profile]
     appState.selectedProfileID = profile.id
 
+    appState.pollingInterval = 0.5
     appState.startPolling(initialManualRefresh: false)
-    for _ in 0..<200 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
     }
     #expect(appState.connectionState.isConnected)
 
     await lanUp.set(false)
-    _ = await appState.performRefresh(
-      forceSessionFetch: true,
-      forceFullSync: true,
-      isManual: false
-    )
-    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
 
-    for _ in 0..<400 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "Polling recovered on VPN after bounded retries") {
+      guard appState.connectionState.isConnected,
+        appState.activeServerTelemetry.displayAddress == "\(vpnHost):9091",
+        appState.currentBackoffDelay == nil
+      else {
+        return false
+      }
+      return (await vpnSessionGetCount.get()) >= 7
     }
 
     #expect(appState.connectionState.isConnected)
@@ -3089,18 +3099,20 @@ struct AppStateEndpointFailoverTests {
     appState.profiles = [profile]
     appState.selectedProfileID = profile.id
 
+    appState.pollingInterval = 0.5
     appState.startPolling(initialManualRefresh: false)
-    for _ in 0..<200 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
     }
     #expect(appState.connectionState.isConnected)
 
     await lanUp.set(false)
-    _ = await appState.performRefresh(
-      forceSessionFetch: true,
-      forceFullSync: true,
-      isManual: false
-    )
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
     await appState.profileSwitchTask?.value
 
     #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
@@ -3188,27 +3200,28 @@ struct AppStateEndpointFailoverTests {
     appState.profiles = [profile]
     appState.selectedProfileID = profile.id
 
+    appState.pollingInterval = 0.5
     appState.startPolling(initialManualRefresh: false)
-    for _ in 0..<200 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
     }
     #expect(appState.connectionState.isConnected)
 
     await lanUp.set(false)
-    _ = await appState.performRefresh(
-      forceSessionFetch: true,
-      forceFullSync: true,
-      isManual: false
-    )
-    #expect(appState.selectedProfile.activeEndpointID == vpnAlt.id)
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
 
-    await retrySleepBarrier.waitUntilEntered()
+    try await retrySleepBarrier.waitUntilEntered(timeout: .seconds(30))
     #expect(appState.currentBackoffDelay == 1.5)
     #expect(appState.pollingTask != nil)
 
     await retrySleepBarrier.open()
-    for _ in 0..<200 where appState.pollingTask != nil {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "Polling stopped after non-transient retry error") {
+      appState.pollingTask == nil && !appState.connectionState.isConnected
     }
 
     #expect(appState.currentBackoffDelay == nil)
@@ -3296,18 +3309,20 @@ struct AppStateEndpointFailoverTests {
       )
     }
 
+    appState.pollingInterval = 0.5
     appState.startPolling(initialManualRefresh: false)
-    for _ in 0..<200 where !appState.connectionState.isConnected {
-      try await Task.sleep(nanoseconds: 5_000_000)
+    try await waitForCondition(description: "LAN connected") {
+      appState.connectionState.isConnected
+        && appState.selectedProfile.activeEndpointID == nil
+        && appState.lastSuccessfulSyncAt != nil
     }
     #expect(appState.connectionState.isConnected)
 
     await lanUp.set(false)
-    _ = await appState.performRefresh(
-      forceSessionFetch: true,
-      forceFullSync: true,
-      isManual: false
-    )
+    try await waitForCondition(description: "Failover switched to VPN") {
+      appState.selectedProfile.activeEndpointID == vpnAlt.id
+    }
+    try #require(appState.selectedProfile.activeEndpointID == vpnAlt.id)
     await appState.profileSwitchTask?.value
 
     #expect(!appState.connectionState.isConnected)
@@ -3315,6 +3330,25 @@ struct AppStateEndpointFailoverTests {
     #expect(appState.currentBackoffDelay == nil)
     #expect(appState.pollingTask == nil)
     #expect(await vpnSessionGetCount.get() == 2)
+  }
+}
+
+private struct TestWaitTimeoutError: Error, CustomStringConvertible {
+  let description: String
+}
+
+@MainActor
+private func waitForCondition(
+  timeout: Duration = .seconds(30),
+  description: String,
+  _ condition: @MainActor () async -> Bool
+) async throws {
+  let deadline = ContinuousClock.now + timeout
+  while !(await condition()) {
+    if ContinuousClock.now >= deadline {
+      throw TestWaitTimeoutError(description: "Timed out waiting for: \(description)")
+    }
+    try await Task.sleep(for: .milliseconds(10))
   }
 }
 
@@ -3360,7 +3394,7 @@ private actor AppBarrier {
   private var entered = false
   private var isOpen = false
   private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-  private var openWaiters: [CheckedContinuation<Void, Never>] = []
+  private var openWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
   func arriveAndWaitUntilOpen() async {
     entered = true
@@ -3369,10 +3403,25 @@ private actor AppBarrier {
     for waiter in waiters {
       waiter.resume()
     }
-    if isOpen { return }
-    await withCheckedContinuation { continuation in
-      openWaiters.append(continuation)
+    if isOpen || Task.isCancelled { return }
+    let waiterID = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if isOpen || Task.isCancelled {
+          continuation.resume()
+        } else {
+          openWaiters[waiterID] = continuation
+        }
+      }
+    } onCancel: {
+      Task {
+        await self.cancelOpenWaiter(waiterID)
+      }
     }
+  }
+
+  private func cancelOpenWaiter(_ id: UUID) {
+    openWaiters.removeValue(forKey: id)?.resume()
   }
 
   func waitUntilEntered() async {
@@ -3382,9 +3431,20 @@ private actor AppBarrier {
     }
   }
 
+  func waitUntilEntered(timeout: Duration) async throws {
+    if entered { return }
+    let deadline = ContinuousClock.now + timeout
+    while !entered {
+      if ContinuousClock.now >= deadline {
+        throw TestWaitTimeoutError(description: "Timed out waiting for AppBarrier entry")
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
   func open() {
     isOpen = true
-    let waiters = openWaiters
+    let waiters = Array(openWaiters.values)
     openWaiters.removeAll()
     for waiter in waiters {
       waiter.resume()
