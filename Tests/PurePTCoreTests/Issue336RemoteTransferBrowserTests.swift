@@ -1111,7 +1111,11 @@ struct Issue336RemoteTransferBrowserTests {
       TorrentDeltaResponse(torrents: snapshot, removedIDs: [])
     }
 
-    let browser = RemoteTransferBrowser(backendFactory: { _ in backend })
+    // Keep the second fetch inside Transmission's incremental window even on a busy simulator.
+    let browser = RemoteTransferBrowser(
+      backendFactory: { _ in backend },
+      now: { Date(timeIntervalSince1970: 1_735_000_000) }
+    )
     browser.setSceneActivity(.inactive)
     browser.configureServer(profile)
 
@@ -1150,6 +1154,7 @@ struct Issue336RemoteTransferBrowserTests {
     }
 
     #expect(await browser.performFetch())
+    #expect(await backend.deltaTargets == [.all, .recentlyActive])
     #expect(browser.torrents.count == 1_498)
     #expect(browser.selectedTorrentID == targetID)
     #expect(browser.visibleRows.map(\.id) == [targetID])
