@@ -1671,6 +1671,7 @@ struct AppStateEndpointFailoverTests {
     #expect(connected)
     #expect(appState.connectionState == .connected)
     #expect(appState.activeServerTelemetry.isConnected)
+    await appState.portTestTask?.value
     let hostsBeforeRetry = await transport.recordedHosts()
 
     await appState.retryEndpointConnection(for: heldProfile.id)
