@@ -1,59 +1,228 @@
 import PurePTCore
 import SwiftUI
 
+#if DEBUG
+  /// Reports resolved layout frames for subviews inside `TransferStatusBar`.
+  struct TransferStatusBarFramePreferenceKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+      value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+  }
+#endif
+
+extension View {
+  @ViewBuilder
+  fileprivate func reportStatusBarFrame(_ id: String) -> some View {
+    #if DEBUG
+      background(
+        GeometryReader { proxy in
+          Color.clear.preference(
+            key: TransferStatusBarFramePreferenceKey.self,
+            value: [id: proxy.frame(in: .named("transferStatusBar"))]
+          )
+        }
+      )
+    #else
+      self
+    #endif
+  }
+
+  @ViewBuilder
+  fileprivate func statusBarCoordinateSpace() -> some View {
+    #if DEBUG
+      coordinateSpace(name: "transferStatusBar")
+    #else
+      self
+    #endif
+  }
+}
+
 /// Keep freshness evaluation and compact warnings visible even when the list header scrolls away.
-private struct TransferStatusBar: View {
+struct TransferStatusBar: View {
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   let browser: RemoteTransferBrowser
   let ptSafeAssessment: PTSafeModeAssessment
   let activeServerName: String?
   let activeServerBadge: String?
 
+  private var normalizedServerName: String? {
+    guard let activeServerName, !activeServerName.isEmpty else { return nil }
+    return activeServerName
+  }
+
+  private var normalizedServerBadge: String? {
+    guard let activeServerBadge, !activeServerBadge.isEmpty else { return nil }
+    return activeServerBadge
+  }
+
   var body: some View {
     TimelineView(.periodic(from: .now, by: 5)) { context in
-      HStack(spacing: 8) {
-        if browser.isRefreshing || browser.isSearchIndexing {
-          ProgressView()
-            .controlSize(.small)
-            .accessibilityLabel(
-              L10n.string(browser.isRefreshing ? "Refreshing transfers" : "Searching transfers")
-            )
-        }
-        freshnessBadge(now: context.date)
-          .layoutPriority(1)
-        if let activeServerName, !activeServerName.isEmpty {
-          HStack(spacing: 4) {
-            Text(activeServerName)
-              .lineLimit(1)
-            if let activeServerBadge {
-              Text(activeServerBadge)
-                .font(.caption2.weight(.bold))
-            }
-          }
-          .font(.caption2.weight(.medium))
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(Color.secondary.opacity(0.14), in: Capsule())
-        }
-        Spacer(minLength: 0)
-        if !ptSafeAssessment.isVerified {
+      Group {
+        if dynamicTypeSize.isAccessibilitySize {
+          stackedLayout(now: context.date)
+        } else {
           ViewThatFits(in: .horizontal) {
-            Label(ptSafeAssessment.badgeTitle, systemImage: ptSafeAssessment.symbolName)
-              .fixedSize()
-            Image(systemName: ptSafeAssessment.symbolName)
-              .accessibilityLabel(ptSafeAssessment.badgeTitle)
+            inlineLayout(now: context.date)
+            stackedLayout(now: context.date)
           }
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
         }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal)
       .padding(.vertical, 4)
+      .statusBarCoordinateSpace()
       .onChange(of: context.date, initial: true) { _, newDate in
         browser.evaluateFreshness(referenceDate: newDate)
       }
     }
+  }
+
+  private func inlineLayout(now: Date) -> some View {
+    HStack(spacing: 8) {
+      statusPrefix(now: now)
+        .fixedSize(horizontal: true, vertical: false)
+      if let name = normalizedServerName {
+        inlineServerBadge(name: name)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      Spacer(minLength: 0)
+      if !ptSafeAssessment.isVerified {
+        ptSafeLabel(allowWrap: false)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+    }
+  }
+
+  private func stackedLayout(now: Date) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      statusRow(now: now)
+      if let name = normalizedServerName {
+        stackedServerBadge(name: name)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func statusRow(now: Date) -> some View {
+    if ptSafeAssessment.isVerified {
+      statusPrefix(now: now)
+        .fixedSize(horizontal: false, vertical: true)
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          statusPrefix(now: now)
+            .fixedSize(horizontal: true, vertical: false)
+          Spacer(minLength: 0)
+          ptSafeLabel(allowWrap: false)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        HStack(spacing: 8) {
+          statusPrefix(now: now)
+            .fixedSize(horizontal: true, vertical: false)
+          Spacer(minLength: 0)
+          ptSafeIconOnly
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          statusPrefix(now: now)
+            .fixedSize(horizontal: false, vertical: true)
+          ptSafeLabel(allowWrap: true)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+  }
+
+  private func statusPrefix(now: Date) -> some View {
+    HStack(spacing: 6) {
+      if browser.isRefreshing || browser.isSearchIndexing {
+        ProgressView()
+          .controlSize(.small)
+          .reportStatusBarFrame("refreshing")
+          .accessibilityLabel(
+            L10n.string(browser.isRefreshing ? "Refreshing transfers" : "Searching transfers")
+          )
+          .accessibilityIdentifier("transferStatus.refreshing")
+      }
+      freshnessBadge(now: now)
+        .reportStatusBarFrame("freshness")
+        .layoutPriority(1)
+    }
+  }
+
+  private func inlineServerBadge(name: String) -> some View {
+    HStack(spacing: 4) {
+      Text(name)
+        .lineLimit(1)
+        .reportStatusBarFrame("serverName")
+        .accessibilityIdentifier("transferStatus.serverName")
+      if let badge = normalizedServerBadge {
+        engineBadgeView(badge)
+      }
+    }
+    .font(.caption2.weight(.medium))
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(Color.secondary.opacity(0.14), in: Capsule())
+    .reportStatusBarFrame("serverIdentity")
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("transferStatus.serverIdentity")
+  }
+
+  private func stackedServerBadge(name: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Text(name)
+        .font(.caption2.weight(.medium))
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .reportStatusBarFrame("serverName")
+        .accessibilityIdentifier("transferStatus.serverName")
+      if let badge = normalizedServerBadge {
+        engineBadgeView(badge)
+      }
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 3)
+    .background(
+      Color.secondary.opacity(0.14),
+      in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+    )
+    .reportStatusBarFrame("serverIdentity")
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("transferStatus.serverIdentity")
+  }
+
+  private func engineBadgeView(_ badge: String) -> some View {
+    Text(badge)
+      .font(.caption2.weight(.bold))
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
+      .layoutPriority(2)
+      .reportStatusBarFrame("serverBadge")
+      .accessibilityIdentifier("transferStatus.serverBadge")
+  }
+
+  private func ptSafeLabel(allowWrap: Bool) -> some View {
+    Label(ptSafeAssessment.badgeTitle, systemImage: ptSafeAssessment.symbolName)
+      .font(.caption2.weight(.semibold))
+      .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+      .multilineTextAlignment(.leading)
+      .lineLimit(allowWrap ? nil : 1)
+      .reportStatusBarFrame("ptSafe")
+      .accessibilityIdentifier("transferStatus.ptSafe")
+  }
+
+  private var ptSafeIconOnly: some View {
+    Image(systemName: ptSafeAssessment.symbolName)
+      .font(.caption2.weight(.semibold))
+      .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+      .reportStatusBarFrame("ptSafe")
+      .accessibilityLabel(ptSafeAssessment.badgeTitle)
+      .accessibilityIdentifier("transferStatus.ptSafe")
   }
 
   @ViewBuilder
@@ -63,16 +232,19 @@ private struct TransferStatusBar: View {
       Label(L10n.string("Connecting..."), systemImage: "arrow.triangle.2.circlepath")
         .font(.caption2)
         .foregroundStyle(.secondary)
+        .accessibilityIdentifier("transferStatus.freshness")
     case .fresh(let updatedAt):
       let relative = Formatters.compactRelativeDate(updatedAt.timeIntervalSince1970, now: now)
       Label(relative, systemImage: "checkmark.circle.fill")
         .font(.caption2.weight(.medium))
         .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
         .accessibilityLabel(L10n.format("Live, updated %@", relative))
+        .accessibilityIdentifier("transferStatus.freshness")
     case .stale:
       Label(L10n.string("Stale"), systemImage: "exclamationmark.triangle.fill")
         .font(.caption2.weight(.semibold))
         .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+        .accessibilityIdentifier("transferStatus.freshness")
     }
   }
 }
