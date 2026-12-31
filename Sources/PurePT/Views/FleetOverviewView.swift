@@ -1,6 +1,36 @@
 import PurePTCore
 import SwiftUI
 
+/// Task identity scoping Overview cross-server search to the active Overview tab.
+struct FleetOverviewSearchTaskKey: Equatable, Sendable {
+  let request: QuickSwitcherRequestKey
+  let tab: FleetOverviewTab
+  let isActive: Bool
+
+  var isSearchEligible: Bool {
+    isActive && tab == .overview
+  }
+
+  @MainActor
+  static func current(
+    in state: AppState,
+    query: String,
+    serverFilterID: UUID?,
+    errorsOnly: Bool
+  ) -> Self {
+    Self(
+      request: .current(
+        in: state,
+        query: query,
+        serverFilterID: serverFilterID,
+        errorsOnly: errorsOnly
+      ),
+      tab: state.fleetOverviewTab,
+      isActive: state.isFleetOverviewActive
+    )
+  }
+}
+
 /// Unified multi-server fleet overview with aggregate telemetry, server health cards,
 /// and cross-server torrent search.
 struct FleetOverviewView: View {
@@ -14,7 +44,7 @@ struct FleetOverviewView: View {
   nonisolated static let searchResultLimit = 80
   nonisolated static let searchDebounceNanoseconds: UInt64 = 100_000_000
 
-  private var searchTaskKey: QuickSwitcherRequestKey {
+  private var searchTaskKey: FleetOverviewSearchTaskKey {
     .current(
       in: appState,
       query: searchText,
@@ -91,6 +121,30 @@ struct FleetOverviewView: View {
     )
   }
 
+  @MainActor
+  static func performFleetSearchTask(
+    taskKey: FleetOverviewSearchTaskKey,
+    coordinator: QuickSwitcherSearchCoordinator,
+    appState: AppState,
+    debounceNanoseconds: UInt64 = searchDebounceNanoseconds,
+    currentTaskKey: @escaping () -> FleetOverviewSearchTaskKey,
+    runner: QuickSwitcherSearchCoordinator.SearchRunner? = nil
+  ) async {
+    let liveKey = currentTaskKey()
+    guard taskKey.isSearchEligible, liveKey.isSearchEligible, liveKey == taskKey else { return }
+    await performFleetSearch(
+      coordinator: coordinator,
+      key: taskKey.request,
+      appState: appState,
+      debounceNanoseconds: debounceNanoseconds,
+      isCurrent: {
+        let latest = currentTaskKey()
+        return latest.isSearchEligible && latest == taskKey
+      },
+      runner: runner
+    )
+  }
+
   var body: some View {
     @Bindable var state = appState
     let aggregate = appState.fleetAggregate
@@ -117,17 +171,12 @@ struct FleetOverviewView: View {
       }
     }
     .background(Color(nsColor: .windowBackgroundColor))
-    .task(id: searchTaskKey) { [key = searchTaskKey] in
-      guard appState.isFleetOverviewActive, appState.fleetOverviewTab == .overview else { return }
-      await Self.performFleetSearch(
+    .task(id: searchTaskKey) { [taskKey = searchTaskKey] in
+      await Self.performFleetSearchTask(
+        taskKey: taskKey,
         coordinator: searchCoordinator,
-        key: key,
         appState: appState,
-        isCurrent: {
-          appState.isFleetOverviewActive
-            && appState.fleetOverviewTab == .overview
-            && searchTaskKey == key
-        }
+        currentTaskKey: { searchTaskKey }
       )
     }
     .onChange(of: appState.profiles) { _, newProfiles in
