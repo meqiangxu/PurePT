@@ -90,23 +90,20 @@ jobs:
           fi
 
           build_number="${GITHUB_RUN_NUMBER}"
-          promote_rc="${INPUT_PROMOTE_RC:-false}"
+          promote_rc="false"
+          rc_record_verified="false"
+          verified_rc_tag=""
+          if [[ "${GITHUB_EVENT_NAME}" != "push" ]]; then
+            promote_rc="${INPUT_PROMOTE_RC:-false}"
+            if [[ "${promote_rc}" != "true" && "${promote_rc}" != "false" ]]; then
+              echo "Error: promote_existing_rc must be 'true' or 'false'." >&2
+              exit 1
+            fi
+          fi
+
           if [[ "${promote_rc}" == "true" ]]; then
             if [[ -z "${INPUT_RC_TAG}" || -z "${INPUT_RC_BUILD_NUMBER}" ]]; then
               echo "Error: rc_tag and rc_build_number are required when promote_existing_rc is true." >&2
-              exit 1
-            fi
-            if [[ ! "${INPUT_RC_BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
-              echo "Error: rc_build_number must be a positive integer." >&2
-              exit 1
-            fi
-            rc_meta="$(./Scripts/validate_ios_release_tag.sh --tag "${INPUT_RC_TAG}")"
-            rc_channel="$(printf '%s\n' "${rc_meta}" | awk -F= '$1=="channel"{print $2}')"
-            rc_mkt_ver="$(printf '%s\n' "${rc_meta}" | awk -F= '$1=="marketing_version"{print $2}')"
-            target_meta="$(./Scripts/validate_ios_release_tag.sh --tag "${target_tag}")"
-            target_mkt_ver="$(printf '%s\n' "${target_meta}" | awk -F= '$1=="marketing_version"{print $2}')"
-            if [[ "${rc_channel}" != "rc" || "${rc_mkt_ver}" != "${target_mkt_ver}" ]]; then
-              echo "Error: rc_tag '${INPUT_RC_TAG}' must be an RC tag matching marketing version ${target_mkt_ver}." >&2
               exit 1
             fi
             if ! git rev-parse -q --verify "refs/tags/${INPUT_RC_TAG}" >/dev/null; then
@@ -118,7 +115,21 @@ jobs:
               echo "Error: RC tag '${INPUT_RC_TAG}' points to ${rc_commit}, expected ${GITHUB_SHA}." >&2
               exit 1
             fi
+            rc_record_ref="refs/remotes/origin/main"
+            if ! git rev-parse -q --verify "${rc_record_ref}^{commit}" >/dev/null; then
+              if git remote get-url origin >/dev/null 2>&1; then
+                git fetch --no-tags origin "refs/heads/main:${rc_record_ref}"
+              fi
+            fi
+            ./Scripts/verify_ios_rc_record.sh \
+              --rc-tag "${INPUT_RC_TAG}" \
+              --target-tag "${target_tag}" \
+              --commit "${GITHUB_SHA}" \
+              --build-number "${INPUT_RC_BUILD_NUMBER}" \
+              --record-ref "${rc_record_ref}" >/dev/null
             build_number="${INPUT_RC_BUILD_NUMBER}"
+            rc_record_verified="true"
+            verified_rc_tag="${INPUT_RC_TAG}"
           fi
 
           app_store_url="${INPUT_APP_STORE_URL:-}"
@@ -135,6 +146,8 @@ jobs:
             echo "commit_sha=${GITHUB_SHA}"
             echo "dry_run=${is_dry_run}"
             echo "promote_rc=${promote_rc}"
+            echo "rc_record_verified=${rc_record_verified}"
+            echo "rc_tag=${verified_rc_tag}"
             echo "app_store_url=${app_store_url}"
             echo "publish_release=${INPUT_PUBLISH_RELEASE:-false}"
           } >>"${GITHUB_OUTPUT}"
@@ -148,6 +161,9 @@ jobs:
           COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
           LATEST: ${{ steps.meta.outputs.latest }}
           DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          PROMOTE_RC: ${{ steps.meta.outputs.promote_rc }}
+          RC_RECORD_VERIFIED: ${{ steps.meta.outputs.rc_record_verified }}
+          RC_TAG: ${{ steps.meta.outputs.rc_tag }}
         run: |
           echo "Tag: ${TAG}"
           echo "Marketing Version: ${MARKETING_VERSION}"
@@ -156,12 +172,18 @@ jobs:
           echo "Commit: ${COMMIT_SHA}"
           echo "GitHub Latest: ${LATEST}"
           echo "Dry Run: ${DRY_RUN}"
+          echo "Promote RC: ${PROMOTE_RC}"
+          if [[ "${PROMOTE_RC}" == "true" ]]; then
+            echo "Promoted RC Tag: ${RC_TAG}"
+            echo "RC Record Verified: ${RC_RECORD_VERIFIED}"
+          fi
 
       - name: Check signing and App Store Connect secrets
         id: secrets
         env:
           DRY_RUN: ${{ steps.meta.outputs.dry_run }}
           PROMOTE_RC: ${{ steps.meta.outputs.promote_rc }}
+          RC_RECORD_VERIFIED: ${{ steps.meta.outputs.rc_record_verified }}
           IOS_CERT_BASE64: ${{ secrets.APPLE_IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
           IOS_CERT_PASSWORD: ${{ secrets.APPLE_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_BASE64: ${{ secrets.APPLE_IOS_PROVISIONING_PROFILE_BASE64 }}
@@ -192,16 +214,20 @@ jobs:
             echo "configured=true" >>"${GITHUB_OUTPUT}"
           else
             echo "configured=false" >>"${GITHUB_OUTPUT}"
+            verified_promo="false"
+            if [[ "${PROMOTE_RC}" == "true" && "${RC_RECORD_VERIFIED}" == "true" ]]; then
+              verified_promo="true"
+            fi
             if [[ "${any_set}" == "true" ]]; then
               echo "Error: iOS signing / App Store Connect secrets are partially configured." >&2
-              if [[ "${DRY_RUN}" != "true" && "${PROMOTE_RC}" != "true" ]]; then
+              if [[ "${DRY_RUN}" != "true" && "${verified_promo}" != "true" ]]; then
                 exit 1
               fi
-            elif [[ "${DRY_RUN}" != "true" && "${PROMOTE_RC}" != "true" ]]; then
+            elif [[ "${DRY_RUN}" != "true" && "${verified_promo}" != "true" ]]; then
               echo "Error: iOS signing / App Store Connect secrets are required for non-dry-run uploads." >&2
               exit 1
             else
-              echo "Dry-run or RC promotion: skipping signing secrets check."
+              echo "Dry-run or verified RC promotion: skipping signing secrets check."
             fi
           fi
 
@@ -223,7 +249,8 @@ jobs:
         id: upload
         if: >-
           steps.meta.outputs.dry_run != 'true' &&
-          steps.meta.outputs.promote_rc != 'true' &&
+          !(steps.meta.outputs.promote_rc == 'true' &&
+            steps.meta.outputs.rc_record_verified == 'true') &&
           steps.secrets.outputs.configured == 'true'
         run: |
           set -euo pipefail
@@ -235,7 +262,13 @@ jobs:
       - name: Publish GitHub Release (always --latest=false)
         if: >-
           steps.meta.outputs.dry_run != 'true' &&
-          (steps.upload.outcome == 'success' || steps.meta.outputs.promote_rc == 'true') &&
+          (
+            steps.upload.outcome == 'success' ||
+            (
+              steps.meta.outputs.promote_rc == 'true' &&
+              steps.meta.outputs.rc_record_verified == 'true'
+            )
+          ) &&
           (
             (github.event_name == 'push' && steps.meta.outputs.is_prerelease == 'false') ||
             steps.meta.outputs.publish_release == 'true'
@@ -248,6 +281,8 @@ jobs:
           CHANNEL: ${{ steps.meta.outputs.channel }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
           APP_STORE_URL: ${{ steps.meta.outputs.app_store_url }}
+          PROMOTE_RC: ${{ steps.meta.outputs.promote_rc }}
+          RC_TAG: ${{ steps.meta.outputs.rc_tag }}
         run: |
           set -euo pipefail
           if [[ "${IS_PRERELEASE}" == "false" && -z "${APP_STORE_URL}" ]]; then
@@ -270,6 +305,9 @@ jobs:
             echo "- Channel: \`${CHANNEL}\`"
             echo "- Build number: \`${BUILD_NUMBER}\`"
             echo "- Commit: \`${GITHUB_SHA}\`"
+            if [[ "${PROMOTE_RC}" == "true" && -n "${RC_TAG}" ]]; then
+              echo "- Promoted from RC: \`${RC_TAG}\`"
+            fi
             if [[ -n "${APP_STORE_URL}" ]]; then
               echo "- App Store: ${APP_STORE_URL}"
             fi
