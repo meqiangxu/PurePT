@@ -2284,4 +2284,619 @@ struct Issue339FleetBatchActionTests {
     #expect(outcome2?.skipReason == .hitAndRunUnverified)
     #expect(outcome2?.failureCategory == .unverifiedTarget)
   }
+
+  @Test("One-shot outcome write failure stops chunk 2 and waiting server in Fleet pause (#517)")
+  func oneShotUpdateFailureStopsUnsentChunkAndWaitingServer() async {
+    let serverA = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let serverB = Self.makeProfile(name: "Beta", host: "10.0.0.11")
+    let torrentsA = (0..<51).map { index in
+      let hex = String(format: "%040x", index + 1)
+      return Self.makeTorrent(
+        id: TorrentID(hex),
+        name: "Release \(index + 1)",
+        status: .seed,
+        isPrivate: false
+      )
+    }
+    let torrentB = Self.makeTorrent(
+      id: Self.hashShared,
+      name: "Beta Release",
+      status: .seed,
+      isPrivate: false
+    )
+    let backendA = BatchMockBackend(profile: serverA, torrents: torrentsA)
+    let backendB = BatchMockBackend(profile: serverB, torrents: [torrentB])
+    let logStore = ConfigurableFailingBatchLogStore(failOnUpdateAttempt: 1)
+    let resolvedIDs = LockedUUIDList()
+
+    let targetsA = torrentsA.map { Self.makeTarget(profile: serverA, torrent: $0) }
+    let targetB = Self.makeTarget(profile: serverB, torrent: torrentB)
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: targetsA + [targetB],
+      servers: [
+        serverA.id: FleetBatchServerPreviewContext(
+          profile: serverA, connectionGeneration: 1, availability: .live),
+        serverB.id: FleetBatchServerPreviewContext(
+          profile: serverB, connectionGeneration: 1, availability: .live),
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxConcurrentServers: 1, maxChunkSizePerRequest: 50),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { serverID in
+          resolvedIDs.append(serverID)
+          if serverID == serverA.id {
+            return FleetBatchResolvedServer(
+              profile: serverA, connectionGeneration: 1, isAvailable: true, backend: backendA)
+          }
+          return FleetBatchResolvedServer(
+            profile: serverB, connectionGeneration: 1, isAvailable: true, backend: backendB)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    // Only chunk 1 (50 IDs) dispatched; torrent #51 and waiting Server B never sent.
+    let callsA = await backendA.stopCalls
+    #expect(callsA.count == 1)
+    #expect(callsA[0].count == 50)
+    #expect(await backendB.stopCalls.isEmpty)
+    #expect(!resolvedIDs.values.contains(serverB.id))
+
+    let resA = result.serverResults.first { $0.serverID == serverA.id }
+    let resB = result.serverResults.first { $0.serverID == serverB.id }
+    let first50IDs = Set(torrentsA.prefix(50).map(\.id))
+    let lastID = torrentsA[50].id
+
+    let submittedOutcomes = resA?.outcomes.filter { first50IDs.contains($0.torrentID) } ?? []
+    #expect(submittedOutcomes.count == 50)
+    #expect(
+      submittedOutcomes.allSatisfy {
+        $0.status == .unknown && $0.failureCategory == .loggingFailed
+          && $0.skipReason == .loggingFailed
+      }
+    )
+
+    let unsentOutcome = resA?.outcomes.first { $0.torrentID == lastID }
+    #expect(unsentOutcome?.status == .failed)
+    #expect(unsentOutcome?.failureCategory == .loggingFailed)
+    #expect(unsentOutcome?.skipReason == .loggingFailed)
+
+    // Persisted record distinguishes submitted `.requested` items from unsent `.failed`.
+    let records = logStore.loadAll()
+    #expect(records.count == 1)
+    let persisted = records[0]
+    #expect(persisted.needsReconciliation == true)
+    #expect(persisted.items.filter { $0.status == .requested }.count == 50)
+    let persistedLast = persisted.items.first { $0.torrentID == lastID }
+    #expect(persistedLast?.status == .failed)
+    #expect(persistedLast?.failureCategory == .loggingFailed)
+
+    #expect(resB?.recordID == nil)
+    #expect(resB?.outcomes.first?.status == .failed)
+    #expect(resB?.outcomes.first?.failureCategory == .loggingFailed)
+    #expect(resB?.outcomes.first?.skipReason == .loggingFailed)
+  }
+
+  @Test("Persistent outcome write failure keeps unsent chunk distinct from submitted chunk (#517)")
+  func persistentUpdateFailureDistinguishesUnsentFromSubmitted() async {
+    let server = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .seed, isPrivate: false)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .seed, isPrivate: false)
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2])
+    let logStore = ConfigurableFailingBatchLogStore(failOnUpdateAlways: true)
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 1),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.stopCalls == [[Self.hashShared]])
+    let outcomes = result.serverResults.first?.outcomes ?? []
+    #expect(outcomes.first { $0.torrentID == Self.hashShared }?.status == .unknown)
+    #expect(outcomes.first { $0.torrentID == Self.hashShared }?.failureCategory == .loggingFailed)
+    #expect(outcomes.first { $0.torrentID == Self.hashTwo }?.status == .failed)
+    #expect(outcomes.first { $0.torrentID == Self.hashTwo }?.failureCategory == .loggingFailed)
+  }
+
+  @Test("Post-RPC error with failed outcome write stops remaining chunks (#517)")
+  func postRPCErrorWithUpdateFailureStopsRemainingChunks() async {
+    let server = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .seed, isPrivate: false)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .seed, isPrivate: false)
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2])
+    await backend.setStopHandler { _ in
+      throw TransmissionRPCError.rpcError(result: "rejected")
+    }
+    let logStore = ConfigurableFailingBatchLogStore(failOnUpdateAttempt: 1)
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 1),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.stopCalls == [[Self.hashShared]])
+    let outcomes = result.serverResults.first?.outcomes ?? []
+    #expect(outcomes.first { $0.torrentID == Self.hashShared }?.status == .unknown)
+    #expect(outcomes.first { $0.torrentID == Self.hashShared }?.failureCategory == .loggingFailed)
+    #expect(outcomes.first { $0.torrentID == Self.hashTwo }?.status == .failed)
+    #expect(outcomes.first { $0.torrentID == Self.hashTwo }?.failureCategory == .loggingFailed)
+  }
+
+  @Test("Intent write failure on server A prevents waiting server B from starting (#517)")
+  func intentFailureStopsWaitingServer() async {
+    let serverA = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let serverB = Self.makeProfile(name: "Beta", host: "10.0.0.11")
+    let tA = Self.makeTorrent(id: Self.hashShared, name: "TA", status: .seed, isPrivate: false)
+    let tB = Self.makeTorrent(id: Self.hashTwo, name: "TB", status: .seed, isPrivate: false)
+    let backendA = BatchMockBackend(profile: serverA, torrents: [tA])
+    let backendB = BatchMockBackend(profile: serverB, torrents: [tB])
+    let logStore = ConfigurableFailingBatchLogStore(failOnIntentAttempt: 1)
+    let resolvedIDs = LockedUUIDList()
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: serverA, torrent: tA),
+        Self.makeTarget(profile: serverB, torrent: tB),
+      ],
+      servers: [
+        serverA.id: FleetBatchServerPreviewContext(
+          profile: serverA, connectionGeneration: 1, availability: .live),
+        serverB.id: FleetBatchServerPreviewContext(
+          profile: serverB, connectionGeneration: 1, availability: .live),
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxConcurrentServers: 1),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { serverID in
+          resolvedIDs.append(serverID)
+          if serverID == serverA.id {
+            return FleetBatchResolvedServer(
+              profile: serverA, connectionGeneration: 1, isAvailable: true, backend: backendA)
+          }
+          return FleetBatchResolvedServer(
+            profile: serverB, connectionGeneration: 1, isAvailable: true, backend: backendB)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backendA.stopCalls.isEmpty)
+    #expect(await backendB.stopCalls.isEmpty)
+    #expect(!resolvedIDs.values.contains(serverB.id))
+    #expect(result.serverResults.allSatisfy { $0.recordID == nil })
+    #expect(
+      result.serverResults.flatMap(\.outcomes).allSatisfy {
+        $0.status == .failed && $0.failureCategory == .loggingFailed
+      }
+    )
+  }
+
+  @Test("Concurrent server stops before dispatch when sibling hits logging failure (#517)")
+  func concurrentServerStopsBeforeDispatchOnSiblingLoggingFailure() async {
+    let serverA = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let serverB = Self.makeProfile(name: "Beta", host: "10.0.0.11")
+    let tA = Self.makeTorrent(id: Self.hashShared, name: "TA", status: .seed, isPrivate: false)
+    let tB = Self.makeTorrent(id: Self.hashTwo, name: "TB", status: .seed, isPrivate: false)
+    let backendA = BatchMockBackend(profile: serverA, torrents: [tA])
+    let backendB = BatchMockBackend(profile: serverB, torrents: [tB])
+    let gate = AsyncGate()
+    let logStore = ConfigurableFailingBatchLogStore(failIntentForServerID: serverA.id)
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: serverA, torrent: tA),
+        Self.makeTarget(profile: serverB, torrent: tB),
+      ],
+      servers: [
+        serverA.id: FleetBatchServerPreviewContext(
+          profile: serverA, connectionGeneration: 1, availability: .live),
+        serverB.id: FleetBatchServerPreviewContext(
+          profile: serverB, connectionGeneration: 1, availability: .live),
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxConcurrentServers: 2),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { serverID in
+          if serverID == serverA.id {
+            return FleetBatchResolvedServer(
+              profile: serverA, connectionGeneration: 1, isAvailable: true, backend: backendA)
+          }
+          return FleetBatchResolvedServer(
+            profile: serverB, connectionGeneration: 1, isAvailable: true, backend: backendB)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60),
+        beforeChunkDispatch: { serverID, _ in
+          if serverID == serverB.id {
+            await gate.wait()
+          }
+        },
+        onServerCompleted: { serverResult in
+          if serverResult.serverID == serverA.id {
+            await gate.open()
+          }
+        }
+      )
+    )
+
+    #expect(await backendA.stopCalls.isEmpty)
+    #expect(await backendB.stopCalls.isEmpty)
+    #expect(
+      result.serverResults.flatMap(\.outcomes).allSatisfy {
+        $0.status == .failed && $0.failureCategory == .loggingFailed
+      }
+    )
+  }
+
+  @Test("Reannounce cooldown skip write failure stops dispatch and releases reservation (#517)")
+  func reannounceCooldownSkipWriteFailureStopsAndReleases() async {
+    let server = Self.makeProfile(name: "TrackerBox", host: "10.0.0.20")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1")
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2")
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2])
+    let limiter = ReannounceRateLimiter(cooldownSeconds: 60, maxBatchSize: 10)
+    let baseTime = Date(timeIntervalSince1970: 1_700_000_000)
+    let logStore = ConfigurableFailingBatchLogStore(failOnUpdateAttempt: 1)
+    let resolveCount = LockedCounter()
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .reannounce,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 10),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          // Race T1 into cooldown between partitionAllowed/recordIntent and reserveBatch.
+          if resolveCount.increment() == 2 {
+            let seeded = try? await limiter.reserveBatch(
+              profileID: server.id,
+              torrentIDs: [Self.hashShared],
+              now: baseTime
+            )
+            if let seeded {
+              await limiter.commitReservation(seeded, now: baseTime)
+            }
+          }
+          return FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: limiter,
+        nowProvider: { baseTime }
+      )
+    )
+
+    #expect(await backend.reannounceCalls.isEmpty)
+    #expect(
+      result.serverResults.flatMap(\.outcomes).allSatisfy {
+        $0.status == .failed && $0.failureCategory == .loggingFailed
+      }
+    )
+    // T2 reservation must have been released so it is not stuck on cooldown.
+    let partition = await limiter.partitionAllowed(
+      profileID: server.id,
+      torrentIDs: [Self.hashTwo],
+      now: baseTime.addingTimeInterval(1)
+    )
+    #expect(partition.allowed == [Self.hashTwo])
+
+    // Persisted record must not leave unsent rows stranded in `.requested`.
+    let records = logStore.loadAll()
+    #expect(records.count == 1)
+    #expect(records[0].needsReconciliation == false)
+    #expect(
+      records[0].items.allSatisfy {
+        $0.status == .failed && $0.failureCategory == .loggingFailed
+      }
+    )
+  }
+
+  @Test("Later-chunk pre-send decision write failure stops subsequent chunks (#517)")
+  func laterChunkDecisionWriteFailureStopsSubsequentChunks() async {
+    let server = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let t1 = Self.makeTorrent(id: Self.hashShared, name: "T1", status: .seed, isPrivate: false)
+    let t2 = Self.makeTorrent(id: Self.hashTwo, name: "T2", status: .seed, isPrivate: false)
+    let t3 = Self.makeTorrent(id: Self.hashThree, name: "T3", status: .seed, isPrivate: false)
+    let backend = BatchMockBackend(profile: server, torrents: [t1, t2, t3])
+    await backend.setStopHandler { _ in
+      let pausedT2 = Self.makeTorrent(
+        id: Self.hashTwo, name: "T2", status: .stopped, isPrivate: false)
+      await backend.setTorrents([t1, pausedT2, t3])
+    }
+    // Attempt 1 succeeds for chunk 1 confirmation; attempt 2 fails on chunk 2 skipped update.
+    let logStore = ConfigurableFailingBatchLogStore(failOnUpdateAttempt: 2)
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .pause,
+      targets: [
+        Self.makeTarget(profile: server, torrent: t1),
+        Self.makeTarget(profile: server, torrent: t2),
+        Self.makeTarget(profile: server, torrent: t3),
+      ],
+      servers: [
+        server.id: FleetBatchServerPreviewContext(
+          profile: server, connectionGeneration: 1, availability: .live)
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(maxChunkSizePerRequest: 1),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { _ in
+          FleetBatchResolvedServer(
+            profile: server, connectionGeneration: 1, isAvailable: true, backend: backend)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60)
+      )
+    )
+
+    #expect(await backend.stopCalls == [[Self.hashShared]])
+    let outcomes = result.serverResults.first?.outcomes ?? []
+    #expect(outcomes.first { $0.torrentID == Self.hashShared }?.status == .confirmed)
+    #expect(outcomes.first { $0.torrentID == Self.hashTwo }?.status == .failed)
+    #expect(outcomes.first { $0.torrentID == Self.hashTwo }?.failureCategory == .loggingFailed)
+    #expect(outcomes.first { $0.torrentID == Self.hashThree }?.status == .failed)
+    #expect(outcomes.first { $0.torrentID == Self.hashThree }?.failureCategory == .loggingFailed)
+
+    // Persisted record keeps T1 confirmed and marks unsent T2/T3 `.failed / .loggingFailed`.
+    let records = logStore.loadAll()
+    #expect(records.count == 1)
+    #expect(records[0].needsReconciliation == false)
+    #expect(records[0].items.first { $0.torrentID == Self.hashShared }?.status == .confirmed)
+    #expect(records[0].items.first { $0.torrentID == Self.hashTwo }?.status == .failed)
+    #expect(
+      records[0].items.first { $0.torrentID == Self.hashTwo }?.failureCategory == .loggingFailed
+    )
+    #expect(records[0].items.first { $0.torrentID == Self.hashThree }?.status == .failed)
+    #expect(
+      records[0].items.first { $0.torrentID == Self.hashThree }?.failureCategory == .loggingFailed
+    )
+  }
+
+  @Test("Concurrent resume skips PT Safe Mode enforcement after sibling logging failure (#517)")
+  func concurrentResumeSkipsPTSafeEnforcementAfterSiblingLoggingFailure() async {
+    let serverA = Self.makeProfile(name: "Alpha", host: "10.0.0.10")
+    let serverB = Self.makeProfile(name: "Beta", host: "10.0.0.11")
+    let tA = Self.makeTorrent(id: Self.hashShared, name: "TA", status: .stopped, isPrivate: false)
+    let tB = Self.makeTorrent(id: Self.hashTwo, name: "TB", status: .stopped, isPrivate: false)
+    let backendA = BatchMockBackend(profile: serverA, torrents: [tA])
+    let unsafeSession = SessionConfig(dhtEnabled: true, pexEnabled: false, lpdEnabled: false)
+    let backendB = BatchMockBackend(
+      profile: serverB,
+      torrents: [tB],
+      sessionConfig: unsafeSession
+    )
+    let gate = AsyncGate()
+    let resolveBCount = LockedCounter()
+    let logStore = ConfigurableFailingBatchLogStore(failIntentForServerID: serverA.id)
+
+    let preview = FleetBatchExecutor.buildPreview(
+      action: .resume,
+      targets: [
+        Self.makeTarget(profile: serverA, torrent: tA),
+        Self.makeTarget(profile: serverB, torrent: tB),
+      ],
+      servers: [
+        serverA.id: FleetBatchServerPreviewContext(
+          profile: serverA, connectionGeneration: 1, availability: .live, isPTSafe: true),
+        serverB.id: FleetBatchServerPreviewContext(
+          profile: serverB, connectionGeneration: 1, availability: .live, isPTSafe: false),
+      ]
+    )
+
+    let result = await FleetBatchExecutor.execute(
+      preview: preview,
+      config: FleetBatchExecutionConfig(
+        maxConcurrentServers: 2,
+        ptSafeModeEnabled: true,
+        enforcePTSafeModeIfUnsafe: true
+      ),
+      dependencies: FleetBatchDependencies(
+        resolveServer: { serverID in
+          if serverID == serverA.id {
+            return FleetBatchResolvedServer(
+              profile: serverA, connectionGeneration: 1, isAvailable: true, backend: backendA)
+          }
+          // Park Server B inside authorizeEnforcement right before enforcePTSafeMode would run.
+          if resolveBCount.increment() == 2 {
+            await gate.wait()
+          }
+          return FleetBatchResolvedServer(
+            profile: serverB, connectionGeneration: 1, isAvailable: true, backend: backendB)
+        },
+        logStore: logStore,
+        rateLimiter: ReannounceRateLimiter(cooldownSeconds: 60),
+        onServerCompleted: { serverResult in
+          if serverResult.serverID == serverA.id {
+            await gate.open()
+          }
+        }
+      )
+    )
+
+    #expect(await backendA.startCalls.isEmpty)
+    #expect(await backendB.startCalls.isEmpty)
+    #expect(await backendB.enforceCalls == 0)
+    let resB = result.serverResults.first { $0.serverID == serverB.id }
+    #expect(resB?.recordID == nil)
+    #expect(
+      resB?.outcomes.allSatisfy {
+        $0.status == .failed && $0.failureCategory == .loggingFailed
+      } == true
+    )
+  }
+}
+
+private final class LockedUUIDList: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [UUID] = []
+  var values: [UUID] { lock.withLock { items } }
+  func append(_ id: UUID) { lock.withLock { items.append(id) } }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  func increment() -> Int {
+    lock.withLock {
+      count += 1
+      return count
+    }
+  }
+}
+
+private actor AsyncGate {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func open() {
+    isOpen = true
+    let pending = waiters
+    waiters.removeAll()
+    for waiter in pending {
+      waiter.resume()
+    }
+  }
+
+  func wait() async {
+    if isOpen { return }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+}
+
+private final class ConfigurableFailingBatchLogStore: BatchOperationLogStoring, @unchecked Sendable
+{
+  private let lock = NSLock()
+  private let inner = InMemoryBatchOperationLogStore()
+  private let failOnIntentAttempt: Int?
+  private let failIntentForServerID: UUID?
+  private let failOnUpdateAttempt: Int?
+  private let failOnUpdateAlways: Bool
+  private var intentAttempts = 0
+  private var updateAttempts = 0
+
+  init(
+    failOnIntentAttempt: Int? = nil,
+    failIntentForServerID: UUID? = nil,
+    failOnUpdateAttempt: Int? = nil,
+    failOnUpdateAlways: Bool = false
+  ) {
+    self.failOnIntentAttempt = failOnIntentAttempt
+    self.failIntentForServerID = failIntentForServerID
+    self.failOnUpdateAttempt = failOnUpdateAttempt
+    self.failOnUpdateAlways = failOnUpdateAlways
+  }
+
+  func loadAll() -> [BatchOperationRecord] { inner.loadAll() }
+  func loadRetentionPolicy() -> BatchHistoryRetentionPolicy { inner.loadRetentionPolicy() }
+  func updateRetentionPolicy(_ policy: BatchHistoryRetentionPolicy, now: Date) throws {
+    try inner.updateRetentionPolicy(policy, now: now)
+  }
+
+  func recordIntent(_ record: BatchOperationRecord, now: Date) throws {
+    let attempt = lock.withLock {
+      intentAttempts += 1
+      return intentAttempts
+    }
+    if failOnIntentAttempt == attempt || failIntentForServerID == record.serverID {
+      throw BatchOperationLogError.writeFailed("disk full")
+    }
+    try inner.recordIntent(record, now: now)
+  }
+
+  func updateItemStatuses(
+    recordID: UUID,
+    updates: [UUID: BatchOperationItemUpdate],
+    now: Date
+  ) throws {
+    let attempt = lock.withLock {
+      updateAttempts += 1
+      return updateAttempts
+    }
+    if failOnUpdateAlways || failOnUpdateAttempt == attempt {
+      throw BatchOperationLogError.writeFailed("disk full")
+    }
+    try inner.updateItemStatuses(recordID: recordID, updates: updates, now: now)
+  }
+
+  func replaceRecord(_ record: BatchOperationRecord, now: Date) throws {
+    try inner.replaceRecord(record, now: now)
+  }
+
+  @discardableResult
+  func markRestartPendingAsUnknown(now: Date) throws -> Int {
+    try inner.markRestartPendingAsUnknown(now: now)
+  }
+
+  func clearAll() throws { try inner.clearAll() }
+  func clear(olderThan cutoff: Date) throws { try inner.clear(olderThan: cutoff) }
+  func pruneExpired(now: Date) throws { try inner.pruneExpired(now: now) }
 }

@@ -14,8 +14,8 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
   private var nextRemoveError: (any Error)?
   private var nextAddError: (any Error)?
   private var failSetOnIDs: Set<Int> = []
-  private var onGetTorrents: (@MainActor @Sendable () -> Void)?
   private var onSetLabels: (@Sendable ([Int], [String]) -> Void)?
+  private var onGetTorrents: (@Sendable () async -> Void)?
 
   init(torrentsJSON: String = "[]", rpcVersion: Int = 17) {
     let data = Data(torrentsJSON.utf8)
@@ -41,11 +41,15 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
   }
 
   func setOnGetTorrents(_ hook: @escaping @MainActor @Sendable () -> Void) {
-    lock.withLock { onGetTorrents = hook }
+    lock.withLock { onGetTorrents = { await hook() } }
   }
 
   func setOnSetLabels(_ hook: (@Sendable ([Int], [String]) -> Void)?) {
     lock.withLock { onSetLabels = hook }
+  }
+
+  func setOnGetTorrents(_ hook: (@Sendable () async -> Void)?) {
+    lock.withLock { onGetTorrents = hook }
   }
 
   func setNextRemoveError(_ error: (any Error)?) {
@@ -125,7 +129,9 @@ private final class BatchOpsMockTransport: RPCTransport, @unchecked Sendable {
       return (try JSONSerialization.data(withJSONObject: json), response)
 
     case "torrent-get":
-      await snapshot.8?()
+      if let hook = snapshot.8 {
+        await hook()
+      }
       if let err = snapshot.6 {
         throw err
       }
@@ -597,6 +603,564 @@ struct AppStateBatchOperationsTests {
       batchOperationLogStore: fileStore
     )
     #expect(appState.batchHistoryLastError != nil)
+  }
+
+  @Test("Dropped removal with stale cache stays unknown until fresh inventory confirms it")
+  func droppedRemovalWithStaleCacheStaysUnknownUntilFreshSync() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-removal-stale-cache")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(torrentA)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    // Initial full sync captures Alpha at t=0.
+    await appState.refresh(forceSessionFetch: true)
+    #expect(appState.torrentsByID[TorrentID(Self.hashA)] != nil)
+
+    // Daemon removes Alpha at t=10, but the reply is lost.
+    clock.advanceTo(offset: 10)
+    transport.setTorrentsJSON("[]")
+    transport.setNextRemoveError(URLError(.timedOut))
+    await appState.removeTorrents([appState.torrents[0]], deleteLocalData: false)
+
+    let record = try #require(appState.batchOperationRecords.first)
+    #expect(record.kind == .removal)
+    #expect(record.overallStatus == .unknown)
+    #expect(record.items.first?.failureCategory == .timeout)
+
+    // Premature reconcile at t=20 must reject the stale t=0 cache and keep status unknown.
+    clock.advanceTo(offset: 20)
+    let staleReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(!staleReport.hasChanges)
+    #expect(!staleReport.canOfferRetry)
+    #expect(staleReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+    #expect(appState.batchOperationRecords.first?.items.first?.reconciledAt == nil)
+    #expect(
+      appState.batchOperationRecords.first?.items.first?.updatedAt
+        == Date(timeIntervalSince1970: 1_750_000_010)
+    )
+
+    // Fresh sync at t=30 without Alpha allows reconciliation at t=40 to confirm removal.
+    clock.advanceTo(offset: 30)
+    await appState.refresh(forceSessionFetch: false)
+    clock.advanceTo(offset: 40)
+    let freshReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(freshReport.hasChanges)
+    #expect(freshReport.itemResults.first?.outcome == .confirmedByLiveState)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .confirmed)
+    #expect(appState.pendingBatchReconciliationCount == 0)
+  }
+
+  @Test("Dropped import with known hash and stale cache stays unknown until fresh sync")
+  func droppedImportWithKnownHashAndStaleCacheStaysUnknownUntilFreshSync() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-import-stale-cache")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let transport = BatchOpsMockTransport(torrentsJSON: "[]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    await appState.refresh(forceSessionFetch: true)
+    #expect(appState.torrents.isEmpty)
+
+    // Daemon adds hashA at t=10, but the reply is lost.
+    clock.advanceTo(offset: 10)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    transport.setTorrentsJSON("[\(torrentA)]")
+    transport.setNextAddError(URLError(.timedOut))
+    let decision = appState.resolveImportRouting(
+      entryPoint: .interactiveSheet,
+      explicitServerID: profile.id,
+      explicitPaused: true
+    )
+    guard case .ready(let plan) = decision else {
+      Issue.record("Expected ready routing plan")
+      return
+    }
+    do {
+      _ = try await appState.addTorrentRouted(
+        plan: plan,
+        filenameOrMagnet: "magnet:?xt=urn:btih:\(Self.hashA)&dn=Alpha",
+        refreshAfterAdd: false
+      )
+      Issue.record("Expected timeout")
+    } catch {
+      // Expected
+    }
+
+    let record = try #require(appState.batchOperationRecords.first)
+    #expect(record.kind == .importTorrent)
+    #expect(record.overallStatus == .unknown)
+
+    // Stale empty cache from t=0 must NOT mark the lost import as failed.
+    clock.advanceTo(offset: 20)
+    let staleReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(!staleReport.hasChanges)
+    #expect(staleReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // Fresh sync at t=30 containing hashA confirms the import.
+    clock.advanceTo(offset: 30)
+    await appState.refresh(forceSessionFetch: false)
+    clock.advanceTo(offset: 40)
+    let freshReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(freshReport.hasChanges)
+    #expect(freshReport.itemResults.first?.outcome == .confirmedByLiveState)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .confirmed)
+  }
+
+  @Test("Frozen-clock same-timestamp cache stays unknown until a strictly newer sync")
+  func frozenClockSameTimestampCacheStaysUnknown() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-frozen-clock-sync")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(torrentA)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    await appState.refresh(forceSessionFetch: true)
+    transport.setTorrentsJSON("[]")
+    transport.setNextRemoveError(URLError(.timedOut))
+    await appState.removeTorrents([appState.torrents[0]], deleteLocalData: false)
+
+    let record = try #require(appState.batchOperationRecords.first)
+    let sameTimeReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(!sameTimeReport.hasChanges)
+    #expect(sameTimeReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    clock.advanceTo(offset: 1)
+    await appState.refresh(forceSessionFetch: false)
+    let newerReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(newerReport.hasChanges)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .confirmed)
+  }
+
+  @Test("In-flight refresh started before dropped removal cannot authorize reconciliation")
+  func inFlightRefreshStartedBeforeRemovalIsDiscarded() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-inflight-refresh")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    actor PollGate {
+      private var entered = false
+      private var enteredWaiter: CheckedContinuation<Void, Never>?
+      private var releaseWaiter: CheckedContinuation<Void, Never>?
+      private var released = false
+
+      func markEnteredAndWait() async {
+        entered = true
+        enteredWaiter?.resume()
+        enteredWaiter = nil
+        if released { return }
+        await withCheckedContinuation { continuation in
+          releaseWaiter = continuation
+        }
+      }
+
+      func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { continuation in
+          enteredWaiter = continuation
+        }
+      }
+
+      func release() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+      }
+    }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(torrentA)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    await appState.refresh(forceSessionFetch: true)
+
+    // Start a refresh that reads the pre-removal [Alpha] snapshot and pause it mid-flight.
+    let gate = PollGate()
+    transport.setOnGetTorrents {
+      await gate.markEnteredAndWait()
+    }
+    let inflightRefresh = Task {
+      await appState.refresh(forceSessionFetch: false)
+    }
+    await gate.waitUntilEntered()
+
+    // While that refresh is in flight, remove Alpha with a dropped reply at t=10.
+    clock.advanceTo(offset: 10)
+    transport.setTorrentsJSON("[]")
+    transport.setNextRemoveError(URLError(.timedOut))
+    await appState.removeTorrents([appState.torrents[0]], deleteLocalData: false)
+
+    // Let the pre-removal refresh finish at t=20; it must be discarded.
+    clock.advanceTo(offset: 20)
+    await gate.release()
+    await inflightRefresh.value
+    transport.setOnGetTorrents(nil)
+
+    let record = try #require(appState.batchOperationRecords.first)
+    #expect(appState.lastSuccessfulSyncAt == Date(timeIntervalSince1970: 1_750_000_000))
+    let staleReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(!staleReport.hasChanges)
+    #expect(staleReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // A fresh post-removal refresh at t=30 confirms removal cleanly.
+    clock.advanceTo(offset: 30)
+    await appState.refresh(forceSessionFetch: false)
+    let confirmedReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(confirmedReport.hasChanges)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .confirmed)
+  }
+
+  @Test("pendingForceFullSync blocks cached reconciliation until a full sync completes")
+  func pendingForceFullSyncBlocksCachedReconciliation() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-pending-force-full")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(torrentA)]")
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() }
+    )
+
+    await appState.refresh(forceSessionFetch: true)
+    clock.advanceTo(offset: 10)
+    transport.setTorrentsJSON("[]")
+    transport.setNextRemoveError(URLError(.timedOut))
+    await appState.removeTorrents([appState.torrents[0]], deleteLocalData: false)
+
+    // Simulate a discarded delta sync leaving pendingForceFullSync set alongside a newer
+    // lastSuccessfulSyncAt; cached inventory must not be trusted.
+    clock.advanceTo(offset: 20)
+    appState.lastSuccessfulSyncAt = clock.now()
+    appState.pendingForceFullSync = true
+
+    let record = try #require(appState.batchOperationRecords.first)
+    let blockedReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(!blockedReport.hasChanges)
+    #expect(blockedReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // Once a full sync completes and clears pendingForceFullSync, reconciliation confirms.
+    clock.advanceTo(offset: 30)
+    await appState.refresh(forceSessionFetch: false)
+    #expect(!appState.pendingForceFullSync)
+    let confirmedReport = try #require(appState.reconcileBatchRecord(record.id))
+    #expect(confirmedReport.hasChanges)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .confirmed)
+  }
+
+  @Test("Coordinator records reject cached sync and reconcile safely via live fetch")
+  func coordinatorRecordsRequireLiveFetchAndFailClosedOnDuplicates() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-coord-live-reconcile")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(torrentA)]")
+    let store = InMemoryBatchOperationLogStore()
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() },
+      batchOperationLogStore: store
+    )
+
+    // Record written directly by a coordinator (non-nil parentBatchID) at t=10.
+    clock.advanceTo(offset: 10)
+    let opTime = clock.now()
+    let coordinatorRecord = BatchOperationRecord(
+      createdAt: opTime,
+      updatedAt: opTime,
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .removal,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .unknown,
+          failureCategory: .timeout,
+          updatedAt: opTime
+        )
+      ],
+      parentBatchID: UUID()
+    )
+    try store.recordIntent(coordinatorRecord, now: opTime)
+    appState.reloadBatchOperationHistory()
+
+    // Even with a newer lastSuccessfulSyncAt stamped by an uninvalidated poll, cached reconcile
+    // must refuse coordinator-written records.
+    clock.advanceTo(offset: 20)
+    await appState.refresh(forceSessionFetch: true)
+    let cachedReport = try #require(appState.reconcileBatchRecord(coordinatorRecord.id))
+    #expect(!cachedReport.hasChanges)
+    #expect(cachedReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // Duplicate daemon matches must fail closed rather than falsely confirming removal.
+    transport.setTorrentsJSON("[\(torrentA),\(torrentA)]")
+    let duplicateReport = try #require(
+      await appState.reconcileBatchRecordLive(coordinatorRecord.id))
+    #expect(!duplicateReport.hasChanges)
+    #expect(duplicateReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // Live fetch error must surface a notice and keep the item unknown.
+    transport.setTorrentsJSON("[]")
+    transport.setNextGetError(URLError(.timedOut))
+    let errorReport = try #require(await appState.reconcileBatchRecordLive(coordinatorRecord.id))
+    #expect(!errorReport.hasChanges)
+    #expect(errorReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // Clean live fetch without hashA confirms the removal.
+    let liveReport = try #require(await appState.reconcileBatchRecordLive(coordinatorRecord.id))
+    #expect(liveReport.hasChanges)
+    #expect(liveReport.itemResults.first?.outcome == .confirmedByLiveState)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .confirmed)
+  }
+
+  @Test("qBittorrent reconcileBatchRecordLive bypasses warm cache and rejects duplicate entries")
+  func qBittorrentReconcileLiveBypassesWarmCacheAndRejectsDuplicates() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-qbit-live-reconcile")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    let profile = ServerProfile(
+      name: "qBit",
+      host: "127.0.0.1",
+      port: 8080,
+      rpcPath: "/",
+      username: "admin",
+      password: "secret",
+      engine: .qbittorrent
+    )
+    let transport = QBitUndoMockTransport(
+      hash: Self.hashA,
+      mainDataTags: "movies, PT",
+      infoTagsSequence: ["movies, PT"]
+    )
+    let store = InMemoryBatchOperationLogStore()
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: store
+    )
+
+    // Warm sync/maindata cache with hashA.
+    await appState.refresh(forceSessionFetch: true)
+    #expect(appState.torrentsByID[TorrentID(Self.hashA)] != nil)
+
+    let record = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .removal,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .unknown,
+          failureCategory: .timeout
+        )
+      ],
+      parentBatchID: UUID()
+    )
+    try store.recordIntent(record, now: Date())
+    appState.reloadBatchOperationHistory()
+
+    // Duplicate torrents/info entries must fail closed even on qBittorrent.
+    let duplicatePayload = """
+      [
+        {"hash":"\(Self.hashA)","name":"Alpha","tags":"movies","state":"stalledUP","progress":1},
+        {"hash":"\(Self.hashA)","name":"Alpha","tags":"movies","state":"stalledUP","progress":1}
+      ]
+      """
+    transport.resetRecordedRequests()
+    transport.setCustomInfoPayload(duplicatePayload)
+    let dupReport = try #require(await appState.reconcileBatchRecordLive(record.id))
+    #expect(transport.recordedRequests.contains { $0.path.hasSuffix("/torrents/info") })
+    #expect(!dupReport.hasChanges)
+    #expect(dupReport.itemResults.first?.outcome == .unavailable)
+    #expect(appState.batchOperationRecords.first?.overallStatus == .unknown)
+
+    // Omitted tags for a labelChange record must fail closed instead of looking like [].
+    let labelRecord = BatchOperationRecord(
+      createdAt: Date(),
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .labelChange,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .unknown,
+          failureCategory: .timeout,
+          labelDelta: BatchLabelDelta.makeSafe(prior: ["movies"], target: [])
+        )
+      ],
+      parentBatchID: UUID()
+    )
+    try store.recordIntent(labelRecord, now: Date())
+    appState.reloadBatchOperationHistory()
+    transport.setCustomInfoPayload(
+      #"[{"hash":"\#(Self.hashA)","name":"Alpha","state":"stalledUP","progress":1}]"#
+    )
+    let missingTagsReport = try #require(await appState.reconcileBatchRecordLive(labelRecord.id))
+    #expect(!missingTagsReport.hasChanges)
+    #expect(missingTagsReport.itemResults.first?.outcome == .unavailable)
+    #expect(
+      appState.batchOperationRecords.first { $0.id == labelRecord.id }?.overallStatus == .unknown
+    )
+
+    // Fresh empty torrents/info bypasses warm cache.torrentsByHash and confirms removal.
+    transport.resetRecordedRequests()
+    transport.setCustomInfoPayload("[]")
+    let confirmedReport = try #require(await appState.reconcileBatchRecordLive(record.id))
+    #expect(transport.recordedRequests.contains { $0.path.hasSuffix("/torrents/info") })
+    #expect(confirmedReport.hasChanges)
+    #expect(confirmedReport.itemResults.first?.outcome == .confirmedByLiveState)
+    #expect(
+      appState.batchOperationRecords.first { $0.id == record.id }?.overallStatus == .confirmed
+    )
+  }
+
+  @Test("updateBatchItems write failure for uncached record invalidates in-flight refresh")
+  func updateBatchItemsPersistenceFailureInvalidatesInFlightRefresh() async throws {
+    let (defaults, suite) = try TestUserDefaults.makeIsolated(scope: "batch-write-fail-refresh")
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suite) }
+
+    actor PollGate {
+      private var entered = false
+      private var enteredWaiter: CheckedContinuation<Void, Never>?
+      private var releaseWaiter: CheckedContinuation<Void, Never>?
+      private var released = false
+
+      func markEnteredAndWait() async {
+        entered = true
+        enteredWaiter?.resume()
+        enteredWaiter = nil
+        if released { return }
+        await withCheckedContinuation { continuation in
+          releaseWaiter = continuation
+        }
+      }
+
+      func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { continuation in
+          enteredWaiter = continuation
+        }
+      }
+
+      func release() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+      }
+    }
+
+    let clock = MutableTestClock(baseTime: 1_750_000_000)
+    let profile = ServerProfile(name: "Local", host: "127.0.0.1", port: 9091)
+    let torrentA = Self.torrentJSON(id: 1, hash: Self.hashA, name: "Alpha", labels: [])
+    let transport = BatchOpsMockTransport(torrentsJSON: "[\(torrentA)]")
+    let store = InMemoryBatchOperationLogStore()
+    let appState = AppState(
+      profiles: [profile],
+      selectedProfileID: profile.id,
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false,
+      nowProvider: { clock.now() },
+      batchOperationLogStore: store
+    )
+
+    await appState.refresh(forceSessionFetch: true)
+
+    let gate = PollGate()
+    transport.setOnGetTorrents {
+      await gate.markEnteredAndWait()
+    }
+    let inflightRefresh = Task {
+      await appState.refresh(forceSessionFetch: false)
+    }
+    await gate.waitUntilEntered()
+
+    // Simulate a persistence failure on an update whose recordID is not yet in
+    // appState.batchOperationRecords (existingRecord == nil).
+    clock.advanceTo(offset: 10)
+    store.setFailAllWrites(true)
+    let unknownRecordID = UUID()
+    let unknownItemID = UUID()
+    appState.updateBatchItems(
+      recordID: unknownRecordID,
+      updates: [unknownItemID: BatchOperationItemUpdate(status: .confirmed)]
+    )
+    #expect(appState.batchHistoryLastError != nil)
+
+    clock.advanceTo(offset: 20)
+    await gate.release()
+    await inflightRefresh.value
+    transport.setOnGetTorrents(nil)
+
+    #expect(appState.lastSuccessfulSyncAt == Date(timeIntervalSince1970: 1_750_000_000))
   }
 
   @Test("Label undo blocks out-of-band edit after preview and handles partial failure")
@@ -1360,6 +1924,7 @@ private final class QBitUndoMockTransport: RPCTransport, @unchecked Sendable {
   private var rid = 1
   private var requests: [RecordedRequest] = []
   private var onInfoRequest: (@Sendable (Int) async -> Void)?
+  private var customInfoPayload: String?
 
   init(hash: String, mainDataTags: String, infoTagsSequence: [String]) {
     self.hash = hash
@@ -1386,6 +1951,10 @@ private final class QBitUndoMockTransport: RPCTransport, @unchecked Sendable {
     lock.withLock { onInfoRequest = hook }
   }
 
+  func setCustomInfoPayload(_ payload: String?) {
+    lock.withLock { customInfoPayload = payload }
+  }
+
   func data(for request: URLRequest) async throws -> (Data, URLResponse) {
     let path = request.url?.path ?? ""
     let bodyString = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
@@ -1394,7 +1963,7 @@ private final class QBitUndoMockTransport: RPCTransport, @unchecked Sendable {
     }
 
     let snapshot = lock.withLock {
-      () -> (String, String, Int, Int, (@Sendable (Int) async -> Void)?) in
+      () -> (String, String, Int, Int, (@Sendable (Int) async -> Void)?, String?) in
       requests.append(RecordedRequest(path: path, body: bodyString))
       var currentInfoTags = infoTagsSequence.last ?? mainDataTags
       var callIdx = 0
@@ -1412,7 +1981,7 @@ private final class QBitUndoMockTransport: RPCTransport, @unchecked Sendable {
         rid += 1
         currentRid = rid
       }
-      return (mainDataTags, currentInfoTags, callIdx, currentRid, hook)
+      return (mainDataTags, currentInfoTags, callIdx, currentRid, hook, customInfoPayload)
     }
 
     if let hook = snapshot.4 {
@@ -1470,17 +2039,19 @@ private final class QBitUndoMockTransport: RPCTransport, @unchecked Sendable {
         """
     } else if path.hasSuffix("/torrents/info") {
       headers = nil
-      payload = """
-        [
-          {
-            "hash": "\(hash)",
-            "name": "Alpha",
-            "tags": "\(snapshot.1)",
-            "state": "stalledUP",
-            "progress": 1
-          }
-        ]
-        """
+      payload =
+        snapshot.5
+          ?? """
+          [
+            {
+              "hash": "\(hash)",
+              "name": "Alpha",
+              "tags": "\(snapshot.1)",
+              "state": "stalledUP",
+              "progress": 1
+            }
+          ]
+          """
     } else {
       headers = nil
       payload = ""
@@ -1548,4 +2119,25 @@ private final class FailNthWriteStore: BatchOperationLogStoring, @unchecked Send
   func clearAll() throws { try inner.clearAll() }
   func clear(olderThan cutoff: Date) throws { try inner.clear(olderThan: cutoff) }
   func pruneExpired(now: Date) throws { try inner.pruneExpired(now: now) }
+}
+
+private final class MutableTestClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private let baseTime: TimeInterval
+  private var current: Date
+
+  init(baseTime: TimeInterval) {
+    self.baseTime = baseTime
+    self.current = Date(timeIntervalSince1970: baseTime)
+  }
+
+  func now() -> Date {
+    lock.withLock { current }
+  }
+
+  func advanceTo(offset: TimeInterval) {
+    lock.withLock {
+      current = Date(timeIntervalSince1970: baseTime + offset)
+    }
+  }
 }

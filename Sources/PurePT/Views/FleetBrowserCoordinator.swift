@@ -62,6 +62,7 @@ final class FleetBrowserCoordinator {
   @ObservationIgnored private var committedDatasetVersion: UInt64 = 0
   @ObservationIgnored private var isApplyingPrunedSelection: Bool = false
   @ObservationIgnored private var lastEvaluatedQuery: String = ""
+  @ObservationIgnored private var pendingFilter: FleetBrowserFilter?
 
   private static let defaultSearchDebounceNanoseconds: UInt64 = 90_000_000
   private static let maxRebuildRefilterAttempts = 3
@@ -83,6 +84,12 @@ final class FleetBrowserCoordinator {
     return dataset.rows[index]
   }
 
+  /// Records a filter change requested before the initial dataset build commits.
+  func recordPendingFilter(_ filter: FleetBrowserFilter) {
+    pendingFilter = filter
+    latestFilterGeneration &+= 1
+  }
+
   func rebuild(
     key: FleetBrowserDatasetKey,
     makeInput: () -> AppState.FleetBrowserBuildInput,
@@ -97,6 +104,7 @@ final class FleetBrowserCoordinator {
     latestBuildGeneration &+= 1
     let buildGen = latestBuildGeneration
     let initialFilterGen = latestFilterGeneration
+    pendingFilter = nil
     let input = makeInput()
     isLoading = true
 
@@ -141,12 +149,14 @@ final class FleetBrowserCoordinator {
     else {
       if buildGen == latestBuildGeneration {
         isLoading = false
+        pendingFilter = nil
       }
       return
     }
 
     guard let result else {
       isLoading = false
+      pendingFilter = nil
       return
     }
 
@@ -154,47 +164,55 @@ final class FleetBrowserCoordinator {
     var appliedFilter = filter
     var observedFilterGen = initialFilterGen
     var attempts = 0
+    var lastFailedFilter: FleetBrowserFilter?
+    var deferredRefilter: FleetBrowserFilter?
+    let locale = Locale(identifier: input.localeIdentifier)
 
-    // If a refilter started while this build ran, re-filter the new dataset with the latest
-    // filter so rows stay consistent with both the new dataset and active UI filter.
-    while latestFilterGeneration != observedFilterGen,
-      attempts < Self.maxRebuildRefilterAttempts
-    {
-      attempts += 1
-      observedFilterGen = latestFilterGeneration
-      let nextFilter = currentFilter?() ?? filter
-      let newDataset = result.dataset
-      let locale = Locale(identifier: input.localeIdentifier)
-      let recomputed: [FleetBrowserRow]?
-      if let filterRunner {
-        recomputed = await filterRunner(newDataset, nextFilter)
-      } else {
-        let worker = Task.detached(priority: .userInitiated) {
-          FleetBrowserEngine.filterAndSort(
-            dataset: newDataset,
-            filter: nextFilter,
-            locale: locale
-          )
-        }
-        recomputed = await withTaskCancellationHandler {
-          await worker.value
-        } onCancel: {
-          worker.cancel()
-        }
+    // Reconcile any filter change that occurred while the build ran (including edits made before
+    // the initial dataset existed, when refilter tasks return early without bumping generations).
+    while true {
+      let candidateFilter = currentFilter?() ?? pendingFilter
+      let filterGenChanged = latestFilterGeneration != observedFilterGen
+      let filterChanged = candidateFilter.map { $0 != appliedFilter } ?? false
+      guard filterGenChanged || filterChanged else {
+        break
       }
+      observedFilterGen = latestFilterGeneration
+      guard let nextFilter = candidateFilter, nextFilter != appliedFilter else {
+        continue
+      }
+      if nextFilter == lastFailedFilter {
+        break
+      }
+      if attempts >= Self.maxRebuildRefilterAttempts {
+        deferredRefilter = nextFilter
+        break
+      }
+      attempts += 1
+      let recomputed = await Self.runFilter(
+        dataset: result.dataset,
+        filter: nextFilter,
+        locale: locale,
+        runner: filterRunner
+      )
       guard !Task.isCancelled, buildGen == latestBuildGeneration, isCurrent() else {
         if buildGen == latestBuildGeneration {
           isLoading = false
+          pendingFilter = nil
         }
         return
       }
       if let recomputed {
         finalRows = recomputed
         appliedFilter = nextFilter
+        lastFailedFilter = nil
+      } else {
+        lastFailedFilter = nextFilter
       }
     }
 
     isLoading = false
+    pendingFilter = nil
     if let builtSummaries = result.builtActiveSummaries {
       onBuiltActiveSummaries?(
         builtSummaries,
@@ -213,6 +231,33 @@ final class FleetBrowserCoordinator {
     lastEvaluatedQuery = appliedFilter.query
     buildCountForTesting += 1
     applyPrunedSelection(against: result.dataset)
+
+    if let deferredRefilter {
+      let capturedBuildGen = latestBuildGeneration
+      let capturedDatasetVersion = committedDatasetVersion
+      latestFilterGeneration &+= 1
+      let capturedFilterGen = latestFilterGeneration
+      let capturedDataset = result.dataset
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        let recomputed = await Self.runFilter(
+          dataset: capturedDataset,
+          filter: deferredRefilter,
+          locale: locale,
+          runner: filterRunner
+        )
+        guard !Task.isCancelled,
+          capturedBuildGen == self.latestBuildGeneration,
+          capturedFilterGen == self.latestFilterGeneration,
+          capturedDatasetVersion == self.committedDatasetVersion,
+          let recomputed
+        else {
+          return
+        }
+        self.lastEvaluatedQuery = deferredRefilter.query
+        self.setVisibleRows(recomputed)
+      }
+    }
   }
 
   func refilter(
@@ -326,6 +371,29 @@ final class FleetBrowserCoordinator {
         }
         self.setVisibleRows(resorted)
       }
+    }
+  }
+
+  private static func runFilter(
+    dataset: FleetBrowserDataset,
+    filter: FleetBrowserFilter,
+    locale: Locale,
+    runner: FilterRunner?
+  ) async -> [FleetBrowserRow]? {
+    if let runner {
+      return await runner(dataset, filter)
+    }
+    let worker = Task.detached(priority: .userInitiated) {
+      FleetBrowserEngine.filterAndSort(
+        dataset: dataset,
+        filter: filter,
+        locale: locale
+      )
+    }
+    return await withTaskCancellationHandler {
+      await worker.value
+    } onCancel: {
+      worker.cancel()
     }
   }
 

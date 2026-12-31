@@ -286,6 +286,7 @@ public enum FleetBatchExecutor: Sendable {
 
     let maxServers = max(1, config.maxConcurrentServers)
     let groups = preview.serverGroups
+    let loggingFailureLatch = LoggingFailureLatch()
     var resultsByServerID: [UUID: FleetBatchServerResult] = [:]
     resultsByServerID.reserveCapacity(groups.count)
 
@@ -296,6 +297,14 @@ public enum FleetBatchExecutor: Sendable {
         while nextIndex < groups.count {
           let group = groups[nextIndex]
           nextIndex += 1
+          if loggingFailureLatch.isFailed {
+            let stopped = buildLoggingFailedServerResult(
+              group: group,
+              decidedOutcomes: [:]
+            )
+            resultsByServerID[stopped.serverID] = stopped
+            continue
+          }
           if Task.isCancelled {
             let cancelled = recordAllEligibleAsReason(
               group: group,
@@ -303,7 +312,8 @@ public enum FleetBatchExecutor: Sendable {
               reason: .cancelledBeforeSend,
               parentBatchID: parentBatchID,
               wasCancelled: true,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
             resultsByServerID[cancelled.serverID] = cancelled
             continue
@@ -314,7 +324,8 @@ public enum FleetBatchExecutor: Sendable {
               action: preview.action,
               parentBatchID: parentBatchID,
               config: config,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
           }
           break
@@ -604,13 +615,35 @@ public enum FleetBatchExecutor: Sendable {
 
   // MARK: - Server Execution
 
+  private final class LoggingFailureLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didFail = false
+
+    func markFailed() {
+      lock.lock()
+      didFail = true
+      lock.unlock()
+    }
+
+    var isFailed: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return didFail
+    }
+  }
+
   private static func executeServer(
     group: FleetBatchServerPreview,
     action: FleetBatchActionKind,
     parentBatchID: UUID,
     config: FleetBatchExecutionConfig,
-    dependencies: FleetBatchDependencies
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch
   ) async -> FleetBatchServerResult {
+    if loggingFailureLatch.isFailed {
+      return buildLoggingFailedServerResult(group: group, decidedOutcomes: [:])
+    }
+
     if Task.isCancelled {
       return recordAllEligibleAsReason(
         group: group,
@@ -618,7 +651,8 @@ public enum FleetBatchExecutor: Sendable {
         reason: .cancelledBeforeSend,
         parentBatchID: parentBatchID,
         wasCancelled: true,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -642,7 +676,8 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: false,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -657,7 +692,8 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: false,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -674,7 +710,8 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: false,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -689,7 +726,8 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: false,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -703,7 +741,8 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: true,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -729,7 +768,8 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: initialRevalidation.wasCancelled,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
     }
 
@@ -741,11 +781,14 @@ public enum FleetBatchExecutor: Sendable {
         group: group,
         config: config,
         backend: backend,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
       switch safetyOutcome {
       case .verified:
         break
+      case .loggingFailed:
+        return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
       case .cancelled:
         for item in readyItems {
           decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
@@ -756,7 +799,8 @@ public enum FleetBatchExecutor: Sendable {
           decidedOutcomes: decidedOutcomes,
           parentBatchID: parentBatchID,
           wasCancelled: true,
-          dependencies: dependencies
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
         )
       case .blocked(let blockReason):
         for item in readyItems {
@@ -768,7 +812,8 @@ public enum FleetBatchExecutor: Sendable {
           decidedOutcomes: decidedOutcomes,
           parentBatchID: parentBatchID,
           wasCancelled: false,
-          dependencies: dependencies
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
         )
       }
     }
@@ -806,8 +851,13 @@ public enum FleetBatchExecutor: Sendable {
         decidedOutcomes: decidedOutcomes,
         parentBatchID: parentBatchID,
         wasCancelled: false,
-        dependencies: dependencies
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
       )
+    }
+
+    if loggingFailureLatch.isFailed {
+      return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
     }
 
     // Write-ahead #338 intent logging BEFORE dispatching any mutating RPC.
@@ -850,45 +900,9 @@ public enum FleetBatchExecutor: Sendable {
     do {
       try dependencies.logStore.recordIntent(intentRecord, now: now)
     } catch {
-      // Fail closed: do NOT dispatch mutating RPCs if write-ahead intent failed.
-      var outcomes: [FleetBatchItemOutcome] = []
-      outcomes.reserveCapacity(group.items.count)
-      for item in group.items {
-        if let decided = decidedOutcomes[item.id] {
-          outcomes.append(
-            FleetBatchItemOutcome(
-              id: item.id,
-              recordItemID: nil,
-              serverID: group.serverID,
-              torrentID: item.target.torrentID,
-              displayName: item.target.displayName,
-              status: decided.status,
-              failureCategory: decided.reason.failureCategory,
-              skipReason: decided.reason
-            )
-          )
-        } else {
-          outcomes.append(
-            FleetBatchItemOutcome(
-              id: item.id,
-              recordItemID: nil,
-              serverID: group.serverID,
-              torrentID: item.target.torrentID,
-              displayName: item.target.displayName,
-              status: .failed,
-              failureCategory: .loggingFailed,
-              skipReason: .loggingFailed
-            )
-          )
-        }
-      }
-      return FleetBatchServerResult(
-        serverID: group.serverID,
-        serverName: group.serverName,
-        recordID: nil,
-        outcomes: outcomes,
-        wasCancelled: false
-      )
+      // Fail closed across the batch: do NOT dispatch mutating RPCs after intent failure.
+      loggingFailureLatch.markFailed()
+      return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
     }
 
     // Dispatch chunks sequentially per server (per-server concurrency strictly capped at 1).
@@ -918,9 +932,30 @@ public enum FleetBatchExecutor: Sendable {
 
       if Task.isCancelled {
         wasCancelled = true
-        markUnsent(
+        let persisted = markUnsent(
           items: chunk + remaining,
           reason: .cancelledBeforeSend,
+          recordID: intentRecord.id,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+        if !persisted {
+          markUnsentAfterLoggingFailure(
+            items: chunk + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
+        break
+      }
+
+      if loggingFailureLatch.isFailed {
+        markUnsentAfterLoggingFailure(
+          items: chunk + remaining,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -946,14 +981,24 @@ public enum FleetBatchExecutor: Sendable {
         } else {
           reason = .serverConnectionChanged
         }
-        markUnsent(
+        let persisted = markUnsent(
           items: chunk + remaining,
           reason: reason,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
-          dependencies: dependencies
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
         )
+        if !persisted {
+          markUnsentAfterLoggingFailure(
+            items: chunk + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
         break
       }
 
@@ -969,27 +1014,51 @@ public enum FleetBatchExecutor: Sendable {
           backend: currentDispatchBackend
         )
         if !revalidation.decided.isEmpty {
-          markPerItemOutcomes(
+          let persisted = markPerItemOutcomes(
             items: chunk,
             outcomesByRowID: revalidation.decided,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
-            dependencies: dependencies
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
           )
+          if !persisted {
+            markUnsentAfterLoggingFailure(
+              items: chunk + remaining,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+            if revalidation.wasCancelled {
+              wasCancelled = true
+            }
+            break
+          }
         }
         if revalidation.shouldStopServer {
           if let abort = revalidation.abortReason {
             let undecidedInChunk = chunk.filter { revalidation.decided[$0.id] == nil }
-            markUnsent(
+            let persisted = markUnsent(
               items: undecidedInChunk + remaining,
               status: abort.status,
               reason: abort.reason,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
+            if !persisted {
+              markUnsentAfterLoggingFailure(
+                items: undecidedInChunk + remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+            }
           }
           if revalidation.wasCancelled {
             wasCancelled = true
@@ -1007,18 +1076,39 @@ public enum FleetBatchExecutor: Sendable {
             group: group,
             config: config,
             backend: currentDispatchBackend,
-            dependencies: dependencies
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
           )
-          if Task.isCancelled || safetyOutcome == .cancelled {
-            wasCancelled = true
-            markUnsent(
+          if safetyOutcome == .loggingFailed || loggingFailureLatch.isFailed {
+            markUnsentAfterLoggingFailure(
               items: dispatchItems + remaining,
-              reason: .cancelledBeforeSend,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
               dependencies: dependencies
             )
+            break
+          }
+          if Task.isCancelled || safetyOutcome == .cancelled {
+            wasCancelled = true
+            let persisted = markUnsent(
+              items: dispatchItems + remaining,
+              reason: .cancelledBeforeSend,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
+            )
+            if !persisted {
+              markUnsentAfterLoggingFailure(
+                items: dispatchItems + remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+            }
             break
           }
 
@@ -1031,26 +1121,46 @@ public enum FleetBatchExecutor: Sendable {
             let postSafetyBackend = postSafetyServer.backend
           else {
             let reason = resolveUnavailableReason(postSafetyServer)
-            markUnsent(
+            let persisted = markUnsent(
               items: dispatchItems + remaining,
               reason: reason,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
+            if !persisted {
+              markUnsentAfterLoggingFailure(
+                items: dispatchItems + remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+            }
             break
           }
 
           if case .blocked(let blockReason) = safetyOutcome {
-            markUnsent(
+            let persisted = markUnsent(
               items: dispatchItems + remaining,
               reason: blockReason,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
+            if !persisted {
+              markUnsentAfterLoggingFailure(
+                items: dispatchItems + remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+            }
             break
           }
           currentDispatchBackend = postSafetyBackend
@@ -1073,11 +1183,12 @@ public enum FleetBatchExecutor: Sendable {
               uniquingKeysWith: { max($0, $1) }
             )
             var skippedUpdates: [UUID: BatchOperationItemUpdate] = [:]
+            var skippedItems: [FleetBatchPreviewItem] = []
             var allowedChunk: [FleetBatchPreviewItem] = []
             for item in dispatchItems {
               if let retryAfter = skippedMap[item.target.torrentID] {
                 let reason = FleetBatchSkipReason.reannounceCooldown(retryAfterSeconds: retryAfter)
-                finalByRowID[item.id] = (.skipped, reason.failureCategory, reason)
+                skippedItems.append(item)
                 if let recItemID = recordItemIDByRowID[item.id] {
                   skippedUpdates[recItemID] = BatchOperationItemUpdate(
                     status: .skipped,
@@ -1089,36 +1200,89 @@ public enum FleetBatchExecutor: Sendable {
               }
             }
             if !skippedUpdates.isEmpty {
-              try? dependencies.logStore.updateItemStatuses(
-                recordID: intentRecord.id,
-                updates: skippedUpdates,
-                now: dependencies.nowProvider()
-              )
+              do {
+                try dependencies.logStore.updateItemStatuses(
+                  recordID: intentRecord.id,
+                  updates: skippedUpdates,
+                  now: dependencies.nowProvider()
+                )
+              } catch {
+                loggingFailureLatch.markFailed()
+                if let activeReservation {
+                  await dependencies.rateLimiter.releaseReservation(
+                    activeReservation,
+                    now: dependencies.nowProvider()
+                  )
+                }
+                markUnsentAfterLoggingFailure(
+                  items: dispatchItems + remaining,
+                  recordID: intentRecord.id,
+                  recordItemIDByRowID: recordItemIDByRowID,
+                  finalByRowID: &finalByRowID,
+                  dependencies: dependencies
+                )
+                break
+              }
+            }
+            for item in skippedItems {
+              if let retryAfter = skippedMap[item.target.torrentID] {
+                let reason = FleetBatchSkipReason.reannounceCooldown(retryAfterSeconds: retryAfter)
+                finalByRowID[item.id] = (.skipped, reason.failureCategory, reason)
+              }
             }
             dispatchItems = allowedChunk
           }
           let allowedSet = Set(reservation.allowed)
           let truncatedItems = dispatchItems.filter { !allowedSet.contains($0.target.torrentID) }
           if !truncatedItems.isEmpty {
-            markUnsent(
+            let allowedItems = dispatchItems.filter { allowedSet.contains($0.target.torrentID) }
+            let persisted = markUnsent(
               items: truncatedItems,
               reason: .unverifiedTarget,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
-            dispatchItems = dispatchItems.filter { allowedSet.contains($0.target.torrentID) }
+            if !persisted {
+              if let activeReservation {
+                await dependencies.rateLimiter.releaseReservation(
+                  activeReservation,
+                  now: dependencies.nowProvider()
+                )
+              }
+              markUnsentAfterLoggingFailure(
+                items: truncatedItems + allowedItems + remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+              break
+            }
+            dispatchItems = allowedItems
           }
         } catch {
-          markUnsent(
+          let persisted = markUnsent(
             items: dispatchItems,
             reason: .unverifiedTarget,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
-            dependencies: dependencies
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
           )
+          if !persisted {
+            markUnsentAfterLoggingFailure(
+              items: dispatchItems + remaining,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+            break
+          }
           chunkStart = chunkEnd
           continue
         }
@@ -1141,9 +1305,37 @@ public enum FleetBatchExecutor: Sendable {
           )
         }
         wasCancelled = true
-        markUnsent(
+        let persisted = markUnsent(
           items: dispatchItems + remaining,
           reason: .cancelledBeforeSend,
+          recordID: intentRecord.id,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+        if !persisted {
+          markUnsentAfterLoggingFailure(
+            items: dispatchItems + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
+        break
+      }
+
+      // Stop before dispatching if another server tripped a batch logging failure.
+      if loggingFailureLatch.isFailed {
+        if let activeReservation {
+          await dependencies.rateLimiter.releaseReservation(
+            activeReservation,
+            now: dependencies.nowProvider()
+          )
+        }
+        markUnsentAfterLoggingFailure(
+          items: dispatchItems + remaining,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -1178,9 +1370,18 @@ public enum FleetBatchExecutor: Sendable {
           }
         } catch {
           // Never report confirmed success without persisted outcome evidence (#338).
+          loggingFailureLatch.markFailed()
           for item in dispatchItems {
             finalByRowID[item.id] = (.unknown, .loggingFailed, .loggingFailed)
           }
+          markUnsentAfterLoggingFailure(
+            items: remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+          break
         }
       } catch {
         let category = BatchFailureCategory.classify(error: error)
@@ -1215,35 +1416,67 @@ public enum FleetBatchExecutor: Sendable {
             finalByRowID[item.id] = (status, category, reason)
           }
         } catch {
+          loggingFailureLatch.markFailed()
           for item in dispatchItems {
             finalByRowID[item.id] = (.unknown, .loggingFailed, .loggingFailed)
           }
+          if Task.isCancelled || error is CancellationError || category == .cancelled {
+            wasCancelled = true
+          }
+          markUnsentAfterLoggingFailure(
+            items: remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+          break
         }
 
         if Task.isCancelled || error is CancellationError || category == .cancelled {
           wasCancelled = true
           if !remaining.isEmpty {
-            markUnsent(
+            let persisted = markUnsent(
               items: remaining,
               reason: .cancelledBeforeSend,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
+            if !persisted {
+              markUnsentAfterLoggingFailure(
+                items: remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+            }
           }
           break
         }
         if category == .profileChanged {
           if !remaining.isEmpty {
-            markUnsent(
+            let persisted = markUnsent(
               items: remaining,
               reason: .serverConnectionChanged,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
-              dependencies: dependencies
+              dependencies: dependencies,
+              loggingFailureLatch: loggingFailureLatch
             )
+            if !persisted {
+              markUnsentAfterLoggingFailure(
+                items: remaining,
+                recordID: intentRecord.id,
+                recordItemIDByRowID: recordItemIDByRowID,
+                finalByRowID: &finalByRowID,
+                dependencies: dependencies
+              )
+            }
           }
           break
         }
@@ -1286,6 +1519,7 @@ public enum FleetBatchExecutor: Sendable {
   private enum PTSafeModeCheckOutcome: Equatable {
     case verified
     case cancelled
+    case loggingFailed
     case blocked(FleetBatchSkipReason)
   }
 
@@ -1559,8 +1793,10 @@ public enum FleetBatchExecutor: Sendable {
     group: FleetBatchServerPreview,
     config: FleetBatchExecutionConfig,
     backend: any TorrentBackend,
-    dependencies: FleetBatchDependencies
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch
   ) async -> PTSafeModeCheckOutcome {
+    guard !loggingFailureLatch.isFailed else { return .loggingFailed }
     guard !Task.isCancelled else { return .cancelled }
 
     let safetyResult = await DaemonSafetyOperations.assessOrEnforcePTSafeMode(
@@ -1570,8 +1806,9 @@ public enum FleetBatchExecutor: Sendable {
       timeout: config.requestTimeout,
       now: dependencies.nowProvider(),
       authorizeEnforcement: {
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, !loggingFailureLatch.isFailed else { return false }
         guard let fresh = await dependencies.resolveServer(group.serverID) else { return false }
+        guard !Task.isCancelled, !loggingFailureLatch.isFailed else { return false }
         return fresh.isAvailable
           && fresh.profile.engine == group.serverEngine
           && fresh.connectionToken == group.connectionToken
@@ -1579,6 +1816,9 @@ public enum FleetBatchExecutor: Sendable {
       }
     )
 
+    if loggingFailureLatch.isFailed {
+      return .loggingFailed
+    }
     if Task.isCancelled {
       return .cancelled
     }
@@ -1636,6 +1876,95 @@ public enum FleetBatchExecutor: Sendable {
     }
   }
 
+  private static func buildLoggingFailedServerResult(
+    group: FleetBatchServerPreview,
+    decidedOutcomes: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)]
+  ) -> FleetBatchServerResult {
+    let outcomes = group.items.map { item -> FleetBatchItemOutcome in
+      if let decided = decidedOutcomes[item.id] {
+        return FleetBatchItemOutcome(
+          id: item.id,
+          recordItemID: nil,
+          serverID: group.serverID,
+          torrentID: item.target.torrentID,
+          displayName: item.target.displayName,
+          status: decided.status,
+          failureCategory: decided.reason.failureCategory,
+          skipReason: decided.reason
+        )
+      }
+      if let existing = item.skipReason {
+        return FleetBatchItemOutcome(
+          id: item.id,
+          recordItemID: nil,
+          serverID: group.serverID,
+          torrentID: item.target.torrentID,
+          displayName: item.target.displayName,
+          status: existing.preSendOutcomeStatus,
+          failureCategory: existing.failureCategory,
+          skipReason: existing
+        )
+      }
+      return FleetBatchItemOutcome(
+        id: item.id,
+        recordItemID: nil,
+        serverID: group.serverID,
+        torrentID: item.target.torrentID,
+        displayName: item.target.displayName,
+        status: .failed,
+        failureCategory: .loggingFailed,
+        skipReason: .loggingFailed
+      )
+    }
+    return FleetBatchServerResult(
+      serverID: group.serverID,
+      serverName: group.serverName,
+      recordID: nil,
+      outcomes: outcomes,
+      wasCancelled: false
+    )
+  }
+
+  private static func markUnsentAfterLoggingFailure(
+    items: [FleetBatchPreviewItem],
+    recordID: UUID,
+    recordItemIDByRowID: [FleetRowID: UUID],
+    finalByRowID:
+      inout [FleetRowID: (
+        status: BatchOutcomeStatus,
+        failureCategory: BatchFailureCategory?,
+        skipReason: FleetBatchSkipReason?
+      )],
+    dependencies: FleetBatchDependencies
+  ) {
+    guard !items.isEmpty else { return }
+    var updates: [UUID: BatchOperationItemUpdate] = [:]
+    updates.reserveCapacity(items.count)
+    for item in items {
+      if let recItemID = recordItemIDByRowID[item.id] {
+        updates[recItemID] = BatchOperationItemUpdate(
+          status: .failed,
+          failureCategory: .loggingFailed
+        )
+      }
+    }
+    if !updates.isEmpty {
+      do {
+        try dependencies.logStore.updateItemStatuses(
+          recordID: recordID,
+          updates: updates,
+          now: dependencies.nowProvider()
+        )
+      } catch {
+        // Keep unsent rows `.failed` in memory even if the secondary write also fails.
+      }
+    }
+    for item in items {
+      finalByRowID[item.id] = (.failed, .loggingFailed, .loggingFailed)
+    }
+  }
+
+  @discardableResult
   private static func markPerItemOutcomes(
     items: [FleetBatchPreviewItem],
     outcomesByRowID: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)],
@@ -1647,14 +1976,15 @@ public enum FleetBatchExecutor: Sendable {
         failureCategory: BatchFailureCategory?,
         skipReason: FleetBatchSkipReason?
       )],
-    dependencies: FleetBatchDependencies
-  ) {
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch
+  ) -> Bool {
     let decidedItems = items.compactMap {
       item -> (FleetBatchPreviewItem, BatchOutcomeStatus, FleetBatchSkipReason)? in
       guard let outcome = outcomesByRowID[item.id] else { return nil }
       return (item, outcome.status, outcome.reason)
     }
-    guard !decidedItems.isEmpty else { return }
+    guard !decidedItems.isEmpty else { return true }
     var updates: [UUID: BatchOperationItemUpdate] = [:]
     updates.reserveCapacity(decidedItems.count)
     for (item, status, reason) in decidedItems {
@@ -1674,13 +2004,17 @@ public enum FleetBatchExecutor: Sendable {
       for (item, status, reason) in decidedItems {
         finalByRowID[item.id] = (status, reason.failureCategory, reason)
       }
+      return true
     } catch {
+      loggingFailureLatch.markFailed()
       for (item, _, _) in decidedItems {
-        finalByRowID[item.id] = (.unknown, .loggingFailed, .loggingFailed)
+        finalByRowID[item.id] = (.failed, .loggingFailed, .loggingFailed)
       }
+      return false
     }
   }
 
+  @discardableResult
   private static func markUnsent(
     items: [FleetBatchPreviewItem],
     status: BatchOutcomeStatus? = nil,
@@ -1693,9 +2027,10 @@ public enum FleetBatchExecutor: Sendable {
         failureCategory: BatchFailureCategory?,
         skipReason: FleetBatchSkipReason?
       )],
-    dependencies: FleetBatchDependencies
-  ) {
-    guard !items.isEmpty else { return }
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch
+  ) -> Bool {
+    guard !items.isEmpty else { return true }
     let resolvedStatus = status ?? reason.preSendOutcomeStatus
     var updates: [UUID: BatchOperationItemUpdate] = [:]
     updates.reserveCapacity(items.count)
@@ -1716,10 +2051,13 @@ public enum FleetBatchExecutor: Sendable {
       for item in items {
         finalByRowID[item.id] = (resolvedStatus, reason.failureCategory, reason)
       }
+      return true
     } catch {
+      loggingFailureLatch.markFailed()
       for item in items {
-        finalByRowID[item.id] = (.unknown, .loggingFailed, .loggingFailed)
+        finalByRowID[item.id] = (.failed, .loggingFailed, .loggingFailed)
       }
+      return false
     }
   }
 
@@ -1729,7 +2067,8 @@ public enum FleetBatchExecutor: Sendable {
     reason: FleetBatchSkipReason,
     parentBatchID: UUID,
     wasCancelled: Bool,
-    dependencies: FleetBatchDependencies
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch? = nil
   ) -> FleetBatchServerResult {
     var decided: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)] = [:]
     for item in group.items {
@@ -1745,7 +2084,8 @@ public enum FleetBatchExecutor: Sendable {
       decidedOutcomes: decided,
       parentBatchID: parentBatchID,
       wasCancelled: wasCancelled,
-      dependencies: dependencies
+      dependencies: dependencies,
+      loggingFailureLatch: loggingFailureLatch
     )
   }
 
@@ -1755,7 +2095,8 @@ public enum FleetBatchExecutor: Sendable {
     decidedOutcomes: [FleetRowID: (status: BatchOutcomeStatus, reason: FleetBatchSkipReason)],
     parentBatchID: UUID,
     wasCancelled: Bool,
-    dependencies: FleetBatchDependencies
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch? = nil
   ) -> FleetBatchServerResult {
     let now = dependencies.nowProvider()
     var recordItems: [BatchOperationItem] = []
@@ -1790,6 +2131,7 @@ public enum FleetBatchExecutor: Sendable {
       try dependencies.logStore.recordIntent(record, now: now)
       persistedRecordID = record.id
     } catch {
+      loggingFailureLatch?.markFailed()
       persistedRecordID = nil
     }
 

@@ -68709,6 +68709,28 @@
         }
       }
     },
+    "Could not fetch live state for reconciliation: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not fetch live state for reconciliation: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo obtener el estado actual para reconciliar: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取当前状态以进行对账：%@"
+          }
+        }
+      }
+    },
     "\"%@\" is already saved as a preset for this server.": {
       "localizations": {
         "en": {

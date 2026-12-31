@@ -540,4 +540,197 @@ struct BatchOperationModelsAndStoreTests {
       #expect(perms == 0o600)
     #endif
   }
+
+  @Test("Reconcile requires inventoryCapturedAt strictly newer than operation items")
+  func reconcileRequiresPostOperationInventoryTimestamp() {
+    let profile = Self.makeProfile()
+    let baseTime = Date(timeIntervalSince1970: 1_750_000_000)
+    let opTime = baseTime.addingTimeInterval(10)
+    let laterItemTime = baseTime.addingTimeInterval(20)
+    let midSyncTime = baseTime.addingTimeInterval(15)
+    let freshSyncTime = baseTime.addingTimeInterval(25)
+
+    let removalRecord = BatchOperationRecord(
+      createdAt: opTime,
+      updatedAt: opTime,
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .removal,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .unknown,
+          failureCategory: nil,
+          updatedAt: opTime
+        )
+      ]
+    )
+    let staleTorrents: [TorrentID: Torrent] = [
+      TorrentID(Self.hashA): Self.makeTorrent(hash: Self.hashA, labels: [])
+    ]
+
+    // Strictly older snapshot must leave removal unknown without mutating metadata.
+    let staleReport = BatchOperationReconciler.reconcile(
+      record: removalRecord,
+      liveProfile: profile,
+      liveTorrentsByID: staleTorrents,
+      inventoryCapturedAt: baseTime,
+      now: freshSyncTime
+    )
+    #expect(!staleReport.hasChanges)
+    #expect(!staleReport.canOfferRetry)
+    #expect(staleReport.itemResults.first?.outcome == .unavailable)
+    #expect(staleReport.updatedRecord.items.first?.status == .unknown)
+    #expect(staleReport.updatedRecord.items.first?.failureCategory == nil)
+    #expect(staleReport.updatedRecord.items.first?.reconciledAt == nil)
+    #expect(staleReport.updatedRecord.items.first?.updatedAt == opTime)
+
+    // Equal-timestamp snapshot also fails closed.
+    let equalReport = BatchOperationReconciler.reconcile(
+      record: removalRecord,
+      liveProfile: profile,
+      liveTorrentsByID: staleTorrents,
+      inventoryCapturedAt: opTime,
+      now: freshSyncTime
+    )
+    #expect(!equalReport.hasChanges)
+    #expect(equalReport.itemResults.first?.outcome == .unavailable)
+    #expect(equalReport.updatedRecord.items.first?.status == .unknown)
+
+    // Strictly newer snapshot without the torrent confirms removal.
+    let confirmedRemoval = BatchOperationReconciler.reconcile(
+      record: removalRecord,
+      liveProfile: profile,
+      liveTorrentsByID: [:],
+      inventoryCapturedAt: freshSyncTime,
+      now: freshSyncTime
+    )
+    #expect(confirmedRemoval.hasChanges)
+    #expect(confirmedRemoval.itemResults.first?.outcome == .confirmedByLiveState)
+    #expect(confirmedRemoval.updatedRecord.items.first?.status == .confirmed)
+
+    // Lost add reply with known hash must not fail against an older empty cache.
+    let importRecord = BatchOperationRecord(
+      createdAt: opTime,
+      updatedAt: opTime,
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .importTorrent,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .unknown,
+          failureCategory: .timeout,
+          updatedAt: opTime
+        )
+      ]
+    )
+    let staleImport = BatchOperationReconciler.reconcile(
+      record: importRecord,
+      liveProfile: profile,
+      liveTorrentsByID: [:],
+      inventoryCapturedAt: baseTime,
+      now: freshSyncTime
+    )
+    #expect(!staleImport.hasChanges)
+    #expect(staleImport.itemResults.first?.outcome == .unavailable)
+    #expect(staleImport.updatedRecord.items.first?.status == .unknown)
+
+    let confirmedImport = BatchOperationReconciler.reconcile(
+      record: importRecord,
+      liveProfile: profile,
+      liveTorrentsByID: staleTorrents,
+      inventoryCapturedAt: freshSyncTime,
+      now: freshSyncTime
+    )
+    #expect(confirmedImport.hasChanges)
+    #expect(confirmedImport.itemResults.first?.outcome == .confirmedByLiveState)
+    #expect(confirmedImport.updatedRecord.items.first?.status == .confirmed)
+
+    // Per-item timestamp check: midSyncTime covers item1 (opTime) but not item2 (laterItemTime).
+    let mixedRecord = BatchOperationRecord(
+      createdAt: opTime,
+      updatedAt: laterItemTime,
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .removal,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .unknown,
+          failureCategory: .timeout,
+          updatedAt: opTime
+        ),
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashB),
+          status: .unknown,
+          failureCategory: .timeout,
+          updatedAt: laterItemTime
+        ),
+      ]
+    )
+    let mixedReport = BatchOperationReconciler.reconcile(
+      record: mixedRecord,
+      liveProfile: profile,
+      liveTorrentsByID: [TorrentID(Self.hashB): Self.makeTorrent(hash: Self.hashB, labels: [])],
+      inventoryCapturedAt: midSyncTime,
+      now: freshSyncTime
+    )
+    #expect(mixedReport.hasChanges)
+    #expect(!mixedReport.canOfferRetry)
+    #expect(mixedReport.updatedRecord.items[0].status == .confirmed)
+    #expect(mixedReport.updatedRecord.items[1].status == .unknown)
+    #expect(mixedReport.itemResults[1].outcome == .unavailable)
+    #expect(mixedReport.updatedRecord.items[1].reconciledAt == nil)
+    #expect(mixedReport.updatedRecord.items[1].updatedAt == laterItemTime)
+
+    // Requested item with nil failureCategory must remain completely untouched when live inventory
+    // is nil or stale.
+    let requestedRecord = BatchOperationRecord(
+      createdAt: opTime,
+      updatedAt: opTime,
+      serverID: profile.id,
+      serverEngine: profile.engine,
+      serverConnectionToken: profile.fleetConnectionToken,
+      kind: .removal,
+      items: [
+        BatchOperationItem(
+          torrentID: TorrentID(Self.hashA),
+          status: .requested,
+          failureCategory: nil,
+          updatedAt: opTime
+        )
+      ]
+    )
+    let nilInventoryReport = BatchOperationReconciler.reconcile(
+      record: requestedRecord,
+      liveProfile: profile,
+      liveTorrentsByID: nil,
+      inventoryCapturedAt: nil,
+      now: freshSyncTime
+    )
+    #expect(!nilInventoryReport.hasChanges)
+    #expect(nilInventoryReport.itemResults.first?.outcome == .unavailable)
+    #expect(nilInventoryReport.updatedRecord.items.first?.status == .requested)
+    #expect(nilInventoryReport.updatedRecord.items.first?.failureCategory == nil)
+    #expect(nilInventoryReport.updatedRecord.items.first?.reconciledAt == nil)
+    #expect(nilInventoryReport.updatedRecord.items.first?.updatedAt == opTime)
+
+    let staleRequestedReport = BatchOperationReconciler.reconcile(
+      record: requestedRecord,
+      liveProfile: profile,
+      liveTorrentsByID: staleTorrents,
+      inventoryCapturedAt: baseTime,
+      now: freshSyncTime
+    )
+    #expect(!staleRequestedReport.hasChanges)
+    #expect(staleRequestedReport.itemResults.first?.outcome == .unavailable)
+    #expect(staleRequestedReport.updatedRecord.items.first?.status == .requested)
+    #expect(staleRequestedReport.updatedRecord.items.first?.failureCategory == nil)
+    #expect(staleRequestedReport.updatedRecord.items.first?.reconciledAt == nil)
+    #expect(staleRequestedReport.updatedRecord.items.first?.updatedAt == opTime)
+  }
 }

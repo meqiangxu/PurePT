@@ -50,14 +50,15 @@ extension AppState {
     requestMainWindowFocus()
   }
 
-  func finishWatchFolderSheetAdd(for sourceURL: URL?, fromWatchFolder: Bool) {
+  @discardableResult
+  func finishWatchFolderSheetAdd(for sourceURL: URL?, fromWatchFolder: Bool) -> Task<Void, Never>? {
     guard fromWatchFolder,
       watchFolderSettings.moveToTrashAfterImport,
       let sourceURL
     else {
-      return
+      return nil
     }
-    Task { @MainActor [weak self] in
+    return Task { @MainActor [weak self] in
       await self?.moveWatchedTorrentToTrashOffMainActor(sourceURL)
     }
   }
