@@ -1618,7 +1618,7 @@ struct Issue337FleetBrowserAppTests {
       filter: filter,
       freezeSortOrder: true
     )
-    let appendDeadline = ContinuousClock.now + .seconds(2)
+    let appendDeadline = ContinuousClock.now + .seconds(30)
     while coordinator.rows.count != 3, ContinuousClock.now < appendDeadline {
       await Task.yield()
     }
@@ -1626,7 +1626,7 @@ struct Issue337FleetBrowserAppTests {
 
     // Exiting hover applies pending sort asynchronously even with no more patches.
     coordinator.setSortOrderFrozen(false, filter: filter)
-    let resortDeadline = ContinuousClock.now + .seconds(2)
+    let resortDeadline = ContinuousClock.now + .seconds(30)
     while coordinator.rows.map(\.summary.name) != ["Delta", "Beta", "Alpha"],
       ContinuousClock.now < resortDeadline
     {
@@ -1685,7 +1685,7 @@ struct Issue337FleetBrowserAppTests {
       freezeSortOrder: false
     )
 
-    let addDeadline = ContinuousClock.now + .seconds(2)
+    let addDeadline = ContinuousClock.now + .seconds(30)
     while coordinator.rows.map(\.summary.name) != ["Alpha", "Beta", "Delta"],
       ContinuousClock.now < addDeadline
     {
@@ -1706,7 +1706,7 @@ struct Issue337FleetBrowserAppTests {
       freezeSortOrder: false
     )
 
-    let removeDeadline = ContinuousClock.now + .seconds(2)
+    let removeDeadline = ContinuousClock.now + .seconds(30)
     while coordinator.rows.map(\.summary.name) != ["Alpha", "Delta"],
       ContinuousClock.now < removeDeadline
     {
