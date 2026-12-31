@@ -916,6 +916,247 @@ struct AppStateEndpointFailoverTests {
   }
 
   @Test(
+    "Recovery of selected endpoint clears pending confirmation and allows probing on next failure"
+  )
+  func recoveryClearsPendingConfirmationAndReprobesOnNextFailure() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-pending-recovery"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let expectedHash = String(repeating: "a", count: 40)
+    let wrongHash = String(repeating: "b", count: 40)
+    let lanUp = AppBoolState(true)
+
+    let transport = MockAppEndpointTransport { request in
+      let host = request.url?.host ?? ""
+      if host == "lan.example.local" {
+        if await lanUp.get() {
+          return appTransmissionStep(for: request, sessionID: "lan", hashes: [expectedHash])
+        }
+        return .failure(URLError(.cannotConnectToHost))
+      }
+      if host == "100.64.0.76" {
+        return appTransmissionStep(for: request, sessionID: "other", hashes: [wrongHash])
+      }
+      return .failure(URLError(.cannotFindHost))
+    }
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    appState.endpointFailoverSleepHandler = { _ in }
+
+    let alt = ServerEndpoint(
+      label: "Uncertain VPN",
+      host: "100.64.0.76",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profile = ServerProfile(
+      id: UUID(uuidString: "54000000-0000-0000-0000-000000000001") ?? UUID(),
+      name: "NAS",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [alt]
+    )
+    appState.profiles = [profile]
+    appState.selectedProfileID = profile.id
+
+    // Baseline connect on LAN.
+    #expect(
+      await appState.performRefresh(forceSessionFetch: true, forceFullSync: true, isManual: true)
+    )
+
+    // Failure -> pending confirmation on uncertain VPN.
+    await lanUp.set(false)
+    #expect(
+      !(await appState.performRefresh(
+        forceSessionFetch: true,
+        forceFullSync: true,
+        isManual: false
+      ))
+    )
+    let firstRequestID = try #require(appState.pendingEndpointConfirmation(for: profile.id)?.id)
+    let hitsAfterFirstFailure = await transport.recordedHosts().filter { $0 == "100.64.0.76" }.count
+    #expect(hitsAfterFirstFailure > 0)
+
+    // Repeated failure without recovery still suppresses duplicate probing and keeps first prompt.
+    #expect(
+      !(await appState.performRefresh(
+        forceSessionFetch: true,
+        forceFullSync: true,
+        isManual: false
+      ))
+    )
+    let hitsAfterRepeatedFailure =
+      await transport.recordedHosts().filter { $0 == "100.64.0.76" }.count
+    #expect(hitsAfterRepeatedFailure == hitsAfterFirstFailure)
+    #expect(appState.pendingEndpointConfirmation(for: profile.id)?.id == firstRequestID)
+
+    // Normal refresh succeeds on LAN -> obsolete pending confirmation expires.
+    await lanUp.set(true)
+    #expect(
+      await appState.performRefresh(
+        forceSessionFetch: false,
+        forceFullSync: false,
+        isManual: false
+      )
+    )
+    #expect(appState.connectionState.isConnected)
+    #expect(appState.pendingEndpointConfirmation(for: profile.id) == nil)
+
+    // Subsequent failure attempts a new probe and issues a fresh confirmation request.
+    await lanUp.set(false)
+    #expect(
+      !(await appState.performRefresh(
+        forceSessionFetch: false,
+        forceFullSync: false,
+        isManual: false
+      ))
+    )
+    let hitsAfterSecondFailure =
+      await transport.recordedHosts().filter { $0 == "100.64.0.76" }.count
+    #expect(hitsAfterSecondFailure > hitsAfterFirstFailure)
+    let secondRequestID = try #require(appState.pendingEndpointConfirmation(for: profile.id)?.id)
+    #expect(secondRequestID != firstRequestID)
+  }
+
+  @Test(
+    "Superseded recovery refresh does not clear newer, post-epoch, or other-profile confirmations"
+  )
+  func staleRecoveryDoesNotClearNewerOrOtherProfileConfirmation() async throws {
+    let (defaults, suiteName) = try TestUserDefaults.makeIsolated(
+      scope: "endpoint-pending-stale-recovery"
+    )
+    defer { TestUserDefaults.cleanup(defaults: defaults, suiteName: suiteName) }
+
+    let expectedHash = String(repeating: "c", count: 40)
+    let secondHash = String(repeating: "d", count: 40)
+    let useSecondHash = AppBoolState(false)
+    let transport = MockAppEndpointTransport { request in
+      if request.url?.host == "lan.example.local" {
+        let hash = await useSecondHash.get() ? secondHash : expectedHash
+        return appTransmissionStep(for: request, sessionID: "lan", hashes: [hash])
+      }
+      return .failure(URLError(.cannotConnectToHost))
+    }
+    let appState = AppState(
+      transport: transport,
+      userDefaults: defaults,
+      autoStartPolling: false
+    )
+    defer { appState.identitySampleBuildHookForTesting = nil }
+
+    let altA = ServerEndpoint(
+      label: "VPN A",
+      host: "100.64.0.61",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profileA = ServerProfile(
+      id: UUID(uuidString: "54000000-0000-0000-0000-000000000002") ?? UUID(),
+      name: "NAS A",
+      host: "lan.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [altA]
+    )
+    let altB = ServerEndpoint(
+      label: "VPN B",
+      host: "100.64.0.62",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      isApproved: true,
+      isEnabled: true
+    )
+    let profileB = ServerProfile(
+      id: UUID(uuidString: "54000000-0000-0000-0000-000000000003") ?? UUID(),
+      name: "NAS B",
+      host: "other.example.local",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: true,
+      alternativeEndpoints: [altB]
+    )
+    appState.profiles = [profileA, profileB]
+    appState.selectedProfileID = profileA.id
+
+    func makeRequest(
+      for profile: ServerProfile,
+      candidate: ServerEndpoint
+    ) -> ServerEndpointSwitchConfirmationRequest {
+      ServerEndpointSwitchConfirmationRequest(
+        profileID: profile.id,
+        fromEndpoint: profile.primaryEndpoint,
+        candidateEndpoint: candidate,
+        reason: "Review required",
+        candidateVersion: "4.0.6",
+        candidateTorrentCount: 1,
+        baselineTorrentCount: 1,
+        overlappingTorrentCount: 0,
+        isPTSafe: true,
+        candidateIdentity: ServerIdentitySnapshot(
+          engine: .transmission,
+          daemonVersion: "4.0.6",
+          downloadDir: "/downloads",
+          torrentCount: 1,
+          sampleInfoHashes: []
+        )
+      )
+    }
+
+    let c1 = makeRequest(for: profileA, candidate: altA)
+    let c2 = makeRequest(for: profileA, candidate: altA)
+    let otherConfirmation = makeRequest(for: profileB, candidate: altB)
+    appState.pendingEndpointConfirmations[profileA.id] = c1
+    appState.pendingEndpointConfirmations[profileB.id] = otherConfirmation
+
+    // Scenario 1: A newer confirmation replaces c1 while recovery refresh is awaiting identity.
+    let replaceBarrier = AppBarrier()
+    appState.identitySampleBuildHookForTesting = {
+      await replaceBarrier.arriveAndWaitUntilOpen()
+    }
+    let replacedRefreshTask = Task { @MainActor in
+      await appState.performRefresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
+    }
+    try await replaceBarrier.waitUntilEntered(timeout: .seconds(30))
+    appState.pendingEndpointConfirmations[profileA.id] = c2
+    await replaceBarrier.open()
+    #expect(await replacedRefreshTask.value)
+    #expect(appState.pendingEndpointConfirmation(for: profileA.id)?.id == c2.id)
+    #expect(appState.pendingEndpointConfirmation(for: profileB.id)?.id == otherConfirmation.id)
+
+    // Scenario 2: Connection epoch advances while recovery refresh is awaiting identity.
+    // Change the returned hash so identity sampling misses cache and enters epochBarrier.
+    await useSecondHash.set(true)
+    let epochBarrier = AppBarrier()
+    appState.identitySampleBuildHookForTesting = {
+      await epochBarrier.arriveAndWaitUntilOpen()
+    }
+    let staleEpochTask = Task { @MainActor in
+      await appState.performRefresh(forceSessionFetch: true, forceFullSync: true, isManual: false)
+    }
+    try await epochBarrier.waitUntilEntered(timeout: .seconds(30))
+    _ = appState.rpcExecutor.advanceConnectionEpoch()
+    await epochBarrier.open()
+    #expect(!(await staleEpochTask.value))
+    #expect(appState.pendingEndpointConfirmation(for: profileA.id)?.id == c2.id)
+    #expect(appState.pendingEndpointConfirmation(for: profileB.id)?.id == otherConfirmation.id)
+  }
+
+  @Test(
     "Revoking credentials, disabling, removing, or ABA toggling during backoff cancels failover"
   )
   func revokePermissionsDuringBackoffCancelsFailover() async throws {
