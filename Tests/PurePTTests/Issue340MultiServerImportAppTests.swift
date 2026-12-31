@@ -8,6 +8,7 @@ private actor MultiImportAppMockTransport: RPCTransport {
   struct AddRecord: Sendable {
     let host: String
     let paused: Bool
+    let labels: [String]
   }
 
   private(set) var addRecords: [AddRecord] = []
@@ -28,6 +29,7 @@ private actor MultiImportAppMockTransport: RPCTransport {
   func configure(
     host: String,
     downloadDir: String,
+    rpcVersion: Int = 17,
     dhtEnabled: Bool = false,
     shouldFailAdd: Bool = false,
     shouldFailTorrentGet: Bool = false,
@@ -42,8 +44,8 @@ private actor MultiImportAppMockTransport: RPCTransport {
       "alt-speed-down": 500,
       "alt-speed-up": 500,
       "download-dir": downloadDir,
-      "rpc-version": 17,
-      "version": "4.0.5",
+      "rpc-version": rpcVersion,
+      "version": rpcVersion >= 17 ? "4.0.5" : "2.94",
     ]
     if shouldFailAdd {
       failHosts.insert(host)
@@ -188,7 +190,13 @@ private actor MultiImportAppMockTransport: RPCTransport {
         return (Data(), response409)
       }
       await pauseAtAddGateIfNeeded(for: host)
-      addRecords.append(AddRecord(host: host, paused: args["paused"] as? Bool ?? false))
+      addRecords.append(
+        AddRecord(
+          host: host,
+          paused: args["paused"] as? Bool ?? false,
+          labels: args["labels"] as? [String] ?? []
+        )
+      )
       if failHosts.contains(host) {
         payload = ["result": "permission denied"]
       } else {
@@ -223,6 +231,10 @@ private actor MultiImportAppMockTransport: RPCTransport {
 
   func countAdds(for host: String) -> Int {
     addRecords.filter { $0.host == host }.count
+  }
+
+  func lastAddLabels(for host: String) -> [String]? {
+    addRecords.last { $0.host == host }?.labels
   }
 
   func totalAddRequests(for host: String) -> Int {
@@ -1206,6 +1218,79 @@ struct Issue340MultiServerImportAppTests {
       #expect(fieldsA["stopped"] == testCase.expectedFirst)
       #expect(fieldsB["stopped"] == "true")
     }
+  }
+
+  @MainActor
+  @Test("Multi-server review warns on RPC 15 dropped labels before adding to RPC 17 (#535)")
+  func mixedCapabilityLabelsWarningAppearsBeforeExecution() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue535-mixed-labels")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let transport = MultiImportAppMockTransport()
+    await transport.configure(host: "tx17.lan", downloadDir: "/volume1/tx17", rpcVersion: 17)
+    await transport.configure(host: "tx15.lan", downloadDir: "/volume1/tx15", rpcVersion: 15)
+
+    let tx17 = ServerProfile(id: UUID(), name: "TX 17", host: "tx17.lan", port: 9091)
+    let tx15 = ServerProfile(id: UUID(), name: "TX 15", host: "tx15.lan", port: 9091)
+
+    let appState = AppState(
+      profiles: [tx17, tx15],
+      selectedProfileID: tx17.id,
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: false,
+      batchOperationLogStore: InMemoryBatchOperationLogStore()
+    )
+    appState.connectionState = .connected
+    appState.sessionConfig = SessionConfig(
+      version: "4.0.5",
+      rpcVersion: 17,
+      downloadDir: "/volume1/tx17",
+      dhtEnabled: false,
+      pexEnabled: false,
+      lpdEnabled: false
+    )
+    appState.ptSafeModeEnabled = true
+
+    let source = try #require(
+      MultiServerImportSource.makeMagnet(
+        uri: "magnet:?xt=urn:btih:\(String(repeating: "a", count: 40))&dn=MixedLabels"
+      )
+    )
+    appState.openMultiServerImportReview(
+      source: source,
+      initialServerIDs: [tx17.id, tx15.id],
+      initialPaused: false,
+      initialLabels: ["PT", "4K"]
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    let plan = try #require(appState.multiServerImportPlan)
+    let v17Target = try #require(plan.targets.first { $0.serverID == tx17.id })
+    let v15Target = try #require(plan.targets.first { $0.serverID == tx15.id })
+
+    #expect(v17Target.supportsLabels == true)
+    #expect(v17Target.effectiveLabels == ["PT", "4K"])
+    #expect(v17Target.localizedLabelsSummary == "PT, 4K")
+    #expect(
+      !v17Target.warnings.contains {
+        if case .labelsUnsupported = $0 { return true }
+        return false
+      }
+    )
+
+    #expect(v15Target.supportsLabels == false)
+    #expect(v15Target.effectiveLabels.isEmpty)
+    #expect(v15Target.warnings.contains(.labelsUnsupported(requestedLabels: ["PT", "4K"])))
+    L10n.withLanguageMode(.english) {
+      #expect(v15Target.localizedLabelsSummary == "Unsupported")
+    }
+
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(result.totalCounts.failed == 0)
+    #expect(await transport.lastAddLabels(for: "tx17.lan") == ["PT", "4K"])
+    #expect(await transport.lastAddLabels(for: "tx15.lan") == [])
   }
 
   @MainActor

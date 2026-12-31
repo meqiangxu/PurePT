@@ -339,6 +339,8 @@ public enum MultiServerImportWarning: Equatable, Hashable, Sendable {
   case conflictingTrackerProfiles(profileNames: [String])
   /// Requested category cannot be applied because this server lacks category support.
   case categoryUnsupported(requestedCategory: String)
+  /// Requested labels cannot be applied because this server lacks label support.
+  case labelsUnsupported(requestedLabels: [String])
   /// PT Safe Mode detected unsafe discovery protocols on this server.
   case ptSafeModeUnsafe(unsafeProtocols: [String])
   /// PT Safe Mode state could not be verified on this server.
@@ -371,8 +373,8 @@ public enum MultiServerImportWarning: Equatable, Hashable, Sendable {
       return isPrivate ? .warning : .info
     case .magnetMetadataMissing:
       return .info
-    case .trackerProfileServerMismatch, .categoryUnsupported, .insufficientDiskSpace,
-      .unreadableTrackerProfiles:
+    case .trackerProfileServerMismatch, .categoryUnsupported, .labelsUnsupported,
+      .insufficientDiskSpace, .unreadableTrackerProfiles:
       return .warning
     case .suspectedSameServer, .knownSharedPath, .uncertainSharedPath,
       .trackerProfileOnHold, .conflictingTrackerProfiles, .targetIdentityUncertain,
@@ -474,6 +476,12 @@ public enum MultiServerImportWarning: Equatable, Hashable, Sendable {
       return L10n.format(
         "Category \"%@\" is not supported by this server and will be omitted.",
         SensitiveTextRedactor.redactSensitiveText(category)
+      )
+    case .labelsUnsupported(let requestedLabels):
+      let redacted = requestedLabels.map(SensitiveTextRedactor.redactSensitiveText)
+      return L10n.format(
+        "Labels (%@) are not supported by this server and will be omitted.",
+        redacted.joined(separator: ", ")
       )
     case .ptSafeModeUnsafe(let protocols):
       if protocols.isEmpty {
@@ -894,6 +902,20 @@ public struct MultiServerImportTargetReview: Identifiable, Equatable, Sendable {
       return SensitiveTextRedactor.redactSensitiveText(targetPath)
     }
     return L10n.string("Server default (unknown)")
+  }
+
+  /// Localized summary of effective labels for this target server.
+  public var localizedLabelsSummary: String {
+    if !supportsLabels {
+      return L10n.string("Unsupported")
+    }
+    if effectiveLabels.isEmpty {
+      return L10n.string("None")
+    }
+    return
+      effectiveLabels
+      .map(SensitiveTextRedactor.redactSensitiveText)
+      .joined(separator: ", ")
   }
 
   /// Creates a per-server import review entry.

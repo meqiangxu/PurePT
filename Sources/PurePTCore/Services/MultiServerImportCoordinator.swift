@@ -560,12 +560,10 @@ public enum MultiServerImportCoordinator: Sendable {
         defaultCategory: config.defaultCategory
       )
       let effectiveCategory = supportsCategories ? (plan?.category ?? requestedCategory) : nil
-      let effectiveLabels =
-        probe.supportsLabels
-        ? TorrentLabelUtility.normalizeList(
-          draft.labelsOverride ?? plan?.labels ?? config.defaultLabels
-        )
-        : []
+      let requestedLabels = TorrentLabelUtility.normalizeList(
+        draft.labelsOverride ?? plan?.labels ?? decision?.hold?.labels ?? config.defaultLabels
+      )
+      let effectiveLabels = probe.supportsLabels ? requestedLabels : []
 
       let ptSafeStatus: MultiServerImportPTSafeStatus
       if probe.isPTSafe == true {
@@ -657,6 +655,9 @@ public enum MultiServerImportCoordinator: Sendable {
       }
       if let requestedCategory, !supportsCategories {
         warnings.append(.categoryUnsupported(requestedCategory: requestedCategory))
+      }
+      if !requestedLabels.isEmpty && !probe.supportsLabels {
+        warnings.append(.labelsUnsupported(requestedLabels: requestedLabels))
       }
       if let matchedTrackerProfile,
         let configuredTrackerServer,
@@ -1353,7 +1354,9 @@ public enum MultiServerImportCoordinator: Sendable {
       )
     }
 
-    let supportsLabels = verifiedSession?.supportsLabels ?? target.supportsLabels
+    let supportsLabels =
+      live.profile.engine != .transmission
+      || (verifiedSession?.supportsLabels ?? target.supportsLabels)
     let supportsLabelsOnAdd = verifiedSession?.supportsLabelsOnAdd ?? true
     let normalizedLabels = supportsLabels ? target.effectiveLabels : []
     let addLabels = supportsLabelsOnAdd ? normalizedLabels : []
@@ -1633,6 +1636,26 @@ public enum MultiServerImportCoordinator: Sendable {
           "Added to %@, but failed to assign labels: %@",
           live.profile.name,
           SensitiveTextRedactor.redactSensitiveText(rawDetail)
+        )
+      }
+    } else if !supportsLabels && !target.effectiveLabels.isEmpty {
+      let redactedLabels = target.effectiveLabels
+        .map(SensitiveTextRedactor.redactSensitiveText)
+        .joined(separator: ", ")
+      if let rpcVersion = verifiedSession?.rpcVersion, rpcVersion > 0 {
+        message = L10n.format(
+          "Added %@ to %@, but labels were skipped (RPC v%lld; requires RPC v16+): %@",
+          source.redactedDisplayName,
+          live.profile.name,
+          rpcVersion,
+          redactedLabels
+        )
+      } else {
+        message = L10n.format(
+          "Added %@ to %@, but labels were skipped (requires RPC v16+): %@",
+          source.redactedDisplayName,
+          live.profile.name,
+          redactedLabels
         )
       }
     }

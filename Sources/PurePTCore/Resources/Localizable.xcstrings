@@ -71898,6 +71898,28 @@
           }
         }
       }
+    },
+    "Labels (%@) are not supported by this server and will be omitted.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Labels (%@) are not supported by this server and will be omitted."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las etiquetas (%@) no son compatibles con este servidor y se omitirán."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此服务器不支持标签（%@），将予以忽略。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
