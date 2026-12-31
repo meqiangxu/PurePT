@@ -45,7 +45,8 @@ extension AppState {
 
   /// Saves only confirmed rows from an offline connection list preview without side effects.
   ///
-  /// Keeps `selectedProfileID`, monitoring flags, automation settings, and daemon state unchanged.
+  /// Keeps `selectedProfileID`, monitoring flags, automation settings, and daemon state unchanged,
+  /// and reconciles `FleetMonitor` after committed alias updates so active monitoring continues.
   @discardableResult
   func importConnectionList(
     preview: ServerConnectionImportPreview,
@@ -68,6 +69,7 @@ extension AppState {
     var results: [ServerConnectionImportRowResult] = []
     results.reserveCapacity(preview.rows.count)
     var savedKeysInBatch: Set<String> = []
+    var didSaveAlias = false
 
     for row in preview.rows {
       if case .invalid = row.classification {
@@ -189,6 +191,7 @@ extension AppState {
         )
         if case .savedAlias = outcome {
           savedKeysInBatch.insert(batchKey)
+          didSaveAlias = true
         }
         results.append(
           ServerConnectionImportRowResult(
@@ -199,6 +202,10 @@ extension AppState {
           )
         )
       }
+    }
+
+    if didSaveAlias {
+      reconcileFleetMonitor()
     }
 
     return ServerConnectionImportResult(rows: results)

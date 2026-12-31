@@ -661,4 +661,380 @@ struct AppStateConnectionImportTests {
     )
     #expect(transport.requestCount == 0)
   }
+
+  @Test("Importing unapproved alias keeps running background FleetMonitor live on existing address")
+  func importingAliasReconcilesRunningBackgroundFleetMonitor() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "connection-import-live-monitor")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "purept-connection-import-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let selectedProfile = ServerProfile(
+      name: "Selected A",
+      host: "selected-a.example.com",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "admin",
+      password: "secret-a",
+      fleetMonitoringEnabled: true,
+      engine: .transmission
+    )
+    let backgroundProfile = ServerProfile(
+      name: "Background B",
+      host: "existing-b.example.com",
+      port: 9091,
+      rpcPath: "/transmission/rpc",
+      useHTTPS: false,
+      username: "admin",
+      password: "secret-b",
+      fleetMonitoringEnabled: true,
+      engine: .transmission
+    )
+
+    let credentials = SelectiveCredentialStore()
+    credentials.storedPasswords[selectedProfile.id] = "secret-a"
+    credentials.storedPasswords[backgroundProfile.id] = "secret-b"
+    let store = PurePTStore(userDefaults: isolated.defaults, credentialStore: credentials)
+    try store.saveProfiles([selectedProfile, backgroundProfile])
+    isolated.defaults.set(selectedProfile.id.uuidString, forKey: "PurePT.selectedProfileID")
+
+    let transport = AliasMonitoringTransport(
+      initialDownloadSpeed: 1024,
+      initialTorrentCount: 2
+    )
+    let sleepGate = ImportFleetSleepGate()
+    let fleetMonitor = FleetMonitor(
+      transport: transport,
+      requestTimeout: 15.0,
+      sleepHandler: { _ in try await sleepGate.sleep() }
+    )
+    let appState = AppState(
+      transport: transport,
+      userDefaults: isolated.defaults,
+      autoStartPolling: true,
+      notificationDeliverer: NoopNotificationDeliverer(),
+      dockTileUpdater: NoopDockTileUpdater(),
+      credentialStore: credentials,
+      rssCredentialStore: InMemoryCredentialStore(),
+      rssFileURL: tempDir.appendingPathComponent("rss-feeds-v1.json"),
+      pushSecretStore: InMemoryCredentialStore(),
+      launchAtLoginService: NoopLaunchAtLoginService(),
+      appearanceApplier: NoopAppearanceApplier(),
+      languageApplier: NoopLanguageApplier(),
+      inAppUpdater: ImportTestUpdater(),
+      clipboardWriter: NoopClipboardWriter(),
+      externalURLOpener: NoopExternalURLOpener(),
+      transferHistoryStore: InMemoryTransferHistoryStore(),
+      widgetSnapshotStore: WidgetSnapshotStore(
+        fileURL: tempDir.appendingPathComponent("widget-snapshot.json")
+      ),
+      widgetCenterReloader: NoopWidgetCenterReloader(),
+      fleetMonitor: fleetMonitor
+    )
+    defer { appState.stopPolling() }
+
+    // Wait for initial automatic poll on Background B and confirm monitor is live.
+    let initialLive = await waitUntil(timeout: .seconds(30)) {
+      guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
+        return false
+      }
+      return snapshot.isConnected
+        && snapshot.downloadSpeed == 1024
+        && snapshot.totalTorrentCount == 2
+    }
+    #expect(initialLive)
+    try await sleepGate.waitForSleepCount(atLeast: 1)
+
+    let previousToken = backgroundProfile.fleetConnectionToken
+    let previousGeneration = appState.fleetConnectionGeneration(for: backgroundProfile.id)
+    let initialSelectedID = appState.selectedProfileID
+    let initialAutomation = appState.backgroundAutomationEnabled
+    let requestsBeforeImport = await transport.requestCount(for: "existing-b.example.com")
+
+    // Change telemetry returned by the existing address so we prove fresh post-import data.
+    await transport.setTelemetry(downloadSpeed: 4096, torrentCount: 5)
+    let sleepCountBeforeImport = await sleepGate.currentSleepCount()
+
+    let aliasJSON = """
+      {
+        "schemaVersion": 1,
+        "connections": [
+          {
+            "engine": "transmission",
+            "name": "Unapproved Alias",
+            "endpoint": "http://alias-b.example.com:9091/transmission/rpc"
+          }
+        ]
+      }
+      """
+    let preview = ServerConnectionListImporter.preview(
+      jsonText: aliasJSON,
+      existingProfiles: appState.profiles
+    )
+    let importResult = appState.importConnectionList(
+      preview: preview,
+      decisions: [
+        0: ServerConnectionRowDecision(action: .addAsAlias(targetProfileID: backgroundProfile.id))
+      ]
+    )
+
+    #expect(importResult.savedAliasCount == 1)
+    #expect(appState.selectedProfileID == initialSelectedID)
+    #expect(appState.backgroundAutomationEnabled == initialAutomation)
+
+    guard let updatedB = appState.profiles.first(where: { $0.id == backgroundProfile.id }) else {
+      Issue.record("Expected background profile to remain present after alias import.")
+      return
+    }
+    #expect(updatedB.fleetMonitoringEnabled == true)
+    #expect(updatedB.activeEndpointID == nil)
+    #expect(updatedB.alternativeEndpoints.count == 1)
+    #expect(updatedB.alternativeEndpoints[0].isApproved == false)
+    #expect(updatedB.alternativeEndpoints[0].allowStoredCredentials == false)
+    #expect(updatedB.fleetConnectionToken != previousToken)
+    #expect(appState.fleetConnectionGeneration(for: backgroundProfile.id) > previousGeneration)
+
+    // Verify reconciled monitoring starts immediately and delivers fresh telemetry without waking
+    // the superseded pre-import loop.
+    let recovered = await waitUntil(timeout: .seconds(30)) {
+      guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
+        return false
+      }
+      return snapshot.isConnected
+        && snapshot.downloadSpeed == 4096
+        && snapshot.totalTorrentCount == 5
+        && snapshot.displayAddress == backgroundProfile.primaryEndpoint.displayAddress
+    }
+    #expect(recovered)
+    #expect(await transport.requestCount(for: "existing-b.example.com") > requestsBeforeImport)
+    #expect(await transport.requestCount(for: "alias-b.example.com") == 0)
+
+    // Advance one more scheduled automatic poll cycle and verify continued live updates.
+    try await sleepGate.waitForSleepCount(atLeast: sleepCountBeforeImport + 1)
+    let requestsBeforeNextTick = await transport.requestCount(for: "existing-b.example.com")
+    await transport.setTelemetry(downloadSpeed: 8192, torrentCount: 7)
+    await sleepGate.releaseAll()
+
+    let nextPollLive = await waitUntil(timeout: .seconds(30)) {
+      guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
+        return false
+      }
+      return snapshot.isConnected
+        && snapshot.downloadSpeed == 8192
+        && snapshot.totalTorrentCount == 7
+        && snapshot.displayAddress == backgroundProfile.primaryEndpoint.displayAddress
+    }
+    #expect(nextPollLive)
+    #expect(await transport.requestCount(for: "existing-b.example.com") > requestsBeforeNextTick)
+    #expect(await transport.requestCount(for: "alias-b.example.com") == 0)
+  }
+}
+
+@MainActor
+private func waitUntil(
+  timeout: Duration,
+  condition: @MainActor () -> Bool
+) async -> Bool {
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: timeout)
+  while clock.now < deadline {
+    if condition() {
+      return true
+    }
+    try? await Task.sleep(for: .milliseconds(10))
+  }
+  return condition()
+}
+
+private actor AliasMonitoringTransport: RPCTransport {
+  private var downloadSpeed: Int
+  private var torrentCount: Int
+  private var requestCountsByHost: [String: Int] = [:]
+
+  init(initialDownloadSpeed: Int, initialTorrentCount: Int) {
+    self.downloadSpeed = initialDownloadSpeed
+    self.torrentCount = initialTorrentCount
+  }
+
+  func setTelemetry(downloadSpeed: Int, torrentCount: Int) {
+    self.downloadSpeed = downloadSpeed
+    self.torrentCount = torrentCount
+  }
+
+  func requestCount(for host: String) -> Int {
+    requestCountsByHost[host] ?? 0
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let host = request.url?.host ?? ""
+    requestCountsByHost[host, default: 0] += 1
+
+    guard let url = request.url,
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["Content-Type": "application/json"]
+      )
+    else {
+      throw URLError(.badURL)
+    }
+
+    let method: String?
+    if let body = request.httpBody,
+      let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    {
+      method = json["method"] as? String
+    } else {
+      method = nil
+    }
+
+    let payload: [String: Any]
+    switch method {
+    case "session-get":
+      payload = [
+        "result": "success",
+        "arguments": [
+          "version": "4.0.6",
+          "rpc-version": 17,
+          "download-dir": "/volume1/Media",
+          "dht-enabled": false,
+          "pex-enabled": false,
+          "lpd-enabled": false,
+        ],
+      ]
+    case "session-stats":
+      payload = [
+        "result": "success",
+        "arguments": [
+          "torrentCount": torrentCount,
+          "activeTorrentCount": torrentCount,
+          "pausedTorrentCount": 0,
+          "downloadSpeed": downloadSpeed,
+          "uploadSpeed": 0,
+        ],
+      ]
+    default:
+      payload = ["result": "success", "arguments": ["torrents": []]]
+    }
+
+    let data = try JSONSerialization.data(withJSONObject: payload)
+    return (data, response)
+  }
+}
+
+@MainActor
+private final class ImportTestUpdater: InAppUpdating {
+  let isActive = true
+  let canCheckForUpdates = true
+  var automaticallyChecksForUpdates = false
+  var updateCheckInterval: TimeInterval = 0
+  var lastUpdateCheckDate: Date?
+  var onStateChange: (@MainActor () -> Void)?
+  func startIfNeeded() -> Bool { true }
+  func checkForUpdates() {}
+  func checkForUpdatesInBackground() {}
+}
+
+private actor ImportFleetSleepGate {
+  private struct ThresholdWaiter {
+    let target: Int
+    let continuation: CheckedContinuation<Void, Never>
+  }
+
+  private var sleepCount = 0
+  private var sleepWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+  private var countWaiters: [UUID: ThresholdWaiter] = [:]
+
+  func currentSleepCount() -> Int {
+    sleepCount
+  }
+
+  func sleep() async throws {
+    let sleeperID = UUID()
+    try Task.checkCancellation()
+    await withTaskCancellationHandler {
+      await self.parkSleeper(id: sleeperID)
+    } onCancel: {
+      Task { await self.cancelSleeper(id: sleeperID) }
+    }
+    try Task.checkCancellation()
+  }
+
+  func releaseAll() {
+    let waiters = Array(sleepWaiters.values)
+    sleepWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume()
+    }
+  }
+
+  func waitForSleepCount(atLeast target: Int, timeout: Duration = .seconds(30)) async throws {
+    if sleepCount >= target {
+      return
+    }
+    let waiterID = UUID()
+    let reached = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        await self.registerCountWaiter(id: waiterID, target: target)
+        return true
+      }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return false
+      }
+      let first = await group.next() ?? false
+      group.cancelAll()
+      self.cancelCountWaiter(id: waiterID)
+      return first
+    }
+    if !reached {
+      throw URLError(.timedOut)
+    }
+  }
+
+  private func parkSleeper(id: UUID) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      if Task.isCancelled {
+        continuation.resume()
+      } else {
+        sleepWaiters[id] = continuation
+        sleepCount += 1
+        notifyCountWaiters()
+      }
+    }
+  }
+
+  private func cancelSleeper(id: UUID) {
+    sleepWaiters.removeValue(forKey: id)?.resume()
+  }
+
+  private func registerCountWaiter(id: UUID, target: Int) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      if sleepCount >= target || Task.isCancelled {
+        continuation.resume()
+      } else {
+        countWaiters[id] = ThresholdWaiter(target: target, continuation: continuation)
+      }
+    }
+  }
+
+  private func cancelCountWaiter(id: UUID) {
+    countWaiters.removeValue(forKey: id)?.continuation.resume()
+  }
+
+  private func notifyCountWaiters() {
+    let readyIDs = countWaiters.compactMap { id, waiter in
+      sleepCount >= waiter.target ? id : nil
+    }
+    for id in readyIDs {
+      countWaiters.removeValue(forKey: id)?.continuation.resume()
+    }
+  }
 }
