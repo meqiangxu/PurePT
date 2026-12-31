@@ -1203,6 +1203,8 @@ final class AppState {
   @ObservationIgnored var pendingForceFullSync: Bool = false
   @ObservationIgnored var pendingForceSessionFetch: Bool = false
   @ObservationIgnored var beforeRefreshSessionStateForTesting: (@MainActor () async -> Void)?
+  @ObservationIgnored
+  var endpointSafetyRetrySleepHandlerForTesting: (@Sendable (TimeInterval) async throws -> Void)?
   @ObservationIgnored var activeQBitSyncCount: Int = 0
   @ObservationIgnored var lastSuccessfulSyncAt: Date?
   @ObservationIgnored var lastSyncedSessionState: BackendSessionSyncState?

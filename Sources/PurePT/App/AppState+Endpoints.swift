@@ -600,6 +600,107 @@ extension AppState {
     }
   }
 
+  enum EndpointSafetyVerificationResult {
+    case verified
+    case retryLater(TimeInterval)
+    case stop
+    case cancelled
+  }
+
+  func endpointSafetyStopMessageIfBlocked(for profileID: UUID) -> String? {
+    if restoreSafetyHold.isProfileHeld(profileID) {
+      return L10n.string("Paused after restore. Review connection settings before reconnecting.")
+    }
+    if let failure = serverCredentialFailures[profileID] {
+      return failure.redactedMessage
+    }
+    return nil
+  }
+
+  func applyEndpointSafetyStop(redactedMessage: String) {
+    sessionConfig = nil
+    pollingBackoff.reset()
+    currentBackoffDelay = nil
+    connectionState = .disconnected(redactedMessage)
+    syncDockTile()
+    publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: redactedMessage)
+  }
+
+  /// Verifies PT Safe Mode after an endpoint switch, requesting bounded retry on transport errors.
+  func verifyPTSafeModeForEndpointSwitch(
+    activeID: UUID,
+    epoch: Int,
+    allowRetry: Bool
+  ) async -> EndpointSafetyVerificationResult {
+    guard !Task.isCancelled, epoch == connectionEpoch, selectedProfileID == activeID else {
+      return .cancelled
+    }
+    if let blocked = endpointSafetyStopMessageIfBlocked(for: activeID) {
+      applyEndpointSafetyStop(redactedMessage: blocked)
+      return .stop
+    }
+    let errorBox = NetworkErrorObservation.Box()
+    do {
+      let verifiedSession = try await NetworkErrorObservation.$current.withValue(errorBox) {
+        try await withBoundClient(for: epoch) { boundClient in
+          try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: boundClient)
+        }
+      }
+      guard !Task.isCancelled, epoch == connectionEpoch, selectedProfileID == activeID else {
+        return .cancelled
+      }
+      if let blocked = endpointSafetyStopMessageIfBlocked(for: activeID) {
+        applyEndpointSafetyStop(redactedMessage: blocked)
+        return .stop
+      }
+      sessionConfigGeneration += 1
+      sessionConfig = verifiedSession
+      return .verified
+    } catch {
+      guard !Task.isCancelled, epoch == connectionEpoch, selectedProfileID == activeID else {
+        return .cancelled
+      }
+      if Self.isCancellationError(error) {
+        return .cancelled
+      }
+      if let rpcError = error as? TransmissionRPCError, rpcError == .profileChanged {
+        return .cancelled
+      }
+      recordRPCError(error)
+      if lastRPCErrorCategory == .networkError, let rawCode = errorBox.lastURLErrorCode {
+        let codeCategory = DiagnosticErrorCategory.classify(
+          URLError(URLError.Code(rawValue: rawCode))
+        )
+        if codeCategory != .networkError && codeCategory != .unknown {
+          lastRPCErrorCategory = codeCategory
+        }
+      }
+      let rawMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      let redacted = SensitiveTextRedactor.redactSensitiveText(rawMessage)
+      let blocked = endpointSafetyStopMessageIfBlocked(for: activeID)
+      let failureKind = EndpointFailureClassification.classify(
+        error: error,
+        observedURLErrorCode: errorBox.lastURLErrorCode
+      )
+      guard allowRetry,
+        failureKind == .transportFailure,
+        isPollingDesired,
+        blocked == nil
+      else {
+        applyEndpointSafetyStop(redactedMessage: blocked ?? redacted)
+        return .stop
+      }
+      sessionConfig = nil
+      connectionState = .disconnected(redacted)
+      syncDockTile()
+      publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: redacted)
+      pollingBackoff.recordFailure()
+      let retryDelay = pollingBackoff.nextDelay(baseInterval: pollingInterval)
+      currentBackoffDelay = retryDelay
+      return .retryLater(retryDelay)
+    }
+  }
+
   /// Switches the selected profile's active endpoint while keeping history, notifications, and
   /// Fleet identity continuous.
   ///
@@ -685,26 +786,44 @@ extension AppState {
       guard !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
       // Re-verify PT Safe Mode before any writes or pending auto-adds are permitted.
       if ptSafeRequired {
-        do {
-          let verifiedSession = try await self.withBoundClient(for: nextEpoch) { boundClient in
-            try await DaemonSafetyOperations.verifyOrEnforcePTSafeMode(using: boundClient)
+        let verification = await self.verifyPTSafeModeForEndpointSwitch(
+          activeID: activeID,
+          epoch: nextEpoch,
+          allowRetry: shouldRestartPolling
+        )
+        switch verification {
+        case .verified:
+          break
+        case .retryLater(let delay):
+          guard !Task.isCancelled,
+            nextEpoch == self.connectionEpoch,
+            self.selectedProfileID == activeID,
+            self.isPollingDesired
+          else {
+            return
           }
-          guard !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
-          self.sessionConfig = verifiedSession
-        } catch {
-          guard !Task.isCancelled, nextEpoch == self.connectionEpoch else { return }
-          let rawMessage =
-            (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-          let redacted = SensitiveTextRedactor.redactSensitiveText(rawMessage)
-          self.sessionConfig = nil
-          self.connectionState = .disconnected(redacted)
-          self.syncDockTile()
-          self.publishWidgetSnapshotIfNeeded(forceImmediate: true, connectionError: redacted)
+          self.profileSwitchTask = nil
+          self.startPolling(
+            initialManualRefresh: false,
+            initialDelay: delay,
+            requirePTSafeVerificationBeforeRefresh: true
+          )
+          return
+        case .stop, .cancelled:
           return
         }
       }
-      if self.selectedProfileID == activeID {
+      if self.selectedProfileID == activeID,
+        !Task.isCancelled,
+        nextEpoch == self.connectionEpoch
+      {
         if shouldRestartPolling {
+          guard self.isPollingDesired,
+            !self.restoreSafetyHold.isProfileHeld(activeID),
+            self.serverCredentialFailures[activeID] == nil
+          else {
+            return
+          }
           self.profileSwitchTask = nil
           self.startPolling(initialManualRefresh: false)
         } else {
