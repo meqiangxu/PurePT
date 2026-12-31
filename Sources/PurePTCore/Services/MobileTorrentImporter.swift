@@ -1772,6 +1772,10 @@ public final class MobileTorrentImportCoordinator {
     state = .preview(preview.withLabels(rawLabels))
   }
 
+  func setLastError(_ error: MobileImportValidationError?) {
+    lastError = error
+  }
+
   /// Submits the active preview while guarding against duplicate in-flight submissions.
   @discardableResult
   public func submit(profile: ServerProfile) async -> MobileImportSubmissionOutcome? {
