@@ -569,7 +569,7 @@ public enum FleetBatchExecutor: Sendable {
             torrentID: item.torrentID,
             fallbackExpectedName: nil,
             displayName: displayName,
-            observedStatus: liveTorrent?.status,
+            observedStatus: liveTorrent.flatMap { $0.telemetry.status ? $0.status : nil },
             observedHitAndRunState: nil,
             observedAvailability: context.availability
           )
@@ -2319,16 +2319,24 @@ public enum FleetBatchExecutor: Sendable {
       let live = pair.torrent
       switch action {
       case .pause:
+        guard live.telemetry.status else {
+          decided[pair.item.id] = (.skipped, .unverifiedTarget)
+          continue
+        }
         if live.status.isPaused {
           decided[pair.item.id] = (.skipped, .alreadyInDesiredState)
           continue
         }
         if config.hitAndRunPolicy.isEnabled {
-          if config.trackerProfilesUnreadable && hasActiveTrackerOverrides
-            && (live.allTrackerHosts.isEmpty
-              || !live.hasTrackerStatsTelemetry
-              || config.hitAndRunPolicy.matchedOverride(for: live.allTrackerHosts) == nil)
-          {
+          guard
+            hasSufficientHitAndRunEvidence(
+              for: live,
+              policy: config.hitAndRunPolicy,
+              trackerProfiles: config.trackerProfiles,
+              trackerProfilesUnreadable: config.trackerProfilesUnreadable,
+              hasActiveTrackerOverrides: hasActiveTrackerOverrides
+            )
+          else {
             decided[pair.item.id] = (.skipped, .hitAndRunUnverified)
             continue
           }
@@ -2347,6 +2355,10 @@ public enum FleetBatchExecutor: Sendable {
         readyItems.append(pair.item)
 
       case .resume:
+        guard live.telemetry.status else {
+          decided[pair.item.id] = (.skipped, .unverifiedTarget)
+          continue
+        }
         if !live.status.isPaused {
           decided[pair.item.id] = (.skipped, .alreadyInDesiredState)
           continue
@@ -2354,6 +2366,10 @@ public enum FleetBatchExecutor: Sendable {
         readyItems.append(pair.item)
 
       case .verify:
+        guard live.telemetry.status else {
+          decided[pair.item.id] = (.skipped, .unverifiedTarget)
+          continue
+        }
         if live.status == .check || live.status == .checkWait {
           decided[pair.item.id] = (.skipped, .alreadyInDesiredState)
           continue
@@ -2372,6 +2388,53 @@ public enum FleetBatchExecutor: Sendable {
       wasCancelled: false,
       shouldStopServer: false
     )
+  }
+
+  private static func hasSufficientHitAndRunEvidence(
+    for live: Torrent,
+    policy: HitAndRunPolicy,
+    trackerProfiles: [TrackerProfile],
+    trackerProfilesUnreadable: Bool,
+    hasActiveTrackerOverrides: Bool
+  ) -> Bool {
+    if hasActiveTrackerOverrides {
+      guard live.hasTrackerStatsTelemetry,
+        live.trackerStats.allSatisfy(DaemonSafetyOperations.hasTrackerHost)
+      else {
+        return false
+      }
+      if trackerProfilesUnreadable
+        && (live.allTrackerHosts.isEmpty
+          || policy.matchedOverride(for: live.allTrackerHosts) == nil)
+      {
+        return false
+      }
+    }
+
+    let rules = policy.applicableRules(for: live, trackerProfiles: trackerProfiles)
+    guard !rules.isEmpty else { return true }
+
+    guard live.telemetry.completion, live.telemetry.progress else {
+      return false
+    }
+    if live.sizeWhenDone == 0 && live.totalSize == 0
+      && (live.status.isSeedingGroup || live.doneDate > 0 || live.percentDone > 0)
+    {
+      return false
+    }
+    guard live.isCompleted else {
+      return true
+    }
+
+    let needsDuration = rules.contains { ($0.effectiveMinimumSeedSeconds ?? 0) > 0 }
+    if needsDuration && !live.telemetry.seedingTime {
+      return false
+    }
+    let needsRatio = rules.contains { $0.effectiveTargetRatio != nil }
+    if needsRatio && !live.telemetry.ratio {
+      return false
+    }
+    return true
   }
 
   private static func verifyPTSafeModeForDispatch(

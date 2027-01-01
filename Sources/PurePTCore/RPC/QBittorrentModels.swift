@@ -311,7 +311,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.size = patch.size
     self.totalSize = patch.totalSize ?? patch.size ?? 0
     self.amountLeft = patch.amountLeft ?? 0
-    self.hasAmountLeft = patch.amountLeft != nil
+    self.hasAmountLeft = patch.amountLeft.map { $0 >= 0 } ?? false
     self.dlspeed = patch.dlspeed
     self.upspeed = patch.upspeed
     self.ratio = patch.ratio
@@ -360,7 +360,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let totalSize = patch.totalSize { self.totalSize = totalSize }
     if let amountLeft = patch.amountLeft {
       self.amountLeft = amountLeft
-      self.hasAmountLeft = true
+      self.hasAmountLeft = amountLeft >= 0
     }
     if let dlspeed = patch.dlspeed { self.dlspeed = dlspeed }
     if let upspeed = patch.upspeed { self.upspeed = upspeed }
@@ -538,7 +538,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
     let resolvedPieceCount = max(0, properties?.piecesNum ?? 0)
     let resolvedPieceSize = max(0, properties?.pieceSize ?? 0)
     let resolvedDownloadDir = !savePath.isEmpty ? savePath : (properties?.savePath ?? "")
-    let resolvedRecheck: Double = mappedStatus == .check ? (progress ?? 0) : 0
+    let validProgress = progress.flatMap { $0.isFinite ? $0 : nil }
+    let resolvedRecheck: Double = mappedStatus == .check ? (validProgress ?? 0) : 0
 
     let downloadingSeconds = max(0, timeActive - (seedingTime ?? 0))
     let clampedDoneDate = completionOn > 0 ? completionOn : 0
@@ -550,7 +551,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
       transmissionID: nil,
       name: name ?? "Untitled Torrent",
       status: mappedStatus,
-      percentDone: progress ?? 0,
+      percentDone: validProgress ?? 0,
       totalSize: clampedTotalSize,
       leftUntilDone: max(0, amountLeft),
       rateDownload: max(0, dlspeed ?? 0),
@@ -598,8 +599,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       queuePosition: max(0, priority)
     )
     torrent.telemetry = .init(
-      name: name != nil, status: wireStatus != nil, progress: progress != nil,
-      recheck: progress != nil,
+      name: name != nil, status: wireStatus != nil, progress: validProgress != nil,
+      recheck: validProgress != nil,
       download: dlspeed != nil,
       upload: upspeed != nil, ratio: validRatio != nil, seedingTime: seedingTime != nil,
       trackerStats: hasCompleteTrackerStats,
@@ -607,7 +608,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
       addedDate: hasAddedOn,
       uploadedEver: hasUploaded,
       peersConnected: hasPeers,
-      completion: hasAmountLeft && (size != nil || totalSize > 0),
+      completion: hasAmountLeft && (size.map { $0 >= 0 } ?? (totalSize > 0)),
       category: hasCategory
     )
     return torrent
