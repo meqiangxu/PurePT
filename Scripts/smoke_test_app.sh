@@ -290,11 +290,17 @@ validate_info_plist() {
   assert_plist_contains \
     "${plist_path}" ":CFBundleDocumentTypes" "org.bittorrent.torrent"
   assert_plist_equals \
+    "${plist_path}" ":CFBundleDocumentTypes:0:CFBundleTypeIconFile" "AppIcon"
+  assert_plist_equals \
     "${plist_path}" ":CFBundleDocumentTypes:0:LSHandlerRank" "Default"
   assert_plist_equals \
     "${plist_path}" \
     ":UTImportedTypeDeclarations:0:UTTypeIdentifier" \
     "org.bittorrent.torrent"
+  assert_plist_equals \
+    "${plist_path}" \
+    ":UTImportedTypeDeclarations:0:UTTypeIconFile" \
+    "AppIcon"
   assert_plist_contains \
     "${plist_path}" ":UTImportedTypeDeclarations:0:UTTypeConformsTo" \
     "public.data"

@@ -1611,6 +1611,8 @@ ${app_group_xml}
       <array>
         <string>torrent</string>
       </array>
+      <key>CFBundleTypeIconFile</key>
+      <string>AppIcon</string>
       <key>CFBundleTypeName</key>
       <string>BitTorrent Document</string>
       <key>CFBundleTypeRole</key>
@@ -1632,6 +1634,8 @@ ${app_group_xml}
       </array>
       <key>UTTypeDescription</key>
       <string>BitTorrent Document</string>
+      <key>UTTypeIconFile</key>
+      <string>AppIcon</string>
       <key>UTTypeIdentifier</key>
       <string>org.bittorrent.torrent</string>
       <key>UTTypeTagSpecification</key>
