@@ -16,8 +16,9 @@
     ending with a single period (`BeginDocumentationCommentWithOneLineSummary`),
     and avoid deeply nested ternaries or complex single-expression closures that
     can hit Swift 6.1 type-checker timeouts.
-  - `./Scripts/lint.sh` also checks `iOS/` (`iOS/PurePTMobile` and
-    `iOS/PurePTMobileTests`, including zero test force unwraps).
+  - `./Scripts/lint.sh` also checks all of `iOS/` (`PurePTMobile`,
+    `PurePTShareExtension`, and `PurePTMobileTests`, including zero test force
+    unwraps).
 - **macOS bash 3.2 (`set -u`) Compatibility:** Always expand potentially empty
   arrays as `${arr[@]+"${arr[@]}"}` instead of `"${arr[@]}"`.
 
@@ -33,7 +34,9 @@
   `Sources/PurePTCore`. Isolate macOS-only APIs and defaults (`SecCodeCopySelf`,
   Data Protection Keychain flag, default Downloads path, macOS Keychain ACL
   error copy) behind `CorePlatformAdapter`
-  (`Sources/PurePTCore/Platform/CorePlatformAdapter.swift`).
+  (`Sources/PurePTCore/Platform/CorePlatformAdapter.swift`). Use the
+  `purept-ios-dev` skill for iOS/iPadOS, Share Extension, StoreKit 2,
+  simulator test hardening, and `release-ios.yml` workflows.
 - **Hash-Based `TorrentID` & `TransmissionRPCClient`:** Use canonical
   `TorrentID` values across `PurePTCore` and `PurePT`, and route daemon
   operations through the `TorrentBackend` actor protocol

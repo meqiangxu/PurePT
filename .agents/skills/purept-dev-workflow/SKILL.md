@@ -64,15 +64,15 @@ PUREPT_SKIP_FULL_LINT_IN_PKG_TEST=1 ./Scripts/test_packaging.sh  # validates bun
 ### iOS / iPadOS Verification (`iOS/PurePTMobile.xcodeproj`)
 
 - Simulator build-for-testing (no signing required):
-  `xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS Simulator' build-for-testing`
-- Shared `PurePTCoreTests` on iOS Simulator:
-  `xcodebuild -scheme PurePTCoreTests -destination 'platform=iOS Simulator,name=iPhone 16' test`
+  `xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing`
+- `PurePTMobile` unit tests (run on both resolved iPhone & iPad simulator UDIDs):
+  `xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination "platform=iOS Simulator,id=<UDID>" CODE_SIGNING_ALLOWED=NO test`
+- Shared `PurePTCoreTests` on iOS Simulator (serial avoids timer flakiness):
+  `xcodebuild -scheme PurePTCoreTests -parallel-testing-enabled NO -destination "platform=iOS Simulator,id=<IPHONE_UDID>" CODE_SIGNING_ALLOWED=NO test`
 - Unsigned device compile gate:
   `xcodebuild -project iOS/PurePTMobile.xcodeproj -scheme PurePTMobile -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
-- Pass `--use-stub-backend` or set `PUREPT_MOBILE_STUB_BACKEND=1` for
-  credential-free verification against `StubTorrentBackend`.
-- Copy `iOS/Config/Local.xcconfig.example` to `iOS/Config/Local.xcconfig` for
-  Personal Team overrides; never commit `iOS/Config/Local.xcconfig`.
+- For dynamic UDID resolution, Xcode 16.4/Simulator test gotchas, Share
+  Extension, StoreKit 2, and `release-ios.yml`, use the `purept-ios-dev` skill.
 
 ## 2. Writing Parallel-Safe Swift Tests
 
