@@ -573,7 +573,22 @@ extension AppState {
       logStore: batchOperationLogStore,
       rateLimiter: fleetReannounceRateLimiter,
       nowProvider: nowProvider,
-      beforeChunkDispatch: beforeChunkDispatch
+      beforeChunkDispatch: beforeChunkDispatch,
+      liveProtectionPolicy: { [weak self] in
+        await MainActor.run {
+          guard let self else {
+            // Return nil so the executor fails closed for all actions when AppState is gone.
+            return nil
+          }
+          return FleetBatchProtectionPolicy(
+            ptSafeModeEnabled: self.ptSafeModeEnabled,
+            enforcePTSafeModeIfUnsafe: true,
+            hitAndRunPolicy: self.hitAndRunPolicy,
+            trackerProfiles: self.trackerProfiles,
+            trackerProfilesUnreadable: self.trackerProfilesUnreadable
+          )
+        }
+      }
     )
   }
 
