@@ -3643,6 +3643,20 @@ with open(dest, "w", encoding="utf-8") as fh:
     meta = steps.find { |s| s["id"] == "meta" }
     raise "missing meta step" unless meta
     File.write(ARGV[1], meta["run"])
+    job_env = wf.dig("jobs", "release-ios", "env") || {}
+    raise "release-ios must pin Xcode 26.3 via DEVELOPER_DIR" unless
+      job_env["DEVELOPER_DIR"] ==
+        "/Applications/Xcode_26.3.app/Contents/Developer" &&
+        job_env["PUREPT_IOS_RELEASE_XCODE_VERSION"] == "26.3" &&
+        job_env["PUREPT_IOS_MIN_SDK_MAJOR"] == "26"
+    tc_idx = steps.index { |s| s["id"] == "toolchain" }
+    sec_idx = steps.index { |s| s["id"] == "secrets" }
+    raise "toolchain check must run before signing secrets" unless
+      tc_idx && sec_idx && tc_idx < sec_idx
+    tc_run = steps[tc_idx]["run"]
+    raise "toolchain step must check Xcode and iPhoneOS SDK" unless
+      tc_run.include?("xcodebuild -version") &&
+        tc_run.include?("--sdk iphoneos --show-sdk-version")
     upload = steps.find { |s| s["id"] == "upload" }
     raise "upload step missing archive/export/upload commands" unless
       upload &&

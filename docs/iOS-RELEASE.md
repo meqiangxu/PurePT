@@ -67,6 +67,22 @@ Verify a record locally with:
   --record path/to/ios-v1.0.0-rc.1.json
 ```
 
+## Release Toolchain
+
+App Store Connect uploads require Xcode 26+ and the iOS 26 SDK, but the
+`macos-15` runner image still defaults to Xcode 16.4.
+`.github/workflows/release-ios.yml` therefore pins Xcode 26.3 with a job-level
+`DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer`, and its
+`Verify pinned Xcode and iPhoneOS SDK` step fails the run before signing secrets
+are read if the runner reports a different Xcode or an iPhoneOS SDK older than
+26. Dry runs use the same pinned toolchain for the unsigned device build, so a
+passing dry run also validates the release compiler. The Simulator CI in
+`.github/workflows/ci-ios.yml` keeps the runner default and is unaffected.
+
+When the runner image changes, update `DEVELOPER_DIR`,
+`PUREPT_IOS_RELEASE_XCODE_VERSION`, and the matching assertion in
+`Scripts/test_packaging.sh` together.
+
 ## Dry-Run Verification
 
 Run the tag validator locally against representative tags:

@@ -49,6 +49,14 @@ jobs:
   release-ios:
     name: Validate, Archive & Release PurePT (iOS / iPadOS)
     runs-on: macos-15
+    env:
+      # macos-15 defaults to Xcode 16.4, but App Store Connect uploads require
+      # Xcode 26+ and the iOS 26 SDK. Pin the release toolchain explicitly so
+      # dry runs, the unsigned device build, archive, export, and upload all
+      # use the same Xcode. ci-ios.yml (Simulator CI) is intentionally separate.
+      PUREPT_IOS_RELEASE_XCODE_VERSION: "26.3"
+      PUREPT_IOS_MIN_SDK_MAJOR: "26"
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
     steps:
       - name: Checkout repository
@@ -177,6 +185,45 @@ jobs:
             echo "Promoted RC Tag: ${RC_TAG}"
             echo "RC Record Verified: ${RC_RECORD_VERIFIED}"
           fi
+
+      - name: Verify pinned Xcode and iPhoneOS SDK
+        id: toolchain
+        run: |
+          set -euo pipefail
+          if [[ ! -d "${DEVELOPER_DIR}" ]]; then
+            echo "Error: pinned Xcode not found at ${DEVELOPER_DIR}." >&2
+            echo "Installed Xcode versions on this runner:" >&2
+            ls -d /Applications/Xcode*.app >&2 || true
+            exit 1
+          fi
+
+          xcode_version="$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')"
+          xcode_build="$(xcodebuild -version | awk '/^Build version /{print $3; exit}')"
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          sdk_build="$(xcrun --sdk iphoneos --show-sdk-build-version)"
+          sdk_major="${sdk_version%%.*}"
+
+          echo "Developer dir: ${DEVELOPER_DIR}"
+          echo "Xcode: ${xcode_version} (${xcode_build})"
+          echo "iPhoneOS SDK: ${sdk_version} (${sdk_build})"
+
+          expected="${PUREPT_IOS_RELEASE_XCODE_VERSION}"
+          if [[ "${xcode_version}" != "${expected}" &&
+            "${xcode_version}" != "${expected}.0" ]]; then
+            echo "Error: expected Xcode ${expected}, got '${xcode_version}'." >&2
+            exit 1
+          fi
+          if ! [[ "${sdk_major}" =~ ^[0-9]+$ ]] ||
+            (( sdk_major < PUREPT_IOS_MIN_SDK_MAJOR )); then
+            echo "Error: App Store Connect requires iOS ${PUREPT_IOS_MIN_SDK_MAJOR}+ SDK, got '${sdk_version}'." >&2
+            exit 1
+          fi
+
+          {
+            echo "xcode_version=${xcode_version}"
+            echo "xcode_build=${xcode_build}"
+            echo "iphoneos_sdk_version=${sdk_version}"
+          } >>"${GITHUB_OUTPUT}"
 
       - name: Check signing and App Store Connect secrets
         id: secrets
