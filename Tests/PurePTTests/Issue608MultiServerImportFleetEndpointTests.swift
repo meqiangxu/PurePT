@@ -13,13 +13,38 @@ private actor Issue608MockTransport: RPCTransport {
     let freeSpacePath: String?
   }
 
+  struct MockTorrent: Sendable {
+    let hash: String
+    let name: String
+
+    var json: [String: Any] {
+      [
+        "id": 1,
+        "hashString": hash,
+        "name": name,
+        "status": 6,
+        "totalSize": 1_048_576,
+        "percentDone": 1.0,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "eta": -1,
+        "uploadRatio": 1.0,
+        "error": 0,
+        "errorString": "",
+        "addedDate": 1_700_000_000,
+        "downloadDir": "/downloads",
+        "labels": [],
+      ]
+    }
+  }
+
   private struct HostState {
     var reachable: Bool
     var sessionID: String
     var downloadDir: String
     var freeSpaceBytes: [String: Int64]
     var defaultFreeSpaceBytes: Int64
-    var torrents: [[String: Any]]
+    var torrents: [MockTorrent]
     var isPTSafe: Bool
   }
 
@@ -37,7 +62,7 @@ private actor Issue608MockTransport: RPCTransport {
     downloadDir: String,
     defaultFreeSpaceBytes: Int64 = 100_000_000_000,
     freeSpaceBytes: [String: Int64] = [:],
-    torrents: [[String: Any]] = [],
+    torrents: [MockTorrent] = [],
     isPTSafe: Bool = true
   ) {
     statesByHost[host] = HostState(
@@ -221,7 +246,7 @@ private actor Issue608MockTransport: RPCTransport {
     case "torrent-get":
       payload = [
         "result": "success",
-        "arguments": ["torrents": state.torrents],
+        "arguments": ["torrents": state.torrents.map(\.json)],
       ]
     case "torrent-add":
       let addedHash = String(repeating: "d", count: 40)
@@ -250,24 +275,11 @@ struct Issue608MultiServerImportFleetEndpointTests {
   private static let vpnHostB = "server-b.vpn"
   private static let sampleHash = String(repeating: "d", count: 40)
 
-  private static func makeTorrentJSON(hash: String, name: String) -> [String: Any] {
-    [
-      "id": 1,
-      "hashString": hash,
-      "name": name,
-      "status": 6,
-      "totalSize": 1_048_576,
-      "percentDone": 1.0,
-      "rateDownload": 0,
-      "rateUpload": 0,
-      "eta": -1,
-      "uploadRatio": 1.0,
-      "error": 0,
-      "errorString": "",
-      "addedDate": 1_700_000_000,
-      "downloadDir": "/downloads",
-      "labels": [],
-    ]
+  private static func makeTorrentJSON(
+    hash: String,
+    name: String
+  ) -> Issue608MockTransport.MockTorrent {
+    Issue608MockTransport.MockTorrent(hash: hash, name: name)
   }
 
   private static func makeSampleSource() throws -> MultiServerImportSource {
