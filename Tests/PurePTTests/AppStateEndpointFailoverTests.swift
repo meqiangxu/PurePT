@@ -194,7 +194,7 @@ private func appTransmissionStep(
 }
 
 @MainActor
-@Suite("AppState Endpoint Failover Tests")
+@Suite("AppState Endpoint Failover Tests", .serialized)
 struct AppStateEndpointFailoverTests {
   @Test("Endpoint CRUD normalizes, deduplicates, reorders, disables, and reverts on removal")
   func endpointCRUD() throws {
@@ -4204,11 +4204,14 @@ private func waitForCondition(
   _ condition: @MainActor () async -> Bool
 ) async throws {
   let deadline = ContinuousClock.now + timeout
+  var checks = 0
   while !(await condition()) {
     if ContinuousClock.now >= deadline {
       throw TestWaitTimeoutError(description: "Timed out waiting for: \(description)")
     }
-    try await Task.sleep(for: .milliseconds(10))
+    checks += 1
+    let delay: Duration = checks <= 20 ? .milliseconds(10) : .milliseconds(25)
+    try await Task.sleep(for: delay)
   }
 }
 

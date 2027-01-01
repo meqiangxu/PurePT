@@ -314,6 +314,9 @@ struct Issue611HistoryLiveReconcileTests {
       // Live daemon now shows hashA paused (0) and hashB still seeding (6).
       let pausedA = Self.torrentJSON(id: 1, hash: Self.hashA, status: 0)
       transport.setTorrentsJSON("[\(pausedA),\(seedingB)]")
+
+      // Refresh schedules a background port-test. Finish it before recording reconciliation RPCs.
+      await appState.portTestTask?.value
       transport.resetMethods()
 
       let report = try #require(await appState.reconcileBatchRecordLive(record.id))
@@ -388,6 +391,7 @@ struct Issue611HistoryLiveReconcileTests {
       #expect(appState.reconcileAllPendingBatchRecords() == 0)
       #expect(appState.pendingBatchReconciliationCount == 2)
 
+      await appState.portTestTask?.value
       transport.resetMethods()
       let updatedCount = await appState.reconcileAllPendingBatchRecordsLive()
       #expect(updatedCount == 1)
@@ -465,6 +469,7 @@ struct Issue611HistoryLiveReconcileTests {
 
       // Unselected server B.
       await appState.refresh(forceSessionFetch: true)
+      await appState.portTestTask?.value
       transport.resetMethods()
       _ = await appState.reconcileBatchRecordLive(unselectedRecord.id)
       #expect(appState.batchHistoryReconciliationNotice?.message.contains("Select Beta") == true)

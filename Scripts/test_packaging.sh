@@ -308,6 +308,36 @@ EOF
     env PATH="${stub_clt}:${PATH}" bash -c "${call_cmd}" _ \
     "${RUN_TESTS_SCRIPT}" "${assertion_quoted_log}" "test" \
     "${fake_clt}" "${fake_fw}" "${fake_lib}" "${fake_plugin}"
+
+  local targets_all targets_unit targets_int
+  targets_all="$(
+    bash -c 'source "$1"; resolve_test_targets all' _ "${RUN_TESTS_SCRIPT}"
+  )"
+  targets_unit="$(
+    bash -c 'source "$1"; resolve_test_targets unit-only' _ \
+      "${RUN_TESTS_SCRIPT}"
+  )"
+  targets_int="$(
+    bash -c 'source "$1"; resolve_test_targets integration-only' _ \
+      "${RUN_TESTS_SCRIPT}"
+  )"
+  local expected_all expected_unit expected_int
+  expected_all="$(printf '%s\n' \
+    "PurePTCoreTests" "PurePTTests" "PurePTIntegrationTests")"
+  expected_unit="$(printf '%s\n' "PurePTCoreTests" "PurePTTests")"
+  expected_int="PurePTIntegrationTests"
+  if [[ "${targets_all}" != "${expected_all}" ]]; then
+    err "FAIL: resolve_test_targets all returned '${targets_all}'"
+    return 1
+  fi
+  if [[ "${targets_unit}" != "${expected_unit}" ]]; then
+    err "FAIL: resolve_test_targets unit-only returned '${targets_unit}'"
+    return 1
+  fi
+  if [[ "${targets_int}" != "${expected_int}" ]]; then
+    err "FAIL: resolve_test_targets integration-only returned '${targets_int}'"
+    return 1
+  fi
 }
 
 test_inside_out_signing_order() {
