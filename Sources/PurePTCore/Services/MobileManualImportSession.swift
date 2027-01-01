@@ -143,13 +143,15 @@ public final class MobileManualImportSession {
       let copyGen = prepareGeneration
       let password = selectedServer.profile.password
       let task = Task {
-        let copyResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
-          do {
-            return .success(try copyFile(url))
-          } catch {
-            return .failure(error)
+        let copyResult: Result<URL, Error> = await withCheckedContinuation { continuation in
+          DispatchQueue.global(qos: .userInitiated).async {
+            do {
+              continuation.resume(returning: .success(try copyFile(url)))
+            } catch {
+              continuation.resume(returning: .failure(error))
+            }
           }
-        }.value
+        }
         switch copyResult {
         case .success(let tempURL):
           guard !Task.isCancelled, !self.isDismissed, copyGen == self.prepareGeneration else {
