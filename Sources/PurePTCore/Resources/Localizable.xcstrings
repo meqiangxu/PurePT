@@ -72030,6 +72030,490 @@
           }
         }
       }
+    },
+    "Server profile changed or was removed; outcomes cannot be verified.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server profile changed or was removed; outcomes cannot be verified."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El perfil del servidor cambió o se eliminó; no se pueden verificar los resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器配置已变更或被移除，无法验证结果。"
+          }
+        }
+      }
+    },
+    "Select %@ and connect to reconcile this record.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select %@ and connect to reconcile this record."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecciona %@ y conéctate para reconciliar este registro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 %@ 并连接以对账此记录。"
+          }
+        }
+      }
+    },
+    "Connect to %@ to reconcile this record.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to %@ to reconcile this record."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate a %@ para reconciliar este registro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接到 %@ 以对账此记录。"
+          }
+        }
+      }
+    },
+    "This operation cannot be verified automatically; check the server directly.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This operation cannot be verified automatically; check the server directly."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta operación no se puede verificar automáticamente; revisa el servidor directamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作无法自动验证，请直接在服务器上检查。"
+          }
+        }
+      }
+    },
+    "Cannot verify items without a canonical infohash; check the server directly.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot verify items without a canonical infohash; check the server directly."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pueden verificar elementos sin un infohash canónico; revisa el servidor directamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证缺少规范 infohash 的项目，请直接在服务器上检查。"
+          }
+        }
+      }
+    },
+    "Server changed during reconciliation; no outcomes were updated.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server changed during reconciliation; no outcomes were updated."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor cambió durante la reconciliación; no se actualizaron resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对账期间服务器已变更，未更新任何结果。"
+          }
+        }
+      }
+    },
+    "Live response was ambiguous; could not verify this record.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live response was ambiguous; could not verify this record."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La respuesta en vivo fue ambigua; no se pudo verificar este registro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器实时响应存在歧义，无法验证此记录。"
+          }
+        }
+      }
+    },
+    "Server did not return tag data needed to verify this label change.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server did not return tag data needed to verify this label change."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor no devolvió los datos de etiquetas necesarios para verificar este cambio."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器未返回验证此标签变更所需的标签数据。"
+          }
+        }
+      }
+    },
+    "Could not persist operation history.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not persist operation history."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo guardar el historial de operaciones."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存操作历史。"
+          }
+        }
+      }
+    },
+    "Reconciled: %lld confirmed, %lld failed.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled: %lld confirmed, %lld failed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciliado: %lld confirmado(s), %lld fallido(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对账完成：%lld 个已确认，%lld 个失败。"
+          }
+        }
+      }
+    },
+    "Reconciled: %lld confirmed, %lld failed, %lld still need attention.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled: %lld confirmed, %lld failed, %lld still need attention."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciliado: %lld confirmado(s), %lld fallido(s), %lld aún requieren atención."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对账完成：%lld 个已确认，%lld 个失败，%lld 个仍需处理。"
+          }
+        }
+      }
+    },
+    "No outcomes could be verified from live server state.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No outcomes could be verified from live server state."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron verificar resultados desde el estado actual del servidor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从服务器实时状态验证任何结果。"
+          }
+        }
+      }
+    },
+    "Reconciled %lld record(s); stopped because the server changed.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled %lld record(s); stopped because the server changed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se reconciliaron %lld registro(s); se detuvo porque el servidor cambió."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已对账 %lld 条记录；因服务器变更已停止。"
+          }
+        }
+      }
+    },
+    "Reconciled %lld record(s).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled %lld record(s)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se reconciliaron %lld registro(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已对账 %lld 条记录。"
+          }
+        }
+      }
+    },
+    "Reconciled %lld record(s); select the other server and connect for %lld.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled %lld record(s); select the other server and connect for %lld."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se reconciliaron %lld registro(s); selecciona el otro servidor y conéctate para %lld."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已对账 %lld 条记录；请选择其他服务器并连接以处理剩余 %lld 条。"
+          }
+        }
+      }
+    },
+    "Reconciled %lld record(s); connect to verify %lld remaining.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled %lld record(s); connect to verify %lld remaining."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se reconciliaron %lld registro(s); conéctate para verificar %lld restante(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已对账 %lld 条记录；请连接以验证剩余 %lld 条。"
+          }
+        }
+      }
+    },
+    "Reconciled %lld record(s); %lld still need attention.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled %lld record(s); %lld still need attention."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se reconciliaron %lld registro(s); %lld aún requieren atención."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已对账 %lld 条记录；仍有 %lld 条需要处理。"
+          }
+        }
+      }
+    },
+    "Select the affected server and connect to reconcile %lld record(s).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select the affected server and connect to reconcile %lld record(s)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecciona el servidor afectado y conéctate para reconciliar %lld registro(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择受影响的服务器并连接以对账 %lld 条记录。"
+          }
+        }
+      }
+    },
+    "Connect to the server to reconcile %lld record(s).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to the server to reconcile %lld record(s)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate al servidor para reconciliar %lld registro(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接到服务器以对账 %lld 条记录。"
+          }
+        }
+      }
+    },
+    "Reconciled %lld record(s), but could not save %lld.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconciled %lld record(s), but could not save %lld."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se reconciliaron %lld registro(s), pero no se pudieron guardar %lld."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已对账 %lld 条记录，但有 %lld 条未能保存。"
+          }
+        }
+      }
+    },
+    "Select %@ and connect to reconcile %lld records.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select %@ and connect to reconcile %lld records."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecciona %@ y conéctate para reconciliar %lld registros."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 %@ 并连接以对账这 %lld 条记录。"
+          }
+        }
+      }
+    },
+    "Connect to %@ to reconcile %lld records.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to %@ to reconcile %lld records."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate a %@ para reconciliar %lld registros."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接到 %@ 以对账这 %lld 条记录。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
