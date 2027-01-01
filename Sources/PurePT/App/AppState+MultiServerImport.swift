@@ -80,6 +80,7 @@ extension AppState {
     fleetBridge.multiServerImportDrafts = drafts
     fleetBridge.multiServerImportPathInputDrafts = [:]
     fleetBridge.multiServerImportProbes = [:]
+    fleetBridge.multiServerImportProbeMonitorGenerations = [:]
     fleetBridge.multiServerImportResult = nil
     fleetBridge.multiServerImportConfig = MultiServerImportConfig(
       ptSafeModeEnabled: ptSafeModeEnabled,
@@ -165,19 +166,35 @@ extension AppState {
     let selectedStats = forceLiveRefresh ? nil : sessionStats
     let selectedClient = client
 
-    var probeEntries: [UUID: (probe: MultiServerImportServerProbe, targetDestGen: UInt64)] = [:]
+    var probeEntries:
+      [UUID: (
+        probe: MultiServerImportServerProbe,
+        monitorGeneration: UInt64,
+        targetDestGen: UInt64
+      )] = [:]
     for profile in profilesSnapshot {
       let generation = fleetConnectionGeneration(for: profile.id)
       let targetDestGen = fleetBridge.multiServerImportDestinationProbeGenerations[profile.id] ?? 0
+      let isHeld = heldIDs.contains(profile.id)
+      let resolvedBinding = resolveBoundRoutedEndpoint(for: profile)
+      let displayProfile =
+        resolvedBinding.map {
+          Self.profileWithResolvedActiveEndpoint(profile, activeEndpoint: $0.activeEndpoint)
+        } ?? profile
+      let probeGeneration = resolvedBinding?.generation ?? generation
+      let monitorGeneration = resolvedBinding?.monitorGeneration ?? 0
       if !includedIDs.contains(profile.id) {
         probeEntries[profile.id] = (
           probe: MultiServerImportServerProbe(
-            profile: profile,
-            connectionGeneration: generation,
-            isAvailable: true,
-            isHeld: heldIDs.contains(profile.id),
+            profile: displayProfile,
+            connectionGeneration: probeGeneration,
+            isAvailable: resolvedBinding != nil,
+            unavailableReason: resolvedBinding == nil
+              ? Self.unauthorizedEndpointReason() : nil,
+            isHeld: isHeld,
             baselineIdentity: baselines[profile.id]
           ),
+          monitorGeneration: monitorGeneration,
           targetDestGen: targetDestGen
         )
         continue
@@ -196,29 +213,73 @@ extension AppState {
         profiles: profilesSnapshot,
         heldIDs: heldIDs
       )
-      let isHeld = heldIDs.contains(profile.id)
       if isHeld {
         probeEntries[profile.id] = (
           probe: MultiServerImportServerProbe(
-            profile: profile,
-            connectionGeneration: generation,
+            profile: displayProfile,
+            connectionGeneration: probeGeneration,
             isAvailable: false,
             unavailableReason: L10n.string("Server is held for restore review or credentials."),
             isHeld: true,
             baselineIdentity: baselines[profile.id]
           ),
+          monitorGeneration: monitorGeneration,
           targetDestGen: targetDestGen
         )
         continue
       }
 
       let isSelected = profile.id == selectedID
-      let effectiveProfile = effectiveConnectionProfile(for: profile)
+      guard let initialBinding = resolvedBinding else {
+        probeEntries[profile.id] = (
+          probe: MultiServerImportServerProbe(
+            profile: profile,
+            connectionGeneration: generation,
+            isAvailable: false,
+            unavailableReason: Self.unauthorizedEndpointReason(),
+            isHeld: false,
+            baselineIdentity: baselines[profile.id]
+          ),
+          monitorGeneration: 0,
+          targetDestGen: targetDestGen
+        )
+        continue
+      }
+
+      guard
+        let verified = await resolveAndVerifyMultiServerBinding(
+          serverID: profile.id,
+          expectedProfile: profile,
+          expectedBinding: initialBinding,
+          expectedIsSelected: isSelected
+        )
+      else {
+        guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
+          return
+        }
+        probeEntries[profile.id] = (
+          probe: MultiServerImportServerProbe(
+            profile: displayProfile,
+            connectionGeneration: initialBinding.generation,
+            isAvailable: false,
+            unavailableReason: Self.connectionChangedReason(),
+            isHeld: isServerHeldForRouting(profile.id),
+            baselineIdentity: baselines[profile.id]
+          ),
+          monitorGeneration: initialBinding.monitorGeneration ?? 0,
+          targetDestGen: targetDestGen
+        )
+        continue
+      }
+      guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
+        return
+      }
+
       let backend: any TorrentBackend =
-        isSelected ? selectedClient : makeBackend(for: effectiveProfile)
+        isSelected ? selectedClient : makeBackend(for: verified.binding.effectiveProfile)
       let probe = await Self.probeSingleServer(
-        profile: profile,
-        generation: generation,
+        profile: verified.displayProfile,
+        generation: verified.binding.generation,
         backend: backend,
         source: source,
         requestedDir: requestedDir,
@@ -230,22 +291,57 @@ extension AppState {
       guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
         return
       }
-      probeEntries[profile.id] = (probe: probe, targetDestGen: targetDestGen)
+      if await resolveAndVerifyMultiServerBinding(
+        serverID: profile.id,
+        expectedProfile: verified.rawProfile,
+        expectedBinding: verified.binding,
+        expectedIsSelected: isSelected
+      ) == nil {
+        guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
+          return
+        }
+        probeEntries[profile.id] = (
+          probe: MultiServerImportServerProbe(
+            profile: verified.displayProfile,
+            connectionGeneration: verified.binding.generation,
+            isAvailable: false,
+            unavailableReason: Self.connectionChangedReason(),
+            isHeld: isServerHeldForRouting(profile.id),
+            baselineIdentity: baselines[profile.id]
+          ),
+          monitorGeneration: verified.binding.monitorGeneration ?? 0,
+          targetDestGen: targetDestGen
+        )
+        continue
+      }
+      guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
+        return
+      }
+      probeEntries[profile.id] = (
+        probe: probe,
+        monitorGeneration: verified.binding.monitorGeneration ?? 0,
+        targetDestGen: targetDestGen
+      )
     }
 
     guard !Task.isCancelled, fleetBridge.multiServerImportProbeGeneration == probeGen else {
       return
     }
     var mergedProbes: [UUID: MultiServerImportServerProbe] = [:]
+    var mergedMonitorGenerations: [UUID: UInt64] = [:]
     var staleDestinationServerIDs: [UUID] = []
     for (serverID, entry) in probeEntries {
+      mergedMonitorGenerations[serverID] = entry.monitorGeneration
       let latestDestGen = fleetBridge.multiServerImportDestinationProbeGenerations[serverID] ?? 0
       if latestDestGen != entry.targetDestGen {
         let preservedSpace: MultiServerImportAvailableSpace
+        let previousMonitorGen = fleetBridge.multiServerImportProbeMonitorGenerations[serverID]
         if entry.probe.isAvailable,
           !entry.probe.isHeld,
           let previousProbe = fleetBridge.multiServerImportProbes[serverID],
-          previousProbe.connectionGeneration == entry.probe.connectionGeneration
+          previousProbe.connectionGeneration == entry.probe.connectionGeneration,
+          previousProbe.profile.activeEndpoint == entry.probe.profile.activeEndpoint,
+          previousMonitorGen == entry.monitorGeneration
         {
           preservedSpace = previousProbe.availableSpace
         } else {
@@ -270,6 +366,7 @@ extension AppState {
       }
     }
     fleetBridge.multiServerImportProbes = mergedProbes
+    fleetBridge.multiServerImportProbeMonitorGenerations = mergedMonitorGenerations
     rebuildMultiServerImportPlan()
     for serverID in staleDestinationServerIDs {
       scheduleMultiServerImportDestinationProbe(for: serverID, immediate: true)
@@ -479,17 +576,38 @@ extension AppState {
     )
 
     syncFleetConnectionGenerations()
-    let generation = fleetConnectionGeneration(for: serverID)
     let isSelected = serverID == selectedProfileID
-    let effectiveProfile = effectiveConnectionProfile(for: profile)
-    let backend: any TorrentBackend =
-      isSelected ? client : makeBackend(for: effectiveProfile)
+    guard let initialBinding = resolveBoundRoutedEndpoint(for: profile) else {
+      markMultiServerImportProbeUnavailable(
+        for: serverID,
+        profile: existingProbe?.profile ?? profile,
+        generation: existingProbe?.connectionGeneration ?? fleetConnectionGeneration(for: serverID),
+        reason: Self.unauthorizedEndpointReason()
+      )
+      return
+    }
+    let displayProfile = Self.profileWithResolvedActiveEndpoint(
+      profile,
+      activeEndpoint: initialBinding.activeEndpoint
+    )
 
     if let existingProbe {
-      guard existingProbe.isAvailable,
-        !existingProbe.isHeld,
-        existingProbe.connectionGeneration == generation
-      else {
+      guard existingProbe.isAvailable, !existingProbe.isHeld else {
+        return
+      }
+      let expectedMonitorGen = fleetBridge.multiServerImportProbeMonitorGenerations[serverID]
+      let monitorGenDrifted =
+        expectedMonitorGen.map { (initialBinding.monitorGeneration ?? 0) != $0 } ?? false
+      if existingProbe.connectionGeneration != initialBinding.generation
+        || existingProbe.profile.activeEndpoint != initialBinding.activeEndpoint
+        || monitorGenDrifted
+      {
+        markMultiServerImportProbeUnavailable(
+          for: serverID,
+          profile: existingProbe.profile,
+          generation: existingProbe.connectionGeneration,
+          reason: Self.connectionChangedReason()
+        )
         return
       }
       guard existingProbe.isPTSafe != nil else {
@@ -503,6 +621,38 @@ extension AppState {
       {
         fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] = probeGen
         updateMultiServerImportProbingState()
+        guard
+          let verified = await resolveAndVerifyMultiServerBinding(
+            serverID: serverID,
+            expectedProfile: profile,
+            expectedBinding: initialBinding,
+            expectedIsSelected: isSelected
+          )
+        else {
+          guard !Task.isCancelled,
+            fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+            fleetBridge.multiServerImportSource != nil,
+            !fleetBridge.isMultiServerImportExecuting
+          else {
+            return
+          }
+          markMultiServerImportProbeUnavailable(
+            for: serverID,
+            profile: existingProbe.profile,
+            generation: existingProbe.connectionGeneration,
+            reason: Self.connectionChangedReason()
+          )
+          return
+        }
+        guard !Task.isCancelled,
+          fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+          fleetBridge.multiServerImportSource != nil,
+          !fleetBridge.isMultiServerImportExecuting
+        else {
+          return
+        }
+        let backend: any TorrentBackend =
+          isSelected ? client : makeBackend(for: verified.binding.effectiveProfile)
         do {
           let freeSpace = try await backend.getFreeSpace(path: safePath)
           if freeSpace.sizeBytes >= 0 {
@@ -512,6 +662,36 @@ extension AppState {
           }
         } catch {
           availableSpace = .unknown(reason: nil)
+        }
+        guard !Task.isCancelled,
+          fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+          fleetBridge.multiServerImportSource != nil,
+          !fleetBridge.isMultiServerImportExecuting
+        else {
+          return
+        }
+        guard
+          await resolveAndVerifyMultiServerBinding(
+            serverID: serverID,
+            expectedProfile: verified.rawProfile,
+            expectedBinding: verified.binding,
+            expectedIsSelected: isSelected
+          ) != nil
+        else {
+          guard !Task.isCancelled,
+            fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+            fleetBridge.multiServerImportSource != nil,
+            !fleetBridge.isMultiServerImportExecuting
+          else {
+            return
+          }
+          markMultiServerImportProbeUnavailable(
+            for: serverID,
+            profile: existingProbe.profile,
+            generation: existingProbe.connectionGeneration,
+            reason: Self.connectionChangedReason()
+          )
+          return
         }
       } else {
         availableSpace = .unknown(reason: nil)
@@ -524,7 +704,8 @@ extension AppState {
         let latestProbe = fleetBridge.multiServerImportProbes[serverID],
         latestProbe.isAvailable,
         !latestProbe.isHeld,
-        latestProbe.connectionGeneration == generation
+        latestProbe.connectionGeneration == initialBinding.generation,
+        latestProbe.profile.activeEndpoint == initialBinding.activeEndpoint
       else {
         return
       }
@@ -541,9 +722,41 @@ extension AppState {
     }
     fleetBridge.multiServerImportActiveDestinationProbeGenerations[serverID] = probeGen
     updateMultiServerImportProbingState()
+    guard
+      let verified = await resolveAndVerifyMultiServerBinding(
+        serverID: serverID,
+        expectedProfile: profile,
+        expectedBinding: initialBinding,
+        expectedIsSelected: isSelected
+      )
+    else {
+      guard !Task.isCancelled,
+        fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+        fleetBridge.multiServerImportSource != nil,
+        !fleetBridge.isMultiServerImportExecuting
+      else {
+        return
+      }
+      markMultiServerImportProbeUnavailable(
+        for: serverID,
+        profile: displayProfile,
+        generation: initialBinding.generation,
+        reason: Self.connectionChangedReason()
+      )
+      return
+    }
+    guard !Task.isCancelled,
+      fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+      fleetBridge.multiServerImportSource != nil,
+      !fleetBridge.isMultiServerImportExecuting
+    else {
+      return
+    }
+    let backend: any TorrentBackend =
+      isSelected ? client : makeBackend(for: verified.binding.effectiveProfile)
     let probe = await Self.probeSingleServer(
-      profile: profile,
-      generation: generation,
+      profile: verified.displayProfile,
+      generation: verified.binding.generation,
       backend: backend,
       source: source,
       requestedDir: requestedDir,
@@ -559,7 +772,39 @@ extension AppState {
     else {
       return
     }
+    guard
+      await resolveAndVerifyMultiServerBinding(
+        serverID: serverID,
+        expectedProfile: verified.rawProfile,
+        expectedBinding: verified.binding,
+        expectedIsSelected: isSelected
+      ) != nil
+    else {
+      guard !Task.isCancelled,
+        fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+        fleetBridge.multiServerImportSource != nil,
+        !fleetBridge.isMultiServerImportExecuting
+      else {
+        return
+      }
+      markMultiServerImportProbeUnavailable(
+        for: serverID,
+        profile: verified.displayProfile,
+        generation: verified.binding.generation,
+        reason: Self.connectionChangedReason()
+      )
+      return
+    }
+    guard !Task.isCancelled,
+      fleetBridge.multiServerImportDestinationProbeGenerations[serverID] == probeGen,
+      fleetBridge.multiServerImportSource != nil,
+      !fleetBridge.isMultiServerImportExecuting
+    else {
+      return
+    }
     fleetBridge.multiServerImportProbes[serverID] = probe
+    fleetBridge.multiServerImportProbeMonitorGenerations[serverID] =
+      verified.binding.monitorGeneration ?? 0
     rebuildMultiServerImportPlan()
   }
 
@@ -642,35 +887,163 @@ extension AppState {
     }
 
     let config = currentMultiServerImportConfig()
+    let expectedMonitorGenerations = fleetBridge.multiServerImportProbeMonitorGenerations
     let dependencies = MultiServerImportDependencies(
       resolveServer: { [weak self] serverID in
-        await MainActor.run { () -> MultiServerImportResolvedServer? in
+        let initial = await MainActor.run {
+          () -> (
+            rawProfile: ServerProfile,
+            displayProfile: ServerProfile,
+            binding: BoundRoutedEndpoint,
+            isSelected: Bool,
+            immediateResult: MultiServerImportResolvedServer?
+          )? in
           guard let self, let profile = self.profilesByID[serverID] else { return nil }
           self.syncFleetConnectionGenerations()
           let generation = self.fleetConnectionGeneration(for: serverID)
           let isHeld = self.isServerHeldForRouting(serverID)
           let isSelected = serverID == self.selectedProfileID
-          let effectiveProfile = self.effectiveConnectionProfile(for: profile)
-          let backend: (any TorrentBackend)? =
-            isHeld
-            ? nil
-            : (isSelected && self.connectionState.isConnected
-              ? self.client
-              : self.makeBackend(for: effectiveProfile))
-          return MultiServerImportResolvedServer(
-            profile: profile,
-            connectionProfile: effectiveProfile,
-            connectionGeneration: generation,
-            isAvailable: !isHeld && (isSelected ? self.connectionState.isConnected : true),
-            isHeld: isHeld,
-            unavailableReason: isHeld
-              ? L10n.string("Server is held for restore review or credential recovery.")
-              : (isSelected && !self.connectionState.isConnected
-                ? L10n.string("Server is disconnected.") : nil),
-            identitySnapshot: nil,
-            backend: backend
+          guard let binding = self.resolveBoundRoutedEndpoint(for: profile) else {
+            return (
+              rawProfile: profile,
+              displayProfile: profile,
+              binding: BoundRoutedEndpoint(
+                effectiveProfile: profile,
+                activeEndpoint: profile.primaryEndpoint,
+                connectionToken: profile.fleetConnectionToken,
+                generation: generation,
+                monitorGeneration: nil,
+                sendStoredCredentials: false
+              ),
+              isSelected: isSelected,
+              immediateResult: Self.unavailableResolvedServer(
+                profile: profile,
+                connectionProfile: profile,
+                generation: generation,
+                isHeld: isHeld,
+                reason: Self.unauthorizedEndpointReason()
+              )
+            )
+          }
+          let displayProfile = Self.profileWithResolvedActiveEndpoint(
+            profile,
+            activeEndpoint: binding.activeEndpoint
+          )
+          if isHeld {
+            return (
+              rawProfile: profile,
+              displayProfile: displayProfile,
+              binding: binding,
+              isSelected: isSelected,
+              immediateResult: Self.unavailableResolvedServer(
+                profile: displayProfile,
+                connectionProfile: binding.effectiveProfile,
+                generation: binding.generation,
+                isHeld: true,
+                reason: L10n.string("Server is held for restore review or credential recovery.")
+              )
+            )
+          }
+          if isSelected {
+            let connected = self.connectionState.isConnected
+            return (
+              rawProfile: profile,
+              displayProfile: displayProfile,
+              binding: binding,
+              isSelected: true,
+              immediateResult: MultiServerImportResolvedServer(
+                profile: displayProfile,
+                connectionProfile: binding.effectiveProfile,
+                connectionGeneration: binding.generation,
+                isAvailable: connected,
+                isHeld: false,
+                unavailableReason: connected ? nil : L10n.string("Server is disconnected."),
+                identitySnapshot: nil,
+                backend: connected ? self.client : nil
+              )
+            )
+          }
+          if let expectedMonitorGen = expectedMonitorGenerations[serverID],
+            (binding.monitorGeneration ?? 0) != expectedMonitorGen
+          {
+            return (
+              rawProfile: profile,
+              displayProfile: displayProfile,
+              binding: binding,
+              isSelected: false,
+              immediateResult: Self.unavailableResolvedServer(
+                profile: displayProfile,
+                connectionProfile: binding.effectiveProfile,
+                generation: binding.generation,
+                isHeld: false,
+                reason: Self.connectionChangedReason()
+              )
+            )
+          }
+          return (
+            rawProfile: profile,
+            displayProfile: displayProfile,
+            binding: binding,
+            isSelected: false,
+            immediateResult: nil
           )
         }
+        guard let initial else { return nil }
+        if let immediateResult = initial.immediateResult {
+          return immediateResult
+        }
+        guard let self else { return nil }
+        guard
+          let verified = await self.resolveAndVerifyMultiServerBinding(
+            serverID: serverID,
+            expectedProfile: initial.rawProfile,
+            expectedBinding: initial.binding,
+            expectedIsSelected: initial.isSelected
+          )
+        else {
+          return await MainActor.run {
+            Self.unavailableResolvedServer(
+              profile: initial.displayProfile,
+              connectionProfile: initial.binding.effectiveProfile,
+              generation: initial.binding.generation,
+              isHeld: false,
+              reason: Self.connectionChangedReason()
+            )
+          }
+        }
+        let backend = await MainActor.run { () -> (any TorrentBackend)? in
+          guard let currentProfile = self.profilesByID[serverID],
+            !self.isServerHeldForRouting(serverID),
+            (serverID == self.selectedProfileID) == initial.isSelected,
+            currentProfile.matchesEndpointConfiguration(of: verified.rawProfile),
+            let currentBinding = self.resolveBoundRoutedEndpoint(for: currentProfile),
+            verified.binding.matches(currentBinding)
+          else {
+            return nil
+          }
+          return self.makeBackend(for: currentBinding.effectiveProfile)
+        }
+        guard let backend else {
+          return await MainActor.run {
+            Self.unavailableResolvedServer(
+              profile: verified.displayProfile,
+              connectionProfile: verified.binding.effectiveProfile,
+              generation: verified.binding.generation,
+              isHeld: false,
+              reason: Self.connectionChangedReason()
+            )
+          }
+        }
+        return MultiServerImportResolvedServer(
+          profile: verified.displayProfile,
+          connectionProfile: verified.binding.effectiveProfile,
+          connectionGeneration: verified.binding.generation,
+          isAvailable: true,
+          isHeld: false,
+          unavailableReason: nil,
+          identitySnapshot: nil,
+          backend: backend
+        )
       },
       logStore: batchOperationLogStore,
       nowProvider: nowProvider,
@@ -735,6 +1108,7 @@ extension AppState {
     fleetBridge.multiServerImportDrafts = []
     fleetBridge.multiServerImportPathInputDrafts = [:]
     fleetBridge.multiServerImportProbes = [:]
+    fleetBridge.multiServerImportProbeMonitorGenerations = [:]
     fleetBridge.multiServerImportPlan = nil
     fleetBridge.multiServerImportResult = nil
     fleetBridge.multiServerImportIsFullProbing = false
@@ -821,11 +1195,18 @@ extension AppState {
     let config = currentMultiServerImportConfig()
     var probes = fleetBridge.multiServerImportProbes
     for profile in profiles where probes[profile.id] == nil {
+      let binding = resolveBoundRoutedEndpoint(for: profile)
+      let displayProfile =
+        binding.map {
+          Self.profileWithResolvedActiveEndpoint(profile, activeEndpoint: $0.activeEndpoint)
+        } ?? profile
+      let isHeld = isServerHeldForRouting(profile.id)
       probes[profile.id] = MultiServerImportServerProbe(
-        profile: profile,
-        connectionGeneration: fleetConnectionGeneration(for: profile.id),
-        isAvailable: !isServerHeldForRouting(profile.id),
-        isHeld: isServerHeldForRouting(profile.id),
+        profile: displayProfile,
+        connectionGeneration: binding?.generation ?? fleetConnectionGeneration(for: profile.id),
+        isAvailable: binding != nil && !isHeld,
+        unavailableReason: binding == nil ? Self.unauthorizedEndpointReason() : nil,
+        isHeld: isHeld,
         baselineIdentity: serverIdentitiesByProfileID[profile.id]
       )
     }
@@ -873,6 +1254,118 @@ extension AppState {
         style: .success
       )
     }
+  }
+
+  private struct VerifiedMultiServerBinding: Sendable {
+    let rawProfile: ServerProfile
+    let displayProfile: ServerProfile
+    let binding: BoundRoutedEndpoint
+  }
+
+  private func resolveAndVerifyMultiServerBinding(
+    serverID: UUID,
+    expectedProfile: ServerProfile,
+    expectedBinding: BoundRoutedEndpoint,
+    expectedIsSelected: Bool
+  ) async -> VerifiedMultiServerBinding? {
+    guard !Task.isCancelled else { return nil }
+    guard let liveProfile = profilesByID[serverID],
+      !isServerHeldForRouting(serverID),
+      (serverID == selectedProfileID) == expectedIsSelected,
+      liveProfile.matchesEndpointConfiguration(of: expectedProfile),
+      let liveBinding = resolveBoundRoutedEndpoint(for: liveProfile),
+      expectedBinding.matches(liveBinding)
+    else {
+      return nil
+    }
+    if !expectedIsSelected {
+      let monitorOK = await verifyLiveMonitorBinding(
+        rawProfile: liveProfile,
+        activeEndpoint: liveBinding.activeEndpoint,
+        monitorGeneration: liveBinding.monitorGeneration
+      )
+      guard monitorOK, !Task.isCancelled else { return nil }
+      guard let afterProfile = profilesByID[serverID],
+        !isServerHeldForRouting(serverID),
+        (serverID == selectedProfileID) == expectedIsSelected,
+        afterProfile.matchesEndpointConfiguration(of: liveProfile),
+        let afterBinding = resolveBoundRoutedEndpoint(for: afterProfile),
+        liveBinding.matches(afterBinding)
+      else {
+        return nil
+      }
+      return VerifiedMultiServerBinding(
+        rawProfile: afterProfile,
+        displayProfile: Self.profileWithResolvedActiveEndpoint(
+          afterProfile,
+          activeEndpoint: afterBinding.activeEndpoint
+        ),
+        binding: afterBinding
+      )
+    }
+    return VerifiedMultiServerBinding(
+      rawProfile: liveProfile,
+      displayProfile: Self.profileWithResolvedActiveEndpoint(
+        liveProfile,
+        activeEndpoint: liveBinding.activeEndpoint
+      ),
+      binding: liveBinding
+    )
+  }
+
+  private func markMultiServerImportProbeUnavailable(
+    for serverID: UUID,
+    profile: ServerProfile,
+    generation: UInt64,
+    reason: String
+  ) {
+    fleetBridge.multiServerImportProbes[serverID] = MultiServerImportServerProbe(
+      profile: profile,
+      connectionGeneration: generation,
+      isAvailable: false,
+      unavailableReason: reason,
+      isHeld: isServerHeldForRouting(serverID),
+      baselineIdentity: serverIdentitiesByProfileID[serverID]
+    )
+    fleetBridge.multiServerImportProbeMonitorGenerations.removeValue(forKey: serverID)
+    rebuildMultiServerImportPlan()
+  }
+
+  private static func profileWithResolvedActiveEndpoint(
+    _ profile: ServerProfile,
+    activeEndpoint: ServerEndpoint
+  ) -> ServerProfile {
+    let isPrimary = activeEndpoint.id == profile.primaryEndpoint.id
+    var resolved = profile
+    resolved.activeEndpointID = isPrimary ? nil : activeEndpoint.id
+    return resolved
+  }
+
+  private static func unavailableResolvedServer(
+    profile: ServerProfile,
+    connectionProfile: ServerProfile,
+    generation: UInt64,
+    isHeld: Bool,
+    reason: String
+  ) -> MultiServerImportResolvedServer {
+    MultiServerImportResolvedServer(
+      profile: profile,
+      connectionProfile: connectionProfile,
+      connectionGeneration: generation,
+      isAvailable: false,
+      isHeld: isHeld,
+      unavailableReason: reason,
+      identitySnapshot: nil,
+      backend: nil
+    )
+  }
+
+  private static func unauthorizedEndpointReason() -> String {
+    L10n.string("Server configuration changed during review. Re-run checks.")
+  }
+
+  private static func connectionChangedReason() -> String {
+    L10n.string("Server configuration changed during review. Re-run checks.")
   }
 
   private static func nonBlankTrimmed(_ raw: String) -> String? {
