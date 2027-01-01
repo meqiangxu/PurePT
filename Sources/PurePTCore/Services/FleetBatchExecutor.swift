@@ -62,6 +62,46 @@ public struct FleetBatchResolvedServer: Sendable {
   }
 }
 
+/// Live protection settings re-read before each Fleet batch chunk is validated or dispatched.
+public struct FleetBatchProtectionPolicy: Equatable, Sendable {
+  /// Whether PT Safe Mode must be verified before resuming torrents.
+  public let ptSafeModeEnabled: Bool
+  /// Whether to attempt enforcing PT Safe Mode when resuming on an unsafe server.
+  public let enforcePTSafeModeIfUnsafe: Bool
+  /// Current Hit & Run policy re-evaluated before pausing torrents.
+  public let hitAndRunPolicy: HitAndRunPolicy
+  /// Configured tracker profiles used for linked H&R overrides.
+  public let trackerProfiles: [TrackerProfile]
+  /// True when persisted tracker profiles failed to decode (fail closed for H&R checks).
+  public let trackerProfilesUnreadable: Bool
+
+  /// Creates a protection policy snapshot.
+  public init(
+    ptSafeModeEnabled: Bool = true,
+    enforcePTSafeModeIfUnsafe: Bool = true,
+    hitAndRunPolicy: HitAndRunPolicy = HitAndRunPolicy(),
+    trackerProfiles: [TrackerProfile] = [],
+    trackerProfilesUnreadable: Bool = false
+  ) {
+    self.ptSafeModeEnabled = ptSafeModeEnabled
+    self.enforcePTSafeModeIfUnsafe = enforcePTSafeModeIfUnsafe
+    self.hitAndRunPolicy = hitAndRunPolicy
+    self.trackerProfiles = trackerProfiles
+    self.trackerProfilesUnreadable = trackerProfilesUnreadable
+  }
+
+  /// Extracts the static protection policy fields from an execution configuration.
+  public init(config: FleetBatchExecutionConfig) {
+    self.init(
+      ptSafeModeEnabled: config.ptSafeModeEnabled,
+      enforcePTSafeModeIfUnsafe: config.enforcePTSafeModeIfUnsafe,
+      hitAndRunPolicy: config.hitAndRunPolicy,
+      trackerProfiles: config.trackerProfiles,
+      trackerProfilesUnreadable: config.trackerProfilesUnreadable
+    )
+  }
+}
+
 /// Execution policy parameters controlling safety checks and per-server concurrency limits.
 public struct FleetBatchExecutionConfig: Sendable {
   /// Maximum number of distinct servers processed concurrently.
@@ -80,6 +120,11 @@ public struct FleetBatchExecutionConfig: Sendable {
   public let trackerProfiles: [TrackerProfile]
   /// True when persisted tracker profiles failed to decode (fail closed for H&R checks).
   public let trackerProfilesUnreadable: Bool
+
+  /// Extracts the protection policy snapshot from this execution configuration.
+  public var protectionPolicy: FleetBatchProtectionPolicy {
+    FleetBatchProtectionPolicy(config: self)
+  }
 
   /// Creates an execution configuration with safe defaults.
   public init(
@@ -104,6 +149,22 @@ public struct FleetBatchExecutionConfig: Sendable {
     self.trackerProfiles = trackerProfiles
     self.trackerProfilesUnreadable = trackerProfilesUnreadable
   }
+
+  /// Returns a copy of this configuration with live protection policy fields applied.
+  public func applyingProtectionPolicy(
+    _ policy: FleetBatchProtectionPolicy
+  ) -> FleetBatchExecutionConfig {
+    FleetBatchExecutionConfig(
+      maxConcurrentServers: maxConcurrentServers,
+      maxChunkSizePerRequest: maxChunkSizePerRequest,
+      requestTimeout: requestTimeout,
+      ptSafeModeEnabled: policy.ptSafeModeEnabled,
+      enforcePTSafeModeIfUnsafe: policy.enforcePTSafeModeIfUnsafe,
+      hitAndRunPolicy: policy.hitAndRunPolicy,
+      trackerProfiles: policy.trackerProfiles,
+      trackerProfilesUnreadable: policy.trackerProfilesUnreadable
+    )
+  }
 }
 
 /// Runtime dependencies injected into `FleetBatchExecutor` for live app and test isolation.
@@ -120,6 +181,8 @@ public struct FleetBatchDependencies: Sendable {
   public let beforeChunkDispatch: (@Sendable (UUID, [TorrentID]) async -> Void)?
   /// Optional hook invoked immediately after a server finishes (never switches active profile).
   public let onServerCompleted: (@Sendable (FleetBatchServerResult) async -> Void)?
+  /// Optional live reader for protection settings; returning `nil` fails closed.
+  public let liveProtectionPolicy: (@Sendable () async -> FleetBatchProtectionPolicy?)?
 
   /// Creates execution dependencies.
   public init(
@@ -128,7 +191,8 @@ public struct FleetBatchDependencies: Sendable {
     rateLimiter: ReannounceRateLimiter,
     nowProvider: @escaping @Sendable () -> Date = Date.init,
     beforeChunkDispatch: (@Sendable (UUID, [TorrentID]) async -> Void)? = nil,
-    onServerCompleted: (@Sendable (FleetBatchServerResult) async -> Void)? = nil
+    onServerCompleted: (@Sendable (FleetBatchServerResult) async -> Void)? = nil,
+    liveProtectionPolicy: (@Sendable () async -> FleetBatchProtectionPolicy?)? = nil
   ) {
     self.resolveServer = resolveServer
     self.logStore = logStore
@@ -136,6 +200,7 @@ public struct FleetBatchDependencies: Sendable {
     self.nowProvider = nowProvider
     self.beforeChunkDispatch = beforeChunkDispatch
     self.onServerCompleted = onServerCompleted
+    self.liveProtectionPolicy = liveProtectionPolicy
   }
 }
 
@@ -512,17 +577,22 @@ public enum FleetBatchExecutor: Sendable {
       return .nothingToRetry
     }
 
+    guard
+      let effectiveConfig = await resolveExecutionConfig(base: config, dependencies: dependencies)
+    else {
+      return .nothingToRetry
+    }
     let preview = buildPreview(
       action: action,
       targets: retryTargets,
       servers: previewServers,
-      hitAndRunPolicy: config.hitAndRunPolicy,
-      trackerProfilesUnreadable: config.trackerProfilesUnreadable,
-      hasActiveTrackerOverrides: !config.hitAndRunPolicy.trackerOverrides.isEmpty
-        || config.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil },
+      hitAndRunPolicy: effectiveConfig.hitAndRunPolicy,
+      trackerProfilesUnreadable: effectiveConfig.trackerProfilesUnreadable,
+      hasActiveTrackerOverrides: !effectiveConfig.hitAndRunPolicy.trackerOverrides.isEmpty
+        || effectiveConfig.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil },
       cooldownRetryAfterByServer: cooldownByServer,
-      ptSafeModeEnabled: config.ptSafeModeEnabled,
-      enforcePTSafeModeIfUnsafe: config.enforcePTSafeModeIfUnsafe,
+      ptSafeModeEnabled: effectiveConfig.ptSafeModeEnabled,
+      enforcePTSafeModeIfUnsafe: effectiveConfig.enforcePTSafeModeIfUnsafe,
       now: dependencies.nowProvider(),
       parentBatchID: reconciledRecords.first?.parentBatchID ?? reconciledRecords.first?.id,
       isRetryPreview: true
@@ -746,11 +816,49 @@ public enum FleetBatchExecutor: Sendable {
       )
     }
 
+    // Re-read live protection settings before validating (covers queued servers too).
+    guard
+      let initialConfig = await resolveExecutionConfig(base: config, dependencies: dependencies)
+    else {
+      if loggingFailureLatch.isFailed {
+        return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
+      }
+      for item in candidateItems {
+        decidedOutcomes[item.id] = (.skipped, .serverMissing)
+      }
+      return persistSummaryOnlyResult(
+        group: group,
+        action: action,
+        decidedOutcomes: decidedOutcomes,
+        parentBatchID: parentBatchID,
+        wasCancelled: false,
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
+      )
+    }
+    if loggingFailureLatch.isFailed {
+      return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
+    }
+    if Task.isCancelled {
+      for item in candidateItems {
+        decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
+      }
+      return persistSummaryOnlyResult(
+        group: group,
+        action: action,
+        decidedOutcomes: decidedOutcomes,
+        parentBatchID: parentBatchID,
+        wasCancelled: true,
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
+      )
+    }
+
     // Read-only live torrent inventory fetch, identity check, and per-task safety checks.
     let initialRevalidation = await revalidateItems(
       items: candidateItems,
       action: action,
-      config: config,
+      config: initialConfig,
       backend: backend
     )
     for (rowID, outcome) in initialRevalidation.decided {
@@ -774,22 +882,38 @@ public enum FleetBatchExecutor: Sendable {
     }
 
     var readyItems = initialRevalidation.readyItems
+    let initialValidatedConfig = initialConfig
+    var ptSafeModeVerifiedForInitialChunk = false
 
     // Verify/enforce PT Safe Mode before resuming on this server.
-    if action.requiresPTSafeMode && config.ptSafeModeEnabled && !readyItems.isEmpty {
-      let safetyOutcome = await verifyPTSafeModeForDispatch(
-        group: group,
-        config: config,
-        backend: backend,
-        dependencies: dependencies,
-        loggingFailureLatch: loggingFailureLatch
-      )
-      switch safetyOutcome {
-      case .verified:
-        break
-      case .loggingFailed:
+    if action.requiresPTSafeMode && !readyItems.isEmpty {
+      // Re-read live policy before initial PT Safe Mode check in case settings changed mid-fetch.
+      guard
+        let preInitialSafetyConfig = await resolveExecutionConfig(
+          base: config,
+          dependencies: dependencies
+        )
+      else {
+        if loggingFailureLatch.isFailed {
+          return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
+        }
+        for item in readyItems {
+          decidedOutcomes[item.id] = (.skipped, .serverMissing)
+        }
+        return persistSummaryOnlyResult(
+          group: group,
+          action: action,
+          decidedOutcomes: decidedOutcomes,
+          parentBatchID: parentBatchID,
+          wasCancelled: false,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+      }
+      if loggingFailureLatch.isFailed {
         return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
-      case .cancelled:
+      }
+      if Task.isCancelled {
         for item in readyItems {
           decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
         }
@@ -802,19 +926,48 @@ public enum FleetBatchExecutor: Sendable {
           dependencies: dependencies,
           loggingFailureLatch: loggingFailureLatch
         )
-      case .blocked(let blockReason):
-        for item in readyItems {
-          decidedOutcomes[item.id] = (.failed, blockReason)
-        }
-        return persistSummaryOnlyResult(
+      }
+
+      if preInitialSafetyConfig.ptSafeModeEnabled {
+        let safetyOutcome = await verifyPTSafeModeForDispatch(
           group: group,
-          action: action,
-          decidedOutcomes: decidedOutcomes,
-          parentBatchID: parentBatchID,
-          wasCancelled: false,
+          config: preInitialSafetyConfig,
+          backend: backend,
           dependencies: dependencies,
           loggingFailureLatch: loggingFailureLatch
         )
+        switch safetyOutcome {
+        case .verified:
+          ptSafeModeVerifiedForInitialChunk = true
+        case .loggingFailed:
+          return buildLoggingFailedServerResult(group: group, decidedOutcomes: decidedOutcomes)
+        case .cancelled:
+          for item in readyItems {
+            decidedOutcomes[item.id] = (.skipped, .cancelledBeforeSend)
+          }
+          return persistSummaryOnlyResult(
+            group: group,
+            action: action,
+            decidedOutcomes: decidedOutcomes,
+            parentBatchID: parentBatchID,
+            wasCancelled: true,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+        case .blocked(let blockReason):
+          for item in readyItems {
+            decidedOutcomes[item.id] = (.failed, blockReason)
+          }
+          return persistSummaryOnlyResult(
+            group: group,
+            action: action,
+            decidedOutcomes: decidedOutcomes,
+            parentBatchID: parentBatchID,
+            wasCancelled: false,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+        }
       }
     }
 
@@ -1004,19 +1157,114 @@ public enum FleetBatchExecutor: Sendable {
 
       var currentDispatchBackend = dispatchBackend
       var dispatchItems = chunk
+      guard
+        let liveChunkConfig = await resolveExecutionConfig(
+          base: config,
+          dependencies: dependencies
+        )
+      else {
+        let persisted = markUnsent(
+          items: dispatchItems + remaining,
+          reason: .serverMissing,
+          recordID: intentRecord.id,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+        if !persisted {
+          markUnsentAfterLoggingFailure(
+            items: dispatchItems + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
+        break
+      }
+      var chunkConfig = liveChunkConfig
+      var validatedPauseConfig = initialValidatedConfig
+      if loggingFailureLatch.isFailed {
+        markUnsentAfterLoggingFailure(
+          items: dispatchItems + remaining,
+          recordID: intentRecord.id,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies
+        )
+        break
+      }
+      if Task.isCancelled {
+        wasCancelled = true
+        let persisted = markUnsent(
+          items: dispatchItems + remaining,
+          reason: .cancelledBeforeSend,
+          recordID: intentRecord.id,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+        if !persisted {
+          markUnsentAfterLoggingFailure(
+            items: dispatchItems + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
+        break
+      }
 
-      // Refresh live target safety evidence and PT Safe Mode for every chunk after the first.
-      if chunkStart > 0 {
+      var didVerifyPTSafeModeForChunk = chunkStart == 0 && ptSafeModeVerifiedForInitialChunk
+      let shouldRevalidateChunk =
+        chunkStart > 0
+        || (action == .pause
+          && needsPausePolicyRecheck(from: validatedPauseConfig, to: chunkConfig))
+
+      // Refresh live target safety evidence for chunks after the first, or if H&R changed.
+      if shouldRevalidateChunk {
         let revalidation = await revalidateItems(
-          items: chunk,
+          items: dispatchItems,
           action: action,
-          config: config,
+          config: chunkConfig,
           backend: currentDispatchBackend
         )
-        if !revalidation.decided.isEmpty {
-          let persisted = markPerItemOutcomes(
-            items: chunk,
-            outcomesByRowID: revalidation.decided,
+        let shouldStop = recordRevalidationStep(
+          revalidation,
+          chunk: dispatchItems,
+          remaining: remaining,
+          recordID: intentRecord.id,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          wasCancelled: &wasCancelled,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+        if shouldStop {
+          break
+        }
+        validatedPauseConfig = chunkConfig
+        dispatchItems = revalidation.readyItems
+        guard !dispatchItems.isEmpty else {
+          chunkStart = chunkEnd
+          continue
+        }
+      }
+
+      // Re-read live policy right before PT Safe Mode enforcement on unsent chunks.
+      if action.requiresPTSafeMode {
+        guard
+          let preSafetyConfig = await resolveExecutionConfig(
+            base: config,
+            dependencies: dependencies
+          )
+        else {
+          let persisted = markUnsent(
+            items: dispatchItems + remaining,
+            reason: .serverMissing,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1025,61 +1273,38 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: chunk + remaining,
+              items: dispatchItems + remaining,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
               dependencies: dependencies
             )
-            if revalidation.wasCancelled {
-              wasCancelled = true
-            }
-            break
-          }
-        }
-        if revalidation.shouldStopServer {
-          if let abort = revalidation.abortReason {
-            let undecidedInChunk = chunk.filter { revalidation.decided[$0.id] == nil }
-            let persisted = markUnsent(
-              items: undecidedInChunk + remaining,
-              status: abort.status,
-              reason: abort.reason,
-              recordID: intentRecord.id,
-              recordItemIDByRowID: recordItemIDByRowID,
-              finalByRowID: &finalByRowID,
-              dependencies: dependencies,
-              loggingFailureLatch: loggingFailureLatch
-            )
-            if !persisted {
-              markUnsentAfterLoggingFailure(
-                items: undecidedInChunk + remaining,
-                recordID: intentRecord.id,
-                recordItemIDByRowID: recordItemIDByRowID,
-                finalByRowID: &finalByRowID,
-                dependencies: dependencies
-              )
-            }
-          }
-          if revalidation.wasCancelled {
-            wasCancelled = true
           }
           break
         }
-        dispatchItems = revalidation.readyItems
-        guard !dispatchItems.isEmpty else {
-          chunkStart = chunkEnd
-          continue
+        chunkConfig = preSafetyConfig
+        if loggingFailureLatch.isFailed {
+          markUnsentAfterLoggingFailure(
+            items: dispatchItems + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+          break
         }
-
-        if action.requiresPTSafeMode && config.ptSafeModeEnabled {
-          let safetyOutcome = await verifyPTSafeModeForDispatch(
-            group: group,
-            config: config,
-            backend: currentDispatchBackend,
+        if Task.isCancelled {
+          wasCancelled = true
+          let persisted = markUnsent(
+            items: dispatchItems + remaining,
+            reason: .cancelledBeforeSend,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
             dependencies: dependencies,
             loggingFailureLatch: loggingFailureLatch
           )
-          if safetyOutcome == .loggingFailed || loggingFailureLatch.isFailed {
+          if !persisted {
             markUnsentAfterLoggingFailure(
               items: dispatchItems + remaining,
               recordID: intentRecord.id,
@@ -1087,83 +1312,29 @@ public enum FleetBatchExecutor: Sendable {
               finalByRowID: &finalByRowID,
               dependencies: dependencies
             )
-            break
           }
-          if Task.isCancelled || safetyOutcome == .cancelled {
-            wasCancelled = true
-            let persisted = markUnsent(
-              items: dispatchItems + remaining,
-              reason: .cancelledBeforeSend,
-              recordID: intentRecord.id,
-              recordItemIDByRowID: recordItemIDByRowID,
-              finalByRowID: &finalByRowID,
-              dependencies: dependencies,
-              loggingFailureLatch: loggingFailureLatch
-            )
-            if !persisted {
-              markUnsentAfterLoggingFailure(
-                items: dispatchItems + remaining,
-                recordID: intentRecord.id,
-                recordItemIDByRowID: recordItemIDByRowID,
-                finalByRowID: &finalByRowID,
-                dependencies: dependencies
-              )
-            }
-            break
-          }
+          break
+        }
 
-          let postSafetyServer = await dependencies.resolveServer(group.serverID)
-          guard let postSafetyServer,
-            postSafetyServer.profile.engine == group.serverEngine,
-            postSafetyServer.connectionToken == group.connectionToken,
-            postSafetyServer.connectionGeneration == group.connectionGeneration,
-            postSafetyServer.isAvailable,
-            let postSafetyBackend = postSafetyServer.backend
-          else {
-            let reason = resolveUnavailableReason(postSafetyServer)
-            let persisted = markUnsent(
-              items: dispatchItems + remaining,
-              reason: reason,
-              recordID: intentRecord.id,
-              recordItemIDByRowID: recordItemIDByRowID,
-              finalByRowID: &finalByRowID,
-              dependencies: dependencies,
-              loggingFailureLatch: loggingFailureLatch
-            )
-            if !persisted {
-              markUnsentAfterLoggingFailure(
-                items: dispatchItems + remaining,
-                recordID: intentRecord.id,
-                recordItemIDByRowID: recordItemIDByRowID,
-                finalByRowID: &finalByRowID,
-                dependencies: dependencies
-              )
-            }
-            break
-          }
-
-          if case .blocked(let blockReason) = safetyOutcome {
-            let persisted = markUnsent(
-              items: dispatchItems + remaining,
-              reason: blockReason,
-              recordID: intentRecord.id,
-              recordItemIDByRowID: recordItemIDByRowID,
-              finalByRowID: &finalByRowID,
-              dependencies: dependencies,
-              loggingFailureLatch: loggingFailureLatch
-            )
-            if !persisted {
-              markUnsentAfterLoggingFailure(
-                items: dispatchItems + remaining,
-                recordID: intentRecord.id,
-                recordItemIDByRowID: recordItemIDByRowID,
-                finalByRowID: &finalByRowID,
-                dependencies: dependencies
-              )
-            }
+        if chunkConfig.ptSafeModeEnabled && !didVerifyPTSafeModeForChunk {
+          let safetyResult = await runPTSafeModeGate(
+            group: group,
+            config: chunkConfig,
+            dispatchItems: dispatchItems,
+            remaining: remaining,
+            backend: currentDispatchBackend,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            wasCancelled: &wasCancelled,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+          guard let postSafetyBackend = safetyResult else {
             break
           }
           currentDispatchBackend = postSafetyBackend
+          didVerifyPTSafeModeForChunk = true
         }
       }
 
@@ -1293,7 +1464,7 @@ public enum FleetBatchExecutor: Sendable {
         continue
       }
 
-      let dispatchIDs = dispatchItems.map(\.target.torrentID)
+      var dispatchIDs = dispatchItems.map(\.target.torrentID)
       await dependencies.beforeChunkDispatch?(group.serverID, dispatchIDs)
 
       // Final cancellation check immediately before calling backend RPC.
@@ -1342,6 +1513,210 @@ public enum FleetBatchExecutor: Sendable {
           dependencies: dependencies
         )
         break
+      }
+
+      // Re-check live protection settings after beforeChunkDispatch and right before RPC send.
+      var abortedAfterHook = false
+      let maxPostHookRechecks = 2
+      var postHookAttempts = 0
+      while !dispatchItems.isEmpty {
+        guard
+          let postHookConfig = await resolveExecutionConfig(
+            base: config,
+            dependencies: dependencies
+          )
+        else {
+          if let activeReservation {
+            await dependencies.rateLimiter.releaseReservation(
+              activeReservation,
+              now: dependencies.nowProvider()
+            )
+          }
+          let persisted = markUnsent(
+            items: dispatchItems + remaining,
+            reason: .serverMissing,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+          if !persisted {
+            markUnsentAfterLoggingFailure(
+              items: dispatchItems + remaining,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+          }
+          abortedAfterHook = true
+          break
+        }
+        if Task.isCancelled {
+          if let activeReservation {
+            await dependencies.rateLimiter.releaseReservation(
+              activeReservation,
+              now: dependencies.nowProvider()
+            )
+          }
+          wasCancelled = true
+          let persisted = markUnsent(
+            items: dispatchItems + remaining,
+            reason: .cancelledBeforeSend,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+          if !persisted {
+            markUnsentAfterLoggingFailure(
+              items: dispatchItems + remaining,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+          }
+          abortedAfterHook = true
+          break
+        }
+        if loggingFailureLatch.isFailed {
+          if let activeReservation {
+            await dependencies.rateLimiter.releaseReservation(
+              activeReservation,
+              now: dependencies.nowProvider()
+            )
+          }
+          markUnsentAfterLoggingFailure(
+            items: dispatchItems + remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+          abortedAfterHook = true
+          break
+        }
+
+        let needsHRRecheck =
+          action == .pause
+          && needsPausePolicyRecheck(from: validatedPauseConfig, to: postHookConfig)
+        let needsSafetyRecheck =
+          action.requiresPTSafeMode
+          && postHookConfig.ptSafeModeEnabled
+          && !didVerifyPTSafeModeForChunk
+
+        guard needsHRRecheck || needsSafetyRecheck else {
+          chunkConfig = postHookConfig
+          break
+        }
+
+        if postHookAttempts >= maxPostHookRechecks {
+          if let activeReservation {
+            await dependencies.rateLimiter.releaseReservation(
+              activeReservation,
+              now: dependencies.nowProvider()
+            )
+          }
+          let failReason: FleetBatchSkipReason =
+            needsSafetyRecheck ? .ptSafeModeUnverified : .hitAndRunUnverified
+          let persisted = markUnsent(
+            items: dispatchItems + remaining,
+            reason: failReason,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+          if !persisted {
+            markUnsentAfterLoggingFailure(
+              items: dispatchItems + remaining,
+              recordID: intentRecord.id,
+              recordItemIDByRowID: recordItemIDByRowID,
+              finalByRowID: &finalByRowID,
+              dependencies: dependencies
+            )
+          }
+          abortedAfterHook = true
+          break
+        }
+        postHookAttempts += 1
+        chunkConfig = postHookConfig
+
+        if needsHRRecheck {
+          let revalidation = await revalidateItems(
+            items: dispatchItems,
+            action: action,
+            config: chunkConfig,
+            backend: currentDispatchBackend
+          )
+          let shouldStop = recordRevalidationStep(
+            revalidation,
+            chunk: dispatchItems,
+            remaining: remaining,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            wasCancelled: &wasCancelled,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+          if shouldStop {
+            if let activeReservation {
+              await dependencies.rateLimiter.releaseReservation(
+                activeReservation,
+                now: dependencies.nowProvider()
+              )
+            }
+            abortedAfterHook = true
+            break
+          }
+          validatedPauseConfig = chunkConfig
+          dispatchItems = revalidation.readyItems
+          dispatchIDs = dispatchItems.map(\.target.torrentID)
+          if dispatchItems.isEmpty {
+            break
+          }
+        }
+
+        if needsSafetyRecheck {
+          let safetyResult = await runPTSafeModeGate(
+            group: group,
+            config: chunkConfig,
+            dispatchItems: dispatchItems,
+            remaining: remaining,
+            backend: currentDispatchBackend,
+            recordID: intentRecord.id,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            wasCancelled: &wasCancelled,
+            dependencies: dependencies,
+            loggingFailureLatch: loggingFailureLatch
+          )
+          guard let postSafetyBackend = safetyResult else {
+            if let activeReservation {
+              await dependencies.rateLimiter.releaseReservation(
+                activeReservation,
+                now: dependencies.nowProvider()
+              )
+            }
+            abortedAfterHook = true
+            break
+          }
+          currentDispatchBackend = postSafetyBackend
+          didVerifyPTSafeModeForChunk = true
+        }
+      }
+
+      if abortedAfterHook {
+        break
+      }
+      guard !dispatchItems.isEmpty else {
+        chunkStart = chunkEnd
+        continue
       }
 
       do {
@@ -1521,6 +1896,212 @@ public enum FleetBatchExecutor: Sendable {
     case cancelled
     case loggingFailed
     case blocked(FleetBatchSkipReason)
+  }
+
+  private static func resolveExecutionConfig(
+    base config: FleetBatchExecutionConfig,
+    dependencies: FleetBatchDependencies
+  ) async -> FleetBatchExecutionConfig? {
+    guard let reader = dependencies.liveProtectionPolicy else {
+      return config
+    }
+    guard let live = await reader() else {
+      return nil
+    }
+    return config.applyingProtectionPolicy(live)
+  }
+
+  private static func needsPausePolicyRecheck(
+    from previous: FleetBatchExecutionConfig,
+    to current: FleetBatchExecutionConfig
+  ) -> Bool {
+    guard current.hitAndRunPolicy.isEnabled else { return false }
+    return previous.hitAndRunPolicy != current.hitAndRunPolicy
+      || previous.trackerProfiles != current.trackerProfiles
+      || previous.trackerProfilesUnreadable != current.trackerProfilesUnreadable
+  }
+
+  private static func recordRevalidationStep(
+    _ revalidation: TargetRevalidationResult,
+    chunk: [FleetBatchPreviewItem],
+    remaining: [FleetBatchPreviewItem],
+    recordID: UUID,
+    recordItemIDByRowID: [FleetRowID: UUID],
+    finalByRowID:
+      inout [FleetRowID: (
+        status: BatchOutcomeStatus,
+        failureCategory: BatchFailureCategory?,
+        skipReason: FleetBatchSkipReason?
+      )],
+    wasCancelled: inout Bool,
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch
+  ) -> Bool {
+    if !revalidation.decided.isEmpty {
+      let persisted = markPerItemOutcomes(
+        items: chunk,
+        outcomesByRowID: revalidation.decided,
+        recordID: recordID,
+        recordItemIDByRowID: recordItemIDByRowID,
+        finalByRowID: &finalByRowID,
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
+      )
+      if !persisted {
+        markUnsentAfterLoggingFailure(
+          items: chunk + remaining,
+          recordID: recordID,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies
+        )
+        if revalidation.wasCancelled {
+          wasCancelled = true
+        }
+        return true
+      }
+    }
+    if revalidation.shouldStopServer {
+      if let abort = revalidation.abortReason {
+        let undecidedInChunk = chunk.filter { revalidation.decided[$0.id] == nil }
+        let persisted = markUnsent(
+          items: undecidedInChunk + remaining,
+          status: abort.status,
+          reason: abort.reason,
+          recordID: recordID,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies,
+          loggingFailureLatch: loggingFailureLatch
+        )
+        if !persisted {
+          markUnsentAfterLoggingFailure(
+            items: undecidedInChunk + remaining,
+            recordID: recordID,
+            recordItemIDByRowID: recordItemIDByRowID,
+            finalByRowID: &finalByRowID,
+            dependencies: dependencies
+          )
+        }
+      }
+      if revalidation.wasCancelled {
+        wasCancelled = true
+      }
+      return true
+    }
+    return false
+  }
+
+  private static func runPTSafeModeGate(
+    group: FleetBatchServerPreview,
+    config: FleetBatchExecutionConfig,
+    dispatchItems: [FleetBatchPreviewItem],
+    remaining: [FleetBatchPreviewItem],
+    backend: any TorrentBackend,
+    recordID: UUID,
+    recordItemIDByRowID: [FleetRowID: UUID],
+    finalByRowID:
+      inout [FleetRowID: (
+        status: BatchOutcomeStatus,
+        failureCategory: BatchFailureCategory?,
+        skipReason: FleetBatchSkipReason?
+      )],
+    wasCancelled: inout Bool,
+    dependencies: FleetBatchDependencies,
+    loggingFailureLatch: LoggingFailureLatch
+  ) async -> (any TorrentBackend)? {
+    let safetyOutcome = await verifyPTSafeModeForDispatch(
+      group: group,
+      config: config,
+      backend: backend,
+      dependencies: dependencies,
+      loggingFailureLatch: loggingFailureLatch
+    )
+    if safetyOutcome == .loggingFailed || loggingFailureLatch.isFailed {
+      markUnsentAfterLoggingFailure(
+        items: dispatchItems + remaining,
+        recordID: recordID,
+        recordItemIDByRowID: recordItemIDByRowID,
+        finalByRowID: &finalByRowID,
+        dependencies: dependencies
+      )
+      return nil
+    }
+    if Task.isCancelled || safetyOutcome == .cancelled {
+      wasCancelled = true
+      let persisted = markUnsent(
+        items: dispatchItems + remaining,
+        reason: .cancelledBeforeSend,
+        recordID: recordID,
+        recordItemIDByRowID: recordItemIDByRowID,
+        finalByRowID: &finalByRowID,
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
+      )
+      if !persisted {
+        markUnsentAfterLoggingFailure(
+          items: dispatchItems + remaining,
+          recordID: recordID,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies
+        )
+      }
+      return nil
+    }
+
+    let postSafetyServer = await dependencies.resolveServer(group.serverID)
+    guard let postSafetyServer,
+      postSafetyServer.profile.engine == group.serverEngine,
+      postSafetyServer.connectionToken == group.connectionToken,
+      postSafetyServer.connectionGeneration == group.connectionGeneration,
+      postSafetyServer.isAvailable,
+      let postSafetyBackend = postSafetyServer.backend
+    else {
+      let reason = resolveUnavailableReason(postSafetyServer)
+      let persisted = markUnsent(
+        items: dispatchItems + remaining,
+        reason: reason,
+        recordID: recordID,
+        recordItemIDByRowID: recordItemIDByRowID,
+        finalByRowID: &finalByRowID,
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
+      )
+      if !persisted {
+        markUnsentAfterLoggingFailure(
+          items: dispatchItems + remaining,
+          recordID: recordID,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies
+        )
+      }
+      return nil
+    }
+
+    if case .blocked(let blockReason) = safetyOutcome {
+      let persisted = markUnsent(
+        items: dispatchItems + remaining,
+        reason: blockReason,
+        recordID: recordID,
+        recordItemIDByRowID: recordItemIDByRowID,
+        finalByRowID: &finalByRowID,
+        dependencies: dependencies,
+        loggingFailureLatch: loggingFailureLatch
+      )
+      if !persisted {
+        markUnsentAfterLoggingFailure(
+          items: dispatchItems + remaining,
+          recordID: recordID,
+          recordItemIDByRowID: recordItemIDByRowID,
+          finalByRowID: &finalByRowID,
+          dependencies: dependencies
+        )
+      }
+      return nil
+    }
+    return postSafetyBackend
   }
 
   private static func resolveUnavailableReason(
@@ -1806,6 +2387,17 @@ public enum FleetBatchExecutor: Sendable {
       timeout: config.requestTimeout,
       now: dependencies.nowProvider(),
       authorizeEnforcement: {
+        guard !Task.isCancelled, !loggingFailureLatch.isFailed else { return false }
+        guard
+          let livePolicy = await resolveExecutionConfig(
+            base: config,
+            dependencies: dependencies
+          ),
+          livePolicy.ptSafeModeEnabled,
+          livePolicy.enforcePTSafeModeIfUnsafe
+        else {
+          return false
+        }
         guard !Task.isCancelled, !loggingFailureLatch.isFailed else { return false }
         guard let fresh = await dependencies.resolveServer(group.serverID) else { return false }
         guard !Task.isCancelled, !loggingFailureLatch.isFailed else { return false }
