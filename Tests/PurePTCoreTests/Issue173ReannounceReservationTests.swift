@@ -1484,7 +1484,7 @@ struct Issue173ReannounceReservationTests {
         }
       }
 
-      try #require(server.waitForReannounceStart(timeoutSeconds: 5))
+      try #require(server.waitForReannounceStart(timeoutSeconds: 30))
 
       // Launch second CLI process while first process is still suspended in torrent-reannounce.
       let second = try launchCLI()

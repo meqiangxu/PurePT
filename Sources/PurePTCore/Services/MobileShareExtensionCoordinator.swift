@@ -253,11 +253,16 @@ public final class MobileShareExtensionCoordinator {
         Self.cleanupBatchTempFiles(batch)
         return nil as MobileSharePreparedExtractionResult?
       }
-      return MobileShareInputExtractor.extractPrepared(
-        from: batch,
-        maxTorrentBytes: maxTorrentBytes,
-        parser: inputParser
-      )
+      return await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          let result = MobileShareInputExtractor.extractPrepared(
+            from: batch,
+            maxTorrentBytes: maxTorrentBytes,
+            parser: inputParser
+          )
+          continuation.resume(returning: result)
+        }
+      }
     }
     let extractionResult = extracted.flatMap { $0 }
     guard let extractionResult, currentGen == generation, !Task.isCancelled else {

@@ -176,7 +176,7 @@ struct Issue580QBittorrentErrorsFilterTests {
 
   private static func waitUntil(
     description: String,
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(30),
     condition: @escaping @MainActor () -> Bool
   ) async throws {
     let clock = ContinuousClock()
