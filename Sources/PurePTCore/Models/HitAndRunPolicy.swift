@@ -771,8 +771,48 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       return .notApplicable(for: torrent)
     }
 
-    if matchedOverride(for: torrent.allTrackerHosts) != nil || trackerProfiles.isEmpty {
+    let linkedRules = resolveLinkedRules(for: torrent, trackerProfiles: trackerProfiles)
+    guard !linkedRules.isEmpty else {
       return evaluate(for: torrent)
+    }
+
+    var firstResult: HitAndRunEvaluation?
+    for link in linkedRules {
+      let result = evaluate(for: torrent, resolvedRule: link.rule, matchedHost: link.trackerHost)
+      if result.requiresRemovalWarning || result.isProtected { return result }
+      if firstResult == nil { firstResult = result }
+    }
+    return firstResult ?? evaluate(for: torrent)
+  }
+
+  /// Returns active rules that apply to `torrent` using the same precedence as `evaluate`.
+  func applicableRules(
+    for torrent: Torrent,
+    trackerProfiles: [TrackerProfile]
+  ) -> [HitAndRunRule] {
+    guard isEnabled else { return [] }
+
+    if let override = matchedOverride(for: torrent.allTrackerHosts) {
+      return override.rule.hasActiveTargets ? [override.rule] : []
+    }
+
+    let linkedRules = resolveLinkedRules(for: torrent, trackerProfiles: trackerProfiles)
+    if !linkedRules.isEmpty {
+      return linkedRules.map(\.rule)
+    }
+
+    let defaultApplies =
+      (!privateTorrentsOnly || torrent.isPrivate || torrent.isPrivateUnknown)
+      && defaultRule.hasActiveTargets
+    return defaultApplies ? [defaultRule] : []
+  }
+
+  private func resolveLinkedRules(
+    for torrent: Torrent,
+    trackerProfiles: [TrackerProfile]
+  ) -> [TrackerHitAndRunOverride] {
+    if matchedOverride(for: torrent.allTrackerHosts) != nil || trackerProfiles.isEmpty {
+      return []
     }
 
     let resolution = TrackerProfileResolver.resolve(
@@ -784,7 +824,7 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     let matches: [TrackerProfileMatch]
     switch resolution {
     case .unmatched:
-      return evaluate(for: torrent)
+      return []
     case .matched(let match):
       matches = [match]
     case .conflict(_, let conflicting):
@@ -795,7 +835,7 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     let defaultApplies =
       (!privateTorrentsOnly || torrent.isPrivate || torrent.isPrivateUnknown)
       && defaultRule.hasActiveTargets
-    var firstResult: HitAndRunEvaluation?
+    var linked: [TrackerHitAndRunOverride] = []
     for match in matches {
       guard let linkedID = match.profile.linkedHitAndRunOverrideID,
         let link = trackerOverrides.first(where: { $0.id == linkedID }),
@@ -804,11 +844,9 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
       if defaultApplies && link.rule.couldRelaxProtection(comparedTo: defaultRule) {
         continue
       }
-      let result = evaluate(for: torrent, resolvedRule: link.rule, matchedHost: link.trackerHost)
-      if result.requiresRemovalWarning || result.isProtected { return result }
-      if firstResult == nil { firstResult = result }
+      linked.append(link)
     }
-    return firstResult ?? evaluate(for: torrent)
+    return linked
   }
 
   /// Evaluates the H&R protection status for the given torrent.

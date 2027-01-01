@@ -904,7 +904,7 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     telemetry.status = wireStatus != nil
     status = wireStatus ?? .stopped
     let wirePercentDone = try c.decodeIfPresent(Double.self, forKey: .percentDone)
-    telemetry.progress = wirePercentDone != nil
+    telemetry.progress = wirePercentDone.map(\.isFinite) ?? false
     let rawPercentDone = wirePercentDone ?? 0
     percentDone = rawPercentDone.isFinite ? min(max(rawPercentDone, 0), 1) : 0
     let decodedTotalSize = max(0, try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0)
@@ -953,7 +953,8 @@ public struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let decodedSizeWhenDone = try c.decodeIfPresent(Int64.self, forKey: .sizeWhenDone)
     sizeWhenDone = max(0, decodedSizeWhenDone ?? decodedTotalSize)
     telemetry.completion =
-      wireLeftUntilDone != nil && decodedSizeWhenDone != nil
+      (wireLeftUntilDone.map { $0 >= 0 } ?? false)
+      && (decodedSizeWhenDone.map { $0 >= 0 } ?? false)
     let wireRecheckProgress = try c.decodeIfPresent(Double.self, forKey: .recheckProgress)
     telemetry.recheck = wireRecheckProgress != nil
     let rawRecheck = wireRecheckProgress ?? 0

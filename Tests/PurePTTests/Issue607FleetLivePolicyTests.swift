@@ -89,6 +89,7 @@ private actor Issue607AppMockTransport: RPCTransport {
         "status": status,
         "percentDone": 1.0,
         "totalSize": 1024,
+        "sizeWhenDone": 1024,
         "leftUntilDone": 0,
         "rateDownload": 0,
         "rateUpload": 0,
