@@ -348,6 +348,34 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   );
 });
 
+test("ENOENT in add arguments or diagnostics preserves partial success", async (t) => {
+  for (const [source, server, name] of [
+    ["ENOENT.torrent", "Home", "Release"],
+    ["file.torrent", "ENOENT", "Release"],
+    ["file.torrent", "Home", "ENOENT"],
+  ]) {
+    await t.test(`${source} / ${server} / ${name}`, async () => {
+      const message = `Added '${name}' on ${server}, but failed to assign labels: offline`;
+      const args = buildAddTorrentArgs({ source, labels: "linux" });
+      await assert.rejects(
+        runPurePTCLI("add", args, {
+          cliPath: "/fake/purept",
+          server,
+          execFileImpl: (bin, argv, _opts, cb) => {
+            const err = new Error(`Command failed: ${bin} ${argv.join(" ")}`);
+            cb(
+              Object.assign(err, { code: 1 }),
+              "",
+              JSON.stringify({ error: message }),
+            );
+          },
+        }),
+        { message },
+      );
+    });
+  }
+});
+
 test("purept-url builds and validates deep links", () => {
   assert.equal(buildOpenURL(), "purept://open");
   assert.equal(buildErrorsURL(), "purept://errors");

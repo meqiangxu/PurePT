@@ -386,13 +386,8 @@ export function runPurePTCLI(subcommand, subArgs = [], options = {}) {
           const execErr =
             /** @type {import("node:child_process").ExecFileException} */ (err);
           const trimmedStderr = String(stderr ?? "").trim();
-          const errMessage = String(execErr.message ?? "").trim();
-          const errCode = execErr.code;
-          if (
-            errCode === "ENOENT" ||
-            /\bENOENT\b/.test(trimmedStderr) ||
-            /\bENOENT\b/.test(errMessage)
-          ) {
+          // Node's error message can include arbitrary arguments and CLI stderr.
+          if (execErr.code === "ENOENT") {
             reject(
               new Error(
                 redactSensitiveText(
