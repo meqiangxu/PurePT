@@ -533,8 +533,13 @@ extension QBittorrentBackend {
       try requireSameSession()
       for patch in patches {
         let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
-        guard !hash.isEmpty else { continue }
-        if requireCompleteTrackers, localSnapshotsByHash[hash] != nil {
+        guard !hash.isEmpty else {
+          if mustRefresh {
+            throw TransmissionRPCError.decodingError("Incomplete torrent inventory")
+          }
+          continue
+        }
+        if mustRefresh, localSnapshotsByHash[hash] != nil {
           throw TransmissionRPCError.decodingError(
             L10n.string("The daemon returned duplicate task identifiers.")
           )

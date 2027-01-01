@@ -532,6 +532,9 @@ public enum BatchOperationReconciler: Sendable {
       else {
         return (.unavailable, .unknown, .missingItem)
       }
+      guard live.telemetry.status else {
+        return (.unavailable, item.status, item.failureCategory)
+      }
       if live.status.isPaused {
         return (.confirmedByLiveState, .confirmed, nil)
       }
@@ -546,6 +549,9 @@ public enum BatchOperationReconciler: Sendable {
       else {
         return (.unavailable, .unknown, .missingItem)
       }
+      guard live.telemetry.status else {
+        return (.unavailable, item.status, item.failureCategory)
+      }
       if !live.status.isPaused {
         return (.confirmedByLiveState, .confirmed, nil)
       }
@@ -559,6 +565,9 @@ public enum BatchOperationReconciler: Sendable {
         live.stableIdentityKey == item.torrentIdentityKey
       else {
         return (.unavailable, .unknown, .missingItem)
+      }
+      guard live.telemetry.status else {
+        return (.unavailable, item.status, item.failureCategory)
       }
       if live.status == .check || live.status == .checkWait {
         return (.confirmedByLiveState, .confirmed, nil)

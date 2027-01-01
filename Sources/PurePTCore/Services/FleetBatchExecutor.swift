@@ -473,7 +473,11 @@ public enum FleetBatchExecutor: Sendable {
         let backend = resolved.backend,
         !targetIDs.isEmpty
       {
-        if let fetched = try? await fetchLiveTorrents(ids: targetIDs, using: backend) {
+        if let fetched = try? await fetchLiveTorrents(
+          ids: targetIDs,
+          using: backend,
+          forceRefresh: true
+        ) {
           let unique = Dictionary(grouping: fetched, by: \.id)
             .compactMapValues { matches in matches.count == 1 ? matches[0] : nil }
           liveTorrentsCache[serverID] = unique
