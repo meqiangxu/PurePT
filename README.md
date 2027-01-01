@@ -55,7 +55,7 @@ Private trackers (NexusPHP, Gazelle, UNIT3D) strictly enforce client whitelists.
   <tr>
     <td width="50%" valign="top">
       <strong>Multi-Server Fleet &amp; <kbd>⌘</kbd> <kbd>K</kbd></strong><br />
-      <sub>Manage a local Mac daemon alongside remote NAS, Docker, and seedbox servers from one unified <b>Fleet Overview</b> with instant cross-server search.</sub>
+      <sub>Manage a local Mac daemon alongside remote NAS, Docker, and seedbox servers from one unified <b>Fleet Overview</b> with instant cross-server search, safety-checked batch actions, and LAN/VPN/remote failover.</sub>
     </td>
     <td width="50%" valign="top">
       <strong>Native SwiftUI · 120Hz</strong><br />
@@ -126,6 +126,8 @@ Download `PurePT-<version>.dmg` (or `.zip`) from **[GitHub Releases](https://git
       <ul>
         <li><b>Transmission &amp; qBittorrent</b> — JSON-RPC and WebUI API v2 with isolated <code>SID</code> cookie auth, auto 403 re-auth, and pseudo-tracker filtering.</li>
         <li><b>Fleet Overview &amp; <kbd>⌘</kbd> <kbd>K</kbd></b> — Opt-in background monitoring across servers with Spotlight-style cross-server search.</li>
+        <li><b>Cross-Server Batch Actions &amp; Operation History</b> — Preview and apply batch actions across servers with per-task PT Safe Mode and H&amp;R rechecks, then reconcile uncertain outcomes before any retry.</li>
+        <li><b>Multi-Server Import &amp; Failover</b> — Review one import for several explicitly selected servers, reconnect to the same server across LAN, VPN, and remote addresses, and bring existing servers in from a secret-free <a href="docs/CONNECTION_LIST_FORMAT.md">connection list</a>.</li>
         <li><b>Daemon &amp; Network Control</b> — Configure peer port, encryption, speed schedules, queues, and limits; credentials live exclusively in <b>macOS Keychain</b>.</li>
       </ul>
     </td>
@@ -384,8 +386,8 @@ open ./PurePT.app
 Tagged releases (`v*`) run `.github/workflows/release.yml` on `macos-15` to lint, test, bundle, optionally sign/notarize, and publish `.dmg`, `.zip`, `purept-companion-chrome-mv3.zip`, and `SHA256SUMS.txt` to GitHub Releases:
 
 ```bash
-git tag v2.1.0
-git push origin v2.1.0
+git tag -a v2.6.0 -m "Release v2.6.0"
+git push origin v2.6.0
 ```
 
 Optional repository secrets (omitting them falls back cleanly to ad-hoc signing / GitHub Releases update prompts):
@@ -397,9 +399,9 @@ Optional repository secrets (omitting them falls back cleanly to ad-hoc signing 
 
 Local Apple Silicon (`arm64`) release packaging & manual tap sync:
 ```bash
-./Scripts/bundle_app.sh --version 2.1.0 --build 1 --arch arm64 --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 2.1.0 --output-dir dist --notarize
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.1.0 --checksums dist/SHA256SUMS.txt --app dist/PurePT.app
+./Scripts/bundle_app.sh --version 2.6.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 2.6.0 --output-dir dist --notarize
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.6.0 --checksums dist/SHA256SUMS.txt --app dist/PurePT.app
 ```
 
 </details>
