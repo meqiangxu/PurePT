@@ -1047,7 +1047,7 @@ public enum MultiServerImportCoordinator: Sendable {
       expectedEpoch: snapshot.epoch
     )
 
-    // Independent live identity verification and qBittorrent v2 duplicate check (fail closed).
+    // Independent live identity verification and qBittorrent duplicate check (fail closed).
     let expectedIdentities = expectedIdentities(for: target)
     let wasVerified = targetWasVerified(target)
     if wasVerified && expectedIdentities.isEmpty {
@@ -1066,8 +1066,7 @@ public enum MultiServerImportCoordinator: Sendable {
     var verifiedSession: SessionConfig?
     let canonicalHashes = source.canonicalInfoHashes
     if let qbBackend = backend as? QBittorrentBackend,
-      let primaryHash = canonicalHashes.first,
-      canonicalHashes.contains(where: { $0.count == 64 })
+      let primaryHash = canonicalHashes.first
     {
       let alternateHash = canonicalHashes.dropFirst().first
       let needsIdentityFetch = needsIdentityVerification && live.identitySnapshot == nil

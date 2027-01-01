@@ -1735,11 +1735,31 @@ struct Issue340MultiServerImportTests {
     #expect(qbtResult.targetOutcomes[0].status == .failed)
     #expect(qbtResult.targetOutcomes[0].failureCategory == .ptSafeBlocked)
     #expect(qbtResult.targetOutcomes[0].submissionAttemptCount == 0)
+    #expect(qbtResult.targetOutcomes[0].recordID == nil)
     #expect(await qbtTransport.loginCount == 1)
     #expect(await qbtTransport.addCount == 0)
-    let qbtRecord = try #require(qbtLog.loadAll().first)
-    #expect(qbtRecord.items.first?.status == .failed)
-    #expect(qbtRecord.items.first?.failureCategory == .ptSafeBlocked)
+    #expect(qbtLog.loadAll().isEmpty)
+
+    // 3b. Login during a direct addTorrent also blocks submission when PT Safe Mode turns on.
+    let directPolicyFlag = LockedFlag()
+    let directTransport = QBTLoginGateTransport(onLogin: {
+      directPolicyFlag.set(true)
+    })
+    let directBackend = QBittorrentBackend(profile: qbtProfile, transport: directTransport)
+    do {
+      _ = try await directBackend.addTorrent(
+        filenameOrMagnet: "magnet:?xt=urn:btih:\(String(repeating: "e", count: 40))",
+        downloadDir: "/downloads",
+        paused: false,
+        labels: [],
+        canSubmit: { !directPolicyFlag.value }
+      )
+      Issue.record("Expected direct addTorrent to fail after login flipped PT Safe Mode on")
+    } catch {
+      #expect(directPolicyFlag.value)
+    }
+    #expect(await directTransport.loginCount == 1)
+    #expect(await directTransport.addCount == 0)
   }
 
   @Test("qBittorrent post-add file selection and start blocks preserve submissionAttemptCount=1")
@@ -1885,6 +1905,7 @@ struct Issue340MultiServerImportTests {
       expectedHash: expectedHash,
       return409OnAdd: true,
       infoReturnsDuplicate: true,
+      infoDuplicateOnlyAfterAdd: true,
       flipPolicyAfterAdd: { dupFlag.set(true) }
     )
     let dupBackend = QBittorrentBackend(profile: qbtProfile, transport: dupTransport)
@@ -1906,7 +1927,7 @@ struct Issue340MultiServerImportTests {
     #expect(dupResult.targetOutcomes[0].wasDuplicate == true)
     #expect(dupResult.targetOutcomes[0].resolvedTorrentID == expectedID)
     #expect(dupResult.targetOutcomes[0].submissionAttemptCount == 1)
-    #expect(await dupTransport.infoCount == 1)
+    #expect(await dupTransport.infoCount == 2)
 
     // 2. HTTP 409 flips PT Safe Mode true, and torrents/info finds no duplicate -> HTTP 409 error.
     let missFlag = LockedFlag()
@@ -1933,7 +1954,7 @@ struct Issue340MultiServerImportTests {
     #expect(missResult.targetOutcomes[0].status == .failed)
     #expect(missResult.targetOutcomes[0].failureCategory == .rpcRejected)
     #expect(missResult.targetOutcomes[0].submissionAttemptCount == 1)
-    #expect(await missTransport.infoCount == 1)
+    #expect(await missTransport.infoCount == 2)
   }
 
   @Test("qBittorrent pure-v2 cached and fresh probes detect matches and block ambiguous prefixes")
@@ -3630,6 +3651,7 @@ private actor QBTPostAddGateTransport: RPCTransport {
   private let expectedHash: String
   private let return409OnAdd: Bool
   private let infoReturnsDuplicate: Bool
+  private let infoDuplicateOnlyAfterAdd: Bool
   private let flipPolicyAfterAdd: (@Sendable () -> Void)?
   private let flipPolicyAfterFilePrio: (@Sendable () -> Void)?
   private(set) var addCount = 0
@@ -3641,12 +3663,14 @@ private actor QBTPostAddGateTransport: RPCTransport {
     expectedHash: String,
     return409OnAdd: Bool = false,
     infoReturnsDuplicate: Bool = false,
+    infoDuplicateOnlyAfterAdd: Bool = false,
     flipPolicyAfterAdd: (@Sendable () -> Void)? = nil,
     flipPolicyAfterFilePrio: (@Sendable () -> Void)? = nil
   ) {
     self.expectedHash = expectedHash
     self.return409OnAdd = return409OnAdd
     self.infoReturnsDuplicate = infoReturnsDuplicate
+    self.infoDuplicateOnlyAfterAdd = infoDuplicateOnlyAfterAdd
     self.flipPolicyAfterAdd = flipPolicyAfterAdd
     self.flipPolicyAfterFilePrio = flipPolicyAfterFilePrio
   }
@@ -3707,7 +3731,7 @@ private actor QBTPostAddGateTransport: RPCTransport {
     }
     if path.hasSuffix("/torrents/info") {
       infoCount += 1
-      if infoReturnsDuplicate {
+      if infoReturnsDuplicate && (!infoDuplicateOnlyAfterAdd || addCount > 0) {
         let infoJSON = """
           [{"hash": "\(expectedHash)", "name": "Existing Release", "state": "pausedUP"}]
           """
@@ -3767,9 +3791,38 @@ private actor QBTLoginGateTransport: RPCTransport {
       }
       return (Data("Ok.".utf8), response)
     }
+    if path.hasSuffix("/app/webapiVersion") {
+      return try Self.httpResponse(url: url, body: Data("2.11.0".utf8))
+    }
+    if path.hasSuffix("/app/preferences") {
+      let prefs = """
+        {
+          "dht":true,
+          "pex":false,
+          "lsd":false,
+          "save_path":"/downloads",
+          "alt_dl_limit":0,
+          "alt_up_limit":0
+        }
+        """
+      return try Self.httpResponse(url: url, body: Data(prefs.utf8))
+    }
+    if path.hasSuffix("/transfer/speedLimitsMode") {
+      return try Self.httpResponse(url: url, body: Data("0".utf8))
+    }
+    if path.hasSuffix("/torrents/info") {
+      return try Self.httpResponse(url: url, body: Data("[]".utf8))
+    }
     if path.hasSuffix("/torrents/add") {
       addCount += 1
     }
+    return try Self.httpResponse(url: url, body: Data("Ok.".utf8))
+  }
+
+  private static func httpResponse(
+    url: URL,
+    body: Data
+  ) throws -> (Data, URLResponse) {
     guard
       let response = HTTPURLResponse(
         url: url,
@@ -3780,7 +3833,7 @@ private actor QBTLoginGateTransport: RPCTransport {
     else {
       throw URLError(.badServerResponse)
     }
-    return (Data("Ok.".utf8), response)
+    return (body, response)
   }
 }
 
