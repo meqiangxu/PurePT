@@ -34,6 +34,16 @@ test("package.json declares expected Raycast manifest commands, scripts, devDepe
   assert.equal(pkg.name, "purept");
   assert.equal(pkg.title, "PurePT");
   assert.equal(pkg.icon, "command-icon.png");
+  assert.deepEqual(pkg.platforms, ["macOS"]);
+  for (const cmd of pkg.commands) {
+    assert.equal(cmd.subtitle, "PurePT");
+  }
+  for (const pref of pkg.preferences) {
+    assert.ok(
+      typeof pref.placeholder === "string" && pref.placeholder.length > 0,
+      `Missing placeholder for preference: ${pref.name}`,
+    );
+  }
 
   const iconPath = join(RAYCAST_ROOT, "assets", pkg.icon);
   assert.ok(existsSync(iconPath), `Missing Raycast icon asset: ${iconPath}`);
@@ -79,6 +89,9 @@ test("package.json declares expected Raycast manifest commands, scripts, devDepe
   }
   const prefNames = pkg.preferences.map((p) => p.name);
   assert.deepEqual(prefNames, ["cliPath", "defaultServer"]);
+  const cliPathPref = pkg.preferences.find((p) => p.name === "cliPath");
+  assert.equal(cliPathPref?.type, "file");
+  assert.equal(cliPathPref?.required, false);
 });
 
 test("purept-cli builds argument arrays safely without shell interpolation", async () => {
@@ -174,6 +187,18 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
         null,
         JSON.stringify({
           serverName: "https://tracker.example/announce?passkey=supersecret123",
+          engine: "transmission",
+          isPTSafe: true,
+          unsafeProtocols: [],
+          isTurtleModeEnabled: false,
+          uploadSpeedBytesPerSecond: 100,
+          downloadSpeedBytesPerSecond: 200,
+          activeTorrentCount: 1,
+          seedingTorrentCount: 1,
+          pausedTorrentCount: 0,
+          errorTorrentCount: 0,
+          protectedHitAndRunCount: 0,
+          topHitAndRunTimers: [],
           "https://tracker.example/announce?downhash=keysecret999": "ok",
         }),
         "",
@@ -184,21 +209,104 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   assert.ok(!JSON.stringify(parsed).includes("keysecret999"));
   assert.ok(JSON.stringify(parsed).includes("REDACTED"));
 
-  // Regression: escaped quotes adjacent to sensitive key=value must remain valid JSON
-  const quotedEscapeParsed = await runPurePTCLI("status", [], {
-    cliPath: "/fake/purept",
-    execFileImpl: (_bin, _argv, _opts, cb) => {
-      cb(
-        null,
-        JSON.stringify({ torrentName: 'Release "passkey=abc123secret" 2026' }),
-        "",
-      );
-    },
-  });
-  assert.equal(
-    quotedEscapeParsed.torrentName,
-    'Release "passkey=REDACTED" 2026',
+  // Missing CLI (ENOENT) surfaces actionable install / preference guidance
+  await assert.rejects(
+    runPurePTCLI("status", [], {
+      cliPath: "/missing/purept",
+      execFileImpl: (_bin, _argv, _opts, cb) => {
+        const err = Object.assign(new Error("spawn /missing/purept ENOENT"), {
+          code: "ENOENT",
+        });
+        cb(err, "", "");
+      },
+    }),
+    /PurePT CLI not found.*brew install --cask meqiangxu\/tap\/purept.*purept CLI Path/,
   );
+
+  // Empty stderr must not echo Node's full command line (containing torrent source URL/passkey)
+  const dlPasskey = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const dlURL = `https://tracker.example/download/123/${dlPasskey}`;
+  await assert.rejects(
+    () =>
+      runPurePTCLI("add", buildAddTorrentArgs({ source: dlURL }), {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          const err = Object.assign(
+            new Error(`Command failed: /fake/purept add --json -- ${dlURL}`),
+            { code: 1 },
+          );
+          cb(err, "", "");
+        },
+      }),
+    (err) => {
+      assert.match(err.message, /exit code 1/);
+      assert.ok(!err.message.includes(dlPasskey));
+      assert.ok(!err.message.includes(dlURL));
+      return true;
+    },
+  );
+
+  // Killed/timeout without stderr reports signal without leaking command args
+  await assert.rejects(
+    () =>
+      runPurePTCLI("add", buildAddTorrentArgs({ source: dlURL }), {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          const err = Object.assign(
+            new Error(`Command failed: /fake/purept add --json -- ${dlURL}`),
+            { killed: true, signal: "SIGTERM" },
+          );
+          cb(err, "", "");
+        },
+      }),
+    (err) => {
+      assert.match(err.message, /SIGTERM/);
+      assert.ok(!err.message.includes(dlPasskey));
+      return true;
+    },
+  );
+
+  // Non-JSON stderr echoing the download URL still redacts the passkey
+  await assert.rejects(
+    () =>
+      runPurePTCLI("add", buildAddTorrentArgs({ source: dlURL }), {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          const err = Object.assign(new Error("Command failed"), { code: 1 });
+          cb(err, "", `Failed to fetch ${dlURL}`);
+        },
+      }),
+    (err) => {
+      assert.ok(!err.message.includes(dlPasskey));
+      assert.ok(err.message.includes("REDACTED"));
+      return true;
+    },
+  );
+
+  // Empty stdout and malformed shapes reject instead of resolving {}
+  for (const [subcmd, stdout] of [
+    ["status", ""],
+    ["status", "{}"],
+    ["status", JSON.stringify({ serverName: "Seedbox" })],
+    ["errors", ""],
+    ["errors", "{}"],
+    ["errors", JSON.stringify({ serverName: "Seedbox", diagnoses: "bad" })],
+    ["turtle", "{}"],
+    ["reannounce", "{}"],
+    ["add", "{}"],
+  ]) {
+    await assert.rejects(
+      runPurePTCLI(subcmd, [], {
+        cliPath: "/fake/purept",
+        execFileImpl: (_bin, _argv, _opts, cb) => {
+          cb(null, stdout, "");
+        },
+      }),
+      stdout
+        ? new RegExp(`Unexpected output from purept CLI '${subcmd}'`)
+        : new RegExp(`Empty output from purept CLI '${subcmd}'`),
+    );
+  }
 
   await assert.rejects(
     () =>
@@ -222,6 +330,85 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
       return true;
     },
   );
+});
+
+test("servers accepts empty and populated arrays of redacted server summaries", async () => {
+  const server = {
+    id: "7b27c65d-690b-4ca7-9ec6-82899f24257d",
+    name: 'Home "passkey=abc123secret" 2026',
+    engine: "transmission",
+    address: "localhost:9091",
+    useHTTPS: false,
+    isLocal: true,
+    isActive: true,
+    fleetMonitoringEnabled: false,
+  };
+  const readServers = (payload) =>
+    runPurePTCLI("servers", [], {
+      cliPath: "/fake/purept",
+      execFileImpl: (_bin, _argv, _opts, cb) =>
+        cb(null, JSON.stringify(payload), ""),
+    });
+
+  assert.deepEqual(await readServers([]), []);
+  // Quoted key=value text must remain valid after recursive redaction.
+  assert.deepEqual(await readServers([server]), [
+    { ...server, name: 'Home "passkey=REDACTED" 2026' },
+  ]);
+  for (const malformed of [
+    server,
+    [null],
+    [server, { ...server, isActive: "yes" }],
+  ]) {
+    await assert.rejects(
+      readServers(malformed),
+      /Unexpected output.*'servers'/,
+    );
+  }
+});
+
+for (const command of ["status", "errors"]) {
+  test(`${command} hides synchronous CLI errors before usePromise receives them`, async () => {
+    await assert.rejects(
+      runPurePTCLI(command, [], {
+        cliPath: "/fake/purept",
+        server: "Home\0 passkey=sample123",
+      }),
+      (err) => {
+        assert.match(err.message, /Could not start PurePT CLI/);
+        assert.doesNotMatch(err.stack, /sample123|--server/);
+        return true;
+      },
+    );
+  });
+}
+
+test("ENOENT in add arguments or diagnostics preserves partial success", async (t) => {
+  for (const [source, server, name] of [
+    ["ENOENT.torrent", "Home", "Release"],
+    ["file.torrent", "ENOENT", "Release"],
+    ["file.torrent", "Home", "ENOENT"],
+  ]) {
+    await t.test(`${source} / ${server} / ${name}`, async () => {
+      const message = `Added '${name}' on ${server}, but failed to assign labels: offline`;
+      const args = buildAddTorrentArgs({ source, labels: "linux" });
+      await assert.rejects(
+        runPurePTCLI("add", args, {
+          cliPath: "/fake/purept",
+          server,
+          execFileImpl: (bin, argv, _opts, cb) => {
+            const err = new Error(`Command failed: ${bin} ${argv.join(" ")}`);
+            cb(
+              Object.assign(err, { code: 1 }),
+              "",
+              JSON.stringify({ error: message }),
+            );
+          },
+        }),
+        { message },
+      );
+    });
+  }
 });
 
 test("purept-url builds and validates deep links", () => {
@@ -648,12 +835,58 @@ test("redactor handles malformed URLs without stack overflow and matches Sensiti
       '{"Cookie":"SID=mysecret12345; path=/"}',
       '{"Cookie":"SID=REDACTED; path=/"}',
     ],
+    ["PHPSESSID=secretphp123", "PHPSESSID=REDACTED"],
+    [
+      "Cookie: PHPSESSID=secretphp123; theme=dark",
+      "Cookie: PHPSESSID=REDACTED; theme=dark",
+    ],
+    ["session=secretsess456", "session=REDACTED"],
+    [
+      "Set-Cookie: session=secretsess456; HttpOnly",
+      "Set-Cookie: session=REDACTED; HttpOnly",
+    ],
+    ["rack.session=secrack789", "rack.session=REDACTED"],
+    ["connect.sid=s%3Asecretconnect.sig", "connect.sid=REDACTED"],
+    [
+      "Cookie: theme=dark; connect.sid=s%3Asecretconnect.sig; PHPSESSID=p1",
+      "Cookie: theme=dark; connect.sid=REDACTED; PHPSESSID=REDACTED",
+    ],
+    ["ASP.NET_SessionId=aspsec123", "ASP.NET_SessionId=REDACTED"],
+    [
+      '{"PHPSESSID":"s1","connect.sid":"s2","session":"s3"}',
+      '{"PHPSESSID":"REDACTED","connect.sid":"REDACTED","session":"REDACTED"}',
+    ],
   ];
   for (const [raw, expected] of cookieVectors) {
     const out = redactSensitiveText(raw);
     assert.equal(out, expected);
     assert.equal(redactSensitiveText(out), out);
   }
+  // Download-path passkeys are redacted while numeric IDs, .torrent filenames, and release URLs stay intact
+  assert.equal(
+    redactTrackerURL(
+      "https://tracker.example/download/123/a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    ),
+    "https://tracker.example/download/123/REDACTED",
+  );
+  assert.equal(
+    redactSensitiveText(
+      "Failed https://tracker.example/download/123/a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    ),
+    "Failed https://tracker.example/download/123/REDACTED",
+  );
+  assert.equal(
+    redactTrackerURL(
+      "https://tracker.example/download/a1b2c3d4e5f60718293a4b5c6d7e8f90/123.torrent",
+    ),
+    "https://tracker.example/download/REDACTED/123.torrent",
+  );
+  assert.equal(
+    redactTrackerURL(
+      "https://github.com/meqiangxu/PurePT/releases/download/v2.4.0/PurePT-2.4.0.dmg",
+    ),
+    "https://github.com/meqiangxu/PurePT/releases/download/v2.4.0/PurePT-2.4.0.dmg",
+  );
   assert.equal(
     redactTrackerURL("tracker.org/0123456789abcdef0123456789abcdef "),
     "tracker.org/REDACTED",

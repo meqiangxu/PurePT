@@ -32,8 +32,10 @@ const RAYCAST_ROOT = join(__dirname, "..");
 
 function createReactHarness() {
   const states = [];
+  const refs = [];
   const effects = [];
   let stateCursor = 0;
+  let refCursor = 0;
   let effectCursor = 0;
 
   const React = {
@@ -58,6 +60,14 @@ function createReactHarness() {
       };
       return [states[idx], setState];
     },
+    useRef(initial) {
+      const idx = refCursor;
+      refCursor += 1;
+      if (!(idx in refs)) {
+        refs[idx] = { current: initial };
+      }
+      return refs[idx];
+    },
     useEffect(fn) {
       const idx = effectCursor;
       effectCursor += 1;
@@ -69,6 +79,7 @@ function createReactHarness() {
 
   function render(Component) {
     stateCursor = 0;
+    refCursor = 0;
     effectCursor = 0;
     return Component();
   }
@@ -124,11 +135,14 @@ function createRaycastMock({ prefs = {}, onOpen, onToast, onHUD } = {}) {
     },
     Form,
     Icon: {
+      AppWindow: "app-window",
       ArrowClockwise: "arrow-clockwise",
       ArrowUpCircle: "arrow-up-circle",
       CheckCircle: "check-circle",
       Clock: "clock",
       ExclamationMark: "exclamation",
+      Gear: "gear",
+      Plus: "plus",
       Tray: "tray",
       Warning: "warning",
     },
@@ -136,6 +150,7 @@ function createRaycastMock({ prefs = {}, onOpen, onToast, onHUD } = {}) {
     Toast: { Style: { Animated: "animated", Failure: "failure" } },
     getPreferenceValues: () => prefs,
     open: async (url) => onOpen?.(url),
+    openExtensionPreferences: async () => onOpen?.("raycast://preferences"),
     showToast: async (toast) => onToast?.(toast),
     showHUD: async (msg) => onHUD?.(msg),
   };
@@ -159,6 +174,41 @@ function loadTSXCommand(relPath, { react, raycast, cliOverride = {} }) {
     }
     if (specifier === "@raycast/api") {
       return raycast;
+    }
+    if (specifier === "@raycast/utils") {
+      return {
+        showFailureToast: async (error, options = {}) =>
+          raycast.showToast({
+            style: raycast.Toast.Style.Failure,
+            title: options.title ?? "Error",
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        usePromise(fn, args = []) {
+          const [data, setData] = react.useState(undefined);
+          const [error, setError] = react.useState(undefined);
+          const [isLoading, setIsLoading] = react.useState(true);
+          const run = () => {
+            setIsLoading(true);
+            setError(undefined);
+            Promise.resolve()
+              .then(() => fn(...args))
+              .then(
+                (result) => {
+                  setData(result);
+                  setIsLoading(false);
+                },
+                (err) => {
+                  setError(err instanceof Error ? err : new Error(String(err)));
+                  setIsLoading(false);
+                },
+              );
+          };
+          react.useEffect(() => {
+            run();
+          }, args);
+          return { data, error, isLoading, revalidate: run };
+        },
+      };
     }
     if (specifier === "./purept-cli.js") {
       return { ...pureptCli, ...cliOverride };
@@ -323,9 +373,18 @@ test(
     harness.render(Status);
     await harness.flushEffectsAndMicrotasks();
     const tree = harness.render(Status);
+    assert.equal(tree.props.navigationTitle, undefined);
+    assert.ok(typeof tree.props.searchBarPlaceholder === "string");
     const items = findNodes(tree, (n) => n.type === raycast.List.Item);
     assert.ok(items.some((i) => i.props.title === "PT Safe Mode Warning"));
     assert.ok(items.some((i) => i.props.title === "Linux.ISO"));
+    const allActions = findNodes(tree, (n) => n.type === raycast.Action);
+    for (const action of allActions) {
+      assert.ok(
+        action.props.icon,
+        `Missing icon on action ${action.props.title}`,
+      );
+    }
     const errorsAction = findNodes(
       tree,
       (n) =>
@@ -354,6 +413,14 @@ test(
     );
     assert.equal(emptyViews.length, 1);
     assert.ok(!emptyViews[0].props.description.includes("statusleak9"));
+    assert.ok(
+      findNodes(
+        errTree,
+        (n) =>
+          n.type === raycast.Action &&
+          n.props.title === "Open Extension Preferences",
+      ).length === 1,
+    );
   },
 );
 
@@ -403,7 +470,16 @@ test(
     listHarness.render(ErrorsList);
     await listHarness.flushEffectsAndMicrotasks();
     const listTree = listHarness.render(ErrorsList);
+    assert.equal(listTree.props.navigationTitle, undefined);
+    assert.ok(typeof listTree.props.searchBarPlaceholder === "string");
     assert.equal(listTree.props.isShowingDetail, true);
+    const errorActions = findNodes(listTree, (n) => n.type === raycast.Action);
+    for (const action of errorActions) {
+      assert.ok(
+        action.props.icon,
+        `Missing icon on action ${action.props.title}`,
+      );
+    }
     const detail = findNodes(
       listTree,
       (n) => n.type === raycast.List.Item.Detail,
@@ -432,6 +508,14 @@ test(
     assert.equal(errEmpty.length, 1);
     assert.equal(errEmpty[0].props.title, "Could Not Load Errors");
     assert.ok(!errEmpty[0].props.description.includes("errleak7"));
+    assert.ok(
+      findNodes(
+        errTree,
+        (n) =>
+          n.type === raycast.Action &&
+          n.props.title === "Open Extension Preferences",
+      ).length === 1,
+    );
   },
 );
 
@@ -469,6 +553,7 @@ test(
 
     // Empty submit shows failure toast without calling CLI
     let tree = harness.render(AddTorrent);
+    assert.equal(tree.props.navigationTitle, undefined);
     const getSubmit = (t) =>
       findNodes(t, (n) => n.type === raycast.Action.SubmitForm)[0];
     await getSubmit(tree).props.onSubmit();
@@ -556,5 +641,155 @@ test(
     assert.equal(toasts.at(-1).style, "failure");
     assert.equal(toasts.at(-1).title, "Could not add torrent");
     assert.ok(!toasts.at(-1).message.includes("addleak6"));
+
+    // Concurrent double-submit while first add is pending only invokes CLI once
+    let resolvePending;
+    let pendingCalls = 0;
+    const pendingHarness = createReactHarness();
+    const AddTorrentPending = loadTSXCommand("src/add-torrent.tsx", {
+      react: pendingHarness.React,
+      raycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          pendingCalls += 1;
+          return new Promise((resolve) => {
+            resolvePending = resolve;
+          });
+        },
+      },
+    });
+    let pendingTree = pendingHarness.render(AddTorrentPending);
+    findNodes(pendingTree, (n) => n.type === raycast.Form.TextField)
+      .find((f) => f.props.id === "source")
+      .props.onChange(magnet);
+    pendingTree = pendingHarness.render(AddTorrentPending);
+    const submitAction = getSubmit(pendingTree);
+    submitAction.props.onSubmit();
+    submitAction.props.onSubmit();
+    await pendingHarness.flushEffectsAndMicrotasks();
+    assert.equal(pendingCalls, 1);
+    resolvePending({
+      serverName: "Seedbox",
+      torrentName: "Ubuntu.ISO",
+      isDuplicate: false,
+      paused: false,
+    });
+    await pendingHarness.flushEffectsAndMicrotasks();
+    // Subsequent submission after completion is allowed again
+    submitAction.props.onSubmit();
+    await pendingHarness.flushEffectsAndMicrotasks();
+    assert.equal(pendingCalls, 2);
+    resolvePending({
+      serverName: "Seedbox",
+      torrentName: "Ubuntu.ISO",
+      isDuplicate: true,
+      paused: false,
+    });
+    await pendingHarness.flushEffectsAndMicrotasks();
+
+    // open() failure on valid deep link shows "Could not open PurePT" toast
+    const openFailToasts = [];
+    const openFailHarness = createReactHarness();
+    const openFailRaycast = createRaycastMock({
+      onToast: (t) => openFailToasts.push(t),
+      onOpen: async () => {
+        throw new Error("No application found passkey=openleak1");
+      },
+    });
+    const AddTorrentOpenFail = loadTSXCommand("src/add-torrent.tsx", {
+      react: openFailHarness.React,
+      raycast: openFailRaycast,
+    });
+    let openFailTree = openFailHarness.render(AddTorrentOpenFail);
+    findNodes(openFailTree, (n) => n.type === openFailRaycast.Form.TextField)
+      .find((f) => f.props.id === "source")
+      .props.onChange(magnet);
+    openFailTree = openFailHarness.render(AddTorrentOpenFail);
+    const openFailAction = findNodes(
+      openFailTree,
+      (n) =>
+        n.type === openFailRaycast.Action &&
+        n.props.title === "Open in PurePT App",
+    )[0];
+    await openFailAction.props.onAction();
+    await openFailHarness.flushEffectsAndMicrotasks();
+    assert.equal(openFailToasts.at(-1).title, "Could not open PurePT");
+    assert.ok(!openFailToasts.at(-1).message.includes("openleak1"));
+  },
+);
+
+test(
+  "StatusCommand and ErrorsCommand handle open() failures with redacted failure toasts",
+  tsSkipOption,
+  async () => {
+    const statusToasts = [];
+    const statusRaycast = createRaycastMock({
+      onToast: (t) => statusToasts.push(t),
+      onOpen: async () => {
+        throw new Error("Scheme not registered PHPSESSID=statopen1");
+      },
+    });
+    const statusHarness = createReactHarness();
+    const Status = loadTSXCommand("src/status.tsx", {
+      react: statusHarness.React,
+      raycast: statusRaycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Empty output from purept CLI 'status'");
+        },
+      },
+    });
+    statusHarness.render(Status);
+    await statusHarness.flushEffectsAndMicrotasks();
+    const statusTree = statusHarness.render(Status);
+    const statusEmpty = findNodes(
+      statusTree,
+      (n) => n.type === statusRaycast.List.EmptyView,
+    );
+    assert.equal(statusEmpty.length, 1);
+    assert.equal(statusEmpty[0].props.title, "Could Not Load PurePT Status");
+    const statusOpenAction = findNodes(
+      statusTree,
+      (n) => n.type === statusRaycast.Action && n.props.title === "Open PurePT",
+    )[0];
+    await statusOpenAction.props.onAction();
+    assert.equal(statusToasts.at(-1).style, "failure");
+    assert.equal(statusToasts.at(-1).title, "Could not open PurePT");
+    assert.ok(!statusToasts.at(-1).message.includes("statopen1"));
+
+    const errorsToasts = [];
+    const errorsRaycast = createRaycastMock({
+      onToast: (t) => errorsToasts.push(t),
+      onOpen: async () => {
+        throw new Error("App missing connect.sid=erropen2");
+      },
+    });
+    const errorsHarness = createReactHarness();
+    const Errors = loadTSXCommand("src/errors.tsx", {
+      react: errorsHarness.React,
+      raycast: errorsRaycast,
+      cliOverride: {
+        runPurePTCLI: async () => {
+          throw new Error("Unexpected output from purept CLI 'errors'");
+        },
+      },
+    });
+    errorsHarness.render(Errors);
+    await errorsHarness.flushEffectsAndMicrotasks();
+    const errorsTree = errorsHarness.render(Errors);
+    const errorsEmpty = findNodes(
+      errorsTree,
+      (n) => n.type === errorsRaycast.List.EmptyView,
+    );
+    assert.equal(errorsEmpty.length, 1);
+    assert.equal(errorsEmpty[0].props.title, "Could Not Load Errors");
+    const errorsOpenAction = findNodes(
+      errorsTree,
+      (n) => n.type === errorsRaycast.Action && n.props.title === "Open PurePT",
+    )[0];
+    await errorsOpenAction.props.onAction();
+    assert.equal(errorsToasts.at(-1).style, "failure");
+    assert.equal(errorsToasts.at(-1).title, "Could not open PurePT");
+    assert.ok(!errorsToasts.at(-1).message.includes("erropen2"));
   },
 );

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { redactSensitiveText } from "./redactor.js";
+import { redactSensitiveText, redactTrackerURL } from "./redactor.js";
 
 /**
  * @callback ExecFileCallback
@@ -214,6 +214,170 @@ function redactParsedJSON(value) {
 }
 
 /**
+ * Returns true if `value` is a non-null, non-array object.
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Returns true if `value` is a finite number.
+ * @param {unknown} value
+ * @returns {value is number}
+ */
+function isFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * Returns true if `value` is an array of strings.
+ * @param {unknown} value
+ * @returns {value is string[]}
+ */
+function isStringArray(value) {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+/**
+ * Validates that parsed CLI JSON matches the expected shape for `subcommand`.
+ * @param {string} subcommand
+ * @param {unknown} data
+ * @returns {boolean}
+ */
+function validateCLIOutput(subcommand, data) {
+  if (subcommand === "servers") {
+    return (
+      Array.isArray(data) &&
+      data.every(
+        (server) =>
+          isPlainObject(server) &&
+          typeof server.id === "string" &&
+          typeof server.name === "string" &&
+          typeof server.engine === "string" &&
+          typeof server.address === "string" &&
+          typeof server.useHTTPS === "boolean" &&
+          typeof server.isLocal === "boolean" &&
+          typeof server.isActive === "boolean" &&
+          typeof server.fleetMonitoringEnabled === "boolean",
+      )
+    );
+  }
+  if (!isPlainObject(data)) {
+    return false;
+  }
+  switch (subcommand) {
+    case "status":
+      return (
+        typeof data.serverName === "string" &&
+        typeof data.engine === "string" &&
+        typeof data.isPTSafe === "boolean" &&
+        isStringArray(data.unsafeProtocols) &&
+        typeof data.isTurtleModeEnabled === "boolean" &&
+        isFiniteNumber(data.uploadSpeedBytesPerSecond) &&
+        isFiniteNumber(data.downloadSpeedBytesPerSecond) &&
+        isFiniteNumber(data.activeTorrentCount) &&
+        isFiniteNumber(data.seedingTorrentCount) &&
+        isFiniteNumber(data.pausedTorrentCount) &&
+        isFiniteNumber(data.errorTorrentCount) &&
+        isFiniteNumber(data.protectedHitAndRunCount) &&
+        Array.isArray(data.topHitAndRunTimers) &&
+        data.topHitAndRunTimers.every(
+          (timer) =>
+            isPlainObject(timer) &&
+            typeof timer.id === "string" &&
+            typeof timer.torrentName === "string" &&
+            typeof timer.remainingSummary === "string",
+        )
+      );
+    case "errors":
+      return (
+        typeof data.serverName === "string" &&
+        Array.isArray(data.diagnoses) &&
+        data.diagnoses.every(
+          (item) =>
+            isPlainObject(item) &&
+            typeof item.torrentID === "string" &&
+            typeof item.torrentName === "string" &&
+            typeof item.redactedErrorMessage === "string" &&
+            isStringArray(item.trackerHosts),
+        )
+      );
+    case "turtle":
+      return (
+        typeof data.serverName === "string" &&
+        typeof data.isEnabled === "boolean" &&
+        isFiniteNumber(data.altSpeedDownKBps) &&
+        isFiniteNumber(data.altSpeedUpKBps)
+      );
+    case "reannounce":
+      return (
+        typeof data.serverName === "string" &&
+        isStringArray(data.reannouncedIDs) &&
+        Array.isArray(data.skippedCooldown) &&
+        data.skippedCooldown.every(
+          (entry) =>
+            isPlainObject(entry) &&
+            typeof entry.torrentID === "string" &&
+            isFiniteNumber(entry.retryAfterSeconds),
+        )
+      );
+    case "add":
+      return (
+        typeof data.serverName === "string" &&
+        typeof data.torrentName === "string" &&
+        typeof data.isDuplicate === "boolean" &&
+        typeof data.paused === "boolean"
+      );
+    default:
+      return true;
+  }
+}
+
+/**
+ * Redacts verbatim URL arguments echoed in CLI errors before running general redaction.
+ * @param {string} message
+ * @param {string[]} subArgs
+ * @returns {string}
+ */
+function redactCLIErrorMessage(message, subArgs) {
+  let out = String(message ?? "");
+  for (const arg of subArgs) {
+    if (arg && (arg.includes("://") || /^magnet:\?/i.test(arg))) {
+      out = out.split(arg).join(redactTrackerURL(arg));
+    }
+  }
+  return redactSensitiveText(out);
+}
+
+/**
+ * Builds a concise error message without echoing Node's `Command failed: <bin> <args...>` line.
+ * @param {string} subcommand
+ * @param {import("node:child_process").ExecFileException} execErr
+ * @returns {string}
+ */
+function formatExecFailureFallback(subcommand, execErr) {
+  const errCode = execErr.code;
+  const errMessage = String(execErr.message ?? "").trim();
+  if (execErr.killed && execErr.signal) {
+    return `PurePT CLI '${subcommand}' was terminated (${execErr.signal})`;
+  }
+  if (typeof errCode === "number") {
+    return `PurePT CLI '${subcommand}' failed with exit code ${errCode}`;
+  }
+  if (typeof errCode === "string" && errCode) {
+    return `PurePT CLI '${subcommand}' failed (${errCode})`;
+  }
+  if (errMessage && !/^Command failed:/i.test(errMessage)) {
+    return errMessage;
+  }
+  return `PurePT CLI '${subcommand}' failed`;
+}
+
+/**
  * Executes the `purept` CLI via `execFile` (no shell) and parses redacted JSON output.
  * @param {string} subcommand
  * @param {string[]} [subArgs]
@@ -230,44 +394,79 @@ export function runPurePTCLI(subcommand, subArgs = [], options = {}) {
   const execFn = options.execFileImpl ?? execFile;
 
   return new Promise((resolve, reject) => {
-    execFn(
-      binPath,
-      args,
-      { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err) {
-          const rawErr = String(
-            stderr || err.message || "PurePT CLI command failed",
-          ).trim();
-          let message = rawErr;
+    /** @type {ExecFileCallback} */
+    const handleResult = (err, stdout, stderr) => {
+      if (err) {
+        const execErr =
+          /** @type {import("node:child_process").ExecFileException} */ (err);
+        const trimmedStderr = String(stderr ?? "").trim();
+        // Node's error message can include arbitrary arguments and CLI stderr.
+        if (execErr.code === "ENOENT") {
+          reject(
+            new Error(
+              redactSensitiveText(
+                `PurePT CLI not found (${binPath}). Install PurePT via 'brew install --cask meqiangxu/tap/purept' or GitHub Releases, or set the "purept CLI Path" preference in Raycast.`,
+              ),
+            ),
+          );
+          return;
+        }
+        let message = trimmedStderr
+          ? trimmedStderr
+          : formatExecFailureFallback(subcommand, execErr);
+        if (trimmedStderr) {
           try {
-            const parsedErr = JSON.parse(rawErr);
+            const parsedErr = JSON.parse(trimmedStderr);
             if (parsedErr && typeof parsedErr.error === "string") {
               message = parsedErr.error;
             }
           } catch {
             // Keep raw stderr when non-JSON
           }
-          reject(new Error(redactSensitiveText(message)));
-          return;
         }
+        reject(new Error(redactCLIErrorMessage(message, subArgs)));
+        return;
+      }
 
-        const rawOut = String(stdout ?? "").trim();
-        if (!rawOut) {
-          resolve({});
-          return;
-        }
-        try {
-          resolve(redactParsedJSON(JSON.parse(rawOut)));
-        } catch {
-          reject(
-            new Error(
-              `Invalid JSON from purept CLI: ${redactSensitiveText(rawOut)}`,
-            ),
-          );
-        }
-      },
-    );
+      const rawOut = String(stdout ?? "").trim();
+      if (!rawOut) {
+        reject(new Error(`Empty output from purept CLI '${subcommand}'`));
+        return;
+      }
+      /** @type {unknown} */
+      let parsed;
+      try {
+        parsed = redactParsedJSON(JSON.parse(rawOut));
+      } catch {
+        reject(
+          new Error(
+            `Invalid JSON from purept CLI: ${redactSensitiveText(rawOut)}`,
+          ),
+        );
+        return;
+      }
+      if (!validateCLIOutput(subcommand, parsed)) {
+        reject(new Error(`Unexpected output from purept CLI '${subcommand}'`));
+        return;
+      }
+      resolve(parsed);
+    };
+
+    try {
+      execFn(
+        binPath,
+        args,
+        { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+        handleResult,
+      );
+    } catch {
+      // Synchronous argument errors can echo raw preferences in usePromise's toast and logs.
+      reject(
+        new Error(
+          "Could not start PurePT CLI. Check the CLI path and command arguments.",
+        ),
+      );
+    }
   });
 }
 

@@ -1,6 +1,6 @@
 import { Toast, getPreferenceValues, showHUD, showToast } from "@raycast/api";
+import { showFailureToast } from "@raycast/utils";
 import {
-  PurePTPreferences,
   RedactedReannounceResult,
   formatReannounceHUD,
   runPurePTCLI,
@@ -8,7 +8,7 @@ import {
 import { redactSensitiveText } from "./redactor.js";
 
 export default async function ReannounceErrorsCommand() {
-  const prefs = getPreferenceValues<PurePTPreferences>();
+  const prefs = getPreferenceValues<Preferences>();
   await showToast({
     style: Toast.Style.Animated,
     title: "Re-announcing errored torrents...",
@@ -24,12 +24,11 @@ export default async function ReannounceErrorsCommand() {
     );
     await showHUD(formatReannounceHUD(result));
   } catch (err) {
-    await showToast({
-      style: Toast.Style.Failure,
-      title: "Re-announce failed",
-      message: redactSensitiveText(
-        err instanceof Error ? err.message : String(err),
+    await showFailureToast(
+      new Error(
+        redactSensitiveText(err instanceof Error ? err.message : String(err)),
       ),
-    });
+      { title: "Re-announce failed" },
+    );
   }
 }

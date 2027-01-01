@@ -10,7 +10,7 @@ For development builds and manual import, see [Development & Offline Verificatio
 
 ## Features
 
-This extension ships **5 commands** (there is no general torrent search command):
+This extension ships **5 commands**:
 
 - **PurePT Status** (`status`): Live upload/download speeds, PT Safe Mode badge, Turtle Mode indicator, and H&R countdown timers.
 - **PurePT Tracker Errors** (`errors`): Diagnosed tracker/local torrent errors with passkeys and credentials redacted.
