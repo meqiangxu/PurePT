@@ -44,6 +44,7 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetBatchPrepareGeneration: UInt64 = 0
   @ObservationIgnored var fleetBatchReconcileGeneration: UInt64 = 0
   @ObservationIgnored var multiServerImportProbeGeneration: UInt64 = 0
+  @ObservationIgnored var multiServerImportProbeMonitorGenerations: [UUID: UInt64] = [:]
   @ObservationIgnored var multiServerImportProbeTask: Task<Void, Never>?
   @ObservationIgnored var multiServerImportIsFullProbing: Bool = false
   @ObservationIgnored var multiServerImportDestinationProbeTasks: [UUID: Task<Void, Never>] = [:]

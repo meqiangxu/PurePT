@@ -160,7 +160,7 @@ extension AppState {
     )
   }
 
-  private struct BoundRoutedEndpoint: Sendable {
+  struct BoundRoutedEndpoint: Sendable {
     let effectiveProfile: ServerProfile
     let activeEndpoint: ServerEndpoint
     let connectionToken: String
@@ -178,7 +178,7 @@ extension AppState {
     }
   }
 
-  private func resolveBoundRoutedEndpoint(for profile: ServerProfile) -> BoundRoutedEndpoint? {
+  func resolveBoundRoutedEndpoint(for profile: ServerProfile) -> BoundRoutedEndpoint? {
     guard let fleetBinding = resolvedFleetServerBinding(for: profile) else {
       return nil
     }
