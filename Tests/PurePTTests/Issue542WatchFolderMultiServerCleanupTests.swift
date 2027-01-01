@@ -249,16 +249,23 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     in dir: URL,
     filename: String = "watched.torrent",
     torrentName: String = "Watched.Release.mkv"
-  ) throws -> (url: URL, source: MultiServerImportSource, infoHash: String?) {
+  ) throws -> (
+    url: URL,
+    source: MultiServerImportSource,
+    infoHash: String?,
+    signature: WatchFolderMonitor.FileSignature
+  ) {
     let fileURL = dir.appendingPathComponent(filename)
     let torrentData = makeSingleFileTorrentData(name: torrentName)
     try torrentData.write(to: fileURL)
     let metadata = try TorrentFileParser.parse(data: torrentData, sourceURL: fileURL)
+    let signature = try #require(WatchFolderMonitor.statRegularFileSignature(at: fileURL))
     let indices = Set(metadata.files.indices)
     return (
       fileURL.standardizedFileURL,
       .torrentFile(metadata: metadata, selectedFileIndices: indices),
-      metadata.infoHash
+      metadata.infoHash,
+      signature
     )
   }
 
@@ -558,13 +565,16 @@ struct Issue542WatchFolderMultiServerCleanupTests {
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
       transitionFromAddSheet: true,
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     // Simulate AddTorrentSheet dismissal clearing pending watch-folder state during transition.
     #expect(!appState.isAddTorrentSheetPresented)
     appState.handleAddTorrentSheetDismissed()
     #expect(!appState.pendingTorrentFromWatchFolder)
     #expect(appState.isMultiServerImportSheetPresented)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
 
     await appState.refreshMultiServerImportProbes()
     let result = try #require(await appState.executeMultiServerImportReview())
@@ -577,6 +587,7 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     #expect(trashed.all == [parsed.url])
     #expect(!FileManager.default.fileExists(atPath: parsed.url.path))
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
 
     // Re-running execute does not trigger cleanup a second time.
     _ = await appState.executeMultiServerImportReview()
@@ -615,7 +626,8 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: watchedParsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: watchedParsed.signature
     )
     appState.openMultiServerImportReview(
       source: manualParsed.source,
@@ -626,6 +638,7 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     let manualResult = try #require(await appState.executeMultiServerImportReview())
     #expect(manualResult.totalCounts.confirmed == 2)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: manualParsed.url.path))
@@ -637,12 +650,14 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: watchedParsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: watchedParsed.signature
     )
     await appState.refreshMultiServerImportProbes()
     let watchedResult = try #require(await appState.executeMultiServerImportReview())
     #expect(watchedResult.totalCounts.confirmed == 2)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: watchedParsed.url.path))
@@ -677,11 +692,14 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
     appState.dismissMultiServerImportSheet()
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: parsed.url.path))
@@ -717,15 +735,18 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     #expect(appState.isMultiServerImportSheetPresented)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
 
     appState.setMainWindowOpen(false)
     #expect(!appState.isMultiServerImportSheetPresented)
     #expect(appState.multiServerImportSource == nil)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: parsed.url.path))
@@ -760,13 +781,15 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     await appState.refreshMultiServerImportProbes()
     let partialResult = try #require(await appState.executeMultiServerImportReview())
     #expect(partialResult.totalCounts.confirmed == 1)
     #expect(partialResult.totalCounts.failed == 1)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: parsed.url.path))
@@ -778,13 +801,15 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     await appState.refreshMultiServerImportProbes()
     let unknownResult = try #require(await appState.executeMultiServerImportReview())
     #expect(unknownResult.totalCounts.confirmed == 1)
     #expect(unknownResult.totalCounts.unknown == 1)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: parsed.url.path))
@@ -796,7 +821,8 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     await appState.refreshMultiServerImportProbes()
     let reviewPlan = try #require(appState.multiServerImportPlan)
@@ -805,6 +831,7 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     #expect(skippedResult.totalCounts.confirmed == 1)
     #expect(skippedResult.totalCounts.skipped == 1)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: parsed.url.path))
@@ -814,7 +841,8 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     await appState.refreshMultiServerImportProbes()
     appState.setMultiServerImportIncluded(false, for: seedbox.id)
@@ -857,7 +885,8 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     appState.openMultiServerImportReview(
       source: parsed.source,
       initialServerIDs: [nas.id, seedbox.id],
-      fromWatchFolder: true
+      fromWatchFolder: true,
+      watchFolderSourceSignature: parsed.signature
     )
     await appState.refreshMultiServerImportProbes()
 
@@ -873,8 +902,261 @@ struct Issue542WatchFolderMultiServerCleanupTests {
     #expect(result.totalCounts.skipped == 1)
     #expect(result.targetOutcomes.last?.failureCategory == .cancelled)
     #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == parsed.url)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == parsed.signature)
     #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
     #expect(trashed.all.isEmpty)
     #expect(FileManager.default.fileExists(atPath: parsed.url.path))
+  }
+
+  @MainActor
+  @Test("Same-path replacement during gated multi-server execution is never trashed")
+  func samePathReplacementDuringGatedExecutionIsPreserved() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue627-replace")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+    let dir = try Self.makeTempDir(scope: "issue627-replace")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let transport = Issue542MockTransport()
+    await transport.configure(host: "nas.lan")
+    await transport.configure(host: "seedbox.lan")
+    await transport.enableAddGate(for: "seedbox.lan")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let trashed = Issue542TrashedFiles()
+
+    let appState = Self.makeAppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      defaults: isolated.defaults,
+      watchDir: dir,
+      moveToTrashAfterImport: true,
+      trashed: trashed
+    )
+
+    let parsed = try Self.makeParsedSource(in: dir, torrentName: "Original.Release.mkv")
+    let bundle = try await ParsedTorrentFileLoader.load(url: parsed.url)
+    let capturedSignature = try #require(bundle.sourceSignature)
+    #expect(capturedSignature == parsed.signature)
+
+    appState.openMultiServerImportReview(
+      source: parsed.source,
+      initialServerIDs: [nas.id, seedbox.id],
+      fromWatchFolder: true,
+      watchFolderSourceSignature: capturedSignature
+    )
+    await appState.refreshMultiServerImportProbes()
+
+    let execTask = Task { @MainActor in
+      await appState.executeMultiServerImportReview()
+    }
+    await transport.waitForAddGateEntry(for: "seedbox.lan")
+
+    // Atomically replace the watched file at the same path while execution is in flight.
+    let replacementData = Self.makeSingleFileTorrentData(name: "Replacement.Release.mkv")
+    let tempReplacementURL = dir.appendingPathComponent(".replacement.tmp")
+    try replacementData.write(to: tempReplacementURL)
+    let replacedURL = try FileManager.default.replaceItemAt(
+      parsed.url,
+      withItemAt: tempReplacementURL
+    )
+    #expect(replacedURL?.standardizedFileURL == parsed.url)
+
+    await transport.releaseAddGate(for: "seedbox.lan")
+
+    let result = try #require(await execTask.value)
+    #expect(result.totalCounts.confirmed == 2)
+
+    if let cleanupTask = appState.watchFolder.lastMultiServerWatchFolderCleanupTask {
+      await cleanupTask.value
+    }
+    #expect(trashed.all.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: parsed.url.path))
+    let onDiskData = try Data(contentsOf: parsed.url)
+    #expect(onDiskData == replacementData)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
+  }
+
+  @MainActor
+  @Test("Missing signature fails closed and keeps watched torrent file untouched")
+  func missingSignatureFailsClosed() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue627-missing-sig")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+    let dir = try Self.makeTempDir(scope: "issue627-missing-sig")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let transport = Issue542MockTransport()
+    await transport.configure(host: "nas.lan")
+    await transport.configure(host: "seedbox.lan")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let trashed = Issue542TrashedFiles()
+
+    let appState = Self.makeAppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      defaults: isolated.defaults,
+      watchDir: dir,
+      moveToTrashAfterImport: true,
+      trashed: trashed
+    )
+
+    let parsed = try Self.makeParsedSource(in: dir)
+    appState.openMultiServerImportReview(
+      source: parsed.source,
+      initialServerIDs: [nas.id, seedbox.id],
+      fromWatchFolder: true,
+      watchFolderSourceSignature: nil
+    )
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceURL == nil)
+    #expect(appState.watchFolder.pendingMultiServerWatchFolderSourceSignature == nil)
+
+    await appState.refreshMultiServerImportProbes()
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.totalCounts.confirmed == 2)
+    #expect(appState.watchFolder.lastMultiServerWatchFolderCleanupTask == nil)
+    #expect(trashed.all.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: parsed.url.path))
+
+    // Direct call to finishWatchFolderSheetAdd without signature also fails closed.
+    let task = appState.finishWatchFolderSheetAdd(for: parsed.url, fromWatchFolder: true)
+    #expect(task == nil)
+    #expect(trashed.all.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: parsed.url.path))
+  }
+
+  @MainActor
+  @Test("Replacing watched file with symlink or directory before completion prevents trashing")
+  func symlinkOrDirectoryReplacementPreventsTrashing() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue627-nonregular")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+    let dir = try Self.makeTempDir(scope: "issue627-nonregular")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let transport = Issue542MockTransport()
+    await transport.configure(host: "nas.lan")
+    await transport.configure(host: "seedbox.lan")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let trashed = Issue542TrashedFiles()
+
+    let appState = Self.makeAppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      defaults: isolated.defaults,
+      watchDir: dir,
+      moveToTrashAfterImport: true,
+      trashed: trashed
+    )
+
+    // 1. Regular file moved aside and replaced by a symlink to the same moved inode.
+    let symlinkParsed = try Self.makeParsedSource(in: dir, filename: "watched-symlink.torrent")
+    let movedTarget = dir.appendingPathComponent("archived-original.torrent")
+    appState.openMultiServerImportReview(
+      source: symlinkParsed.source,
+      initialServerIDs: [nas.id, seedbox.id],
+      fromWatchFolder: true,
+      watchFolderSourceSignature: symlinkParsed.signature
+    )
+    await appState.refreshMultiServerImportProbes()
+    try FileManager.default.moveItem(at: symlinkParsed.url, to: movedTarget)
+    try FileManager.default.createSymbolicLink(
+      at: symlinkParsed.url,
+      withDestinationURL: movedTarget
+    )
+    let symlinkResult = try #require(await appState.executeMultiServerImportReview())
+    #expect(symlinkResult.totalCounts.confirmed == 2)
+    if let cleanupTask = appState.watchFolder.lastMultiServerWatchFolderCleanupTask {
+      await cleanupTask.value
+    }
+    #expect(trashed.all.isEmpty)
+    let attrs = try FileManager.default.attributesOfItem(atPath: symlinkParsed.url.path)
+    #expect(attrs[.type] as? FileAttributeType == .typeSymbolicLink)
+    appState.dismissMultiServerImportSheet()
+
+    // 2. Regular file replaced by a directory at the same path.
+    let dirParsed = try Self.makeParsedSource(in: dir, filename: "watched-dir.torrent")
+    appState.openMultiServerImportReview(
+      source: dirParsed.source,
+      initialServerIDs: [nas.id, seedbox.id],
+      fromWatchFolder: true,
+      watchFolderSourceSignature: dirParsed.signature
+    )
+    await appState.refreshMultiServerImportProbes()
+    try FileManager.default.removeItem(at: dirParsed.url)
+    try FileManager.default.createDirectory(at: dirParsed.url, withIntermediateDirectories: false)
+    let dirResult = try #require(await appState.executeMultiServerImportReview())
+    #expect(dirResult.totalCounts.confirmed == 2)
+    if let cleanupTask = appState.watchFolder.lastMultiServerWatchFolderCleanupTask {
+      await cleanupTask.value
+    }
+    #expect(trashed.all.isEmpty)
+    var isDirectory: ObjCBool = false
+    let exists = FileManager.default.fileExists(
+      atPath: dirParsed.url.path,
+      isDirectory: &isDirectory
+    )
+    #expect(exists && isDirectory.boolValue)
+  }
+
+  @MainActor
+  @Test("Same-path replacement between parse and sheet open leaves replacement untouched")
+  func replacementBetweenParseAndOpenLeavesReplacementUntouched() async throws {
+    let isolated = try TestUserDefaults.makeIsolated(scope: "issue627-pre-open")
+    defer { TestUserDefaults.cleanup(defaults: isolated.defaults, suiteName: isolated.suiteName) }
+    let dir = try Self.makeTempDir(scope: "issue627-pre-open")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let transport = Issue542MockTransport()
+    await transport.configure(host: "nas.lan")
+    await transport.configure(host: "seedbox.lan")
+
+    let nas = ServerProfile(id: UUID(), name: "NAS", host: "nas.lan", port: 9091)
+    let seedbox = ServerProfile(id: UUID(), name: "Seedbox", host: "seedbox.lan", port: 9091)
+    let trashed = Issue542TrashedFiles()
+
+    let appState = Self.makeAppState(
+      profiles: [nas, seedbox],
+      selectedProfileID: nas.id,
+      transport: transport,
+      defaults: isolated.defaults,
+      watchDir: dir,
+      moveToTrashAfterImport: true,
+      trashed: trashed
+    )
+
+    let parsed = try Self.makeParsedSource(in: dir, torrentName: "Original.mkv")
+    let bundle = try await ParsedTorrentFileLoader.load(url: parsed.url)
+    let originalSignature = try #require(bundle.sourceSignature)
+
+    // Replace file on disk before openMultiServerImportReview is even invoked.
+    let replacementData = Self.makeSingleFileTorrentData(name: "Replaced.mkv")
+    let tempURL = dir.appendingPathComponent(".pre-open.tmp")
+    try replacementData.write(to: tempURL)
+    _ = try FileManager.default.replaceItemAt(parsed.url, withItemAt: tempURL)
+
+    appState.openMultiServerImportReview(
+      source: .torrentFile(
+        metadata: bundle.metadata,
+        selectedFileIndices: bundle.selectedFileIndices
+      ),
+      initialServerIDs: [nas.id, seedbox.id],
+      fromWatchFolder: true,
+      watchFolderSourceSignature: originalSignature
+    )
+    await appState.refreshMultiServerImportProbes()
+    let result = try #require(await appState.executeMultiServerImportReview())
+    #expect(result.totalCounts.confirmed == 2)
+    if let cleanupTask = appState.watchFolder.lastMultiServerWatchFolderCleanupTask {
+      await cleanupTask.value
+    }
+    #expect(trashed.all.isEmpty)
+    #expect(try Data(contentsOf: parsed.url) == replacementData)
   }
 }

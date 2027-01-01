@@ -51,15 +51,20 @@ extension AppState {
   }
 
   @discardableResult
-  func finishWatchFolderSheetAdd(for sourceURL: URL?, fromWatchFolder: Bool) -> Task<Void, Never>? {
+  func finishWatchFolderSheetAdd(
+    for sourceURL: URL?,
+    fromWatchFolder: Bool,
+    expectedSignature: WatchFolderMonitor.FileSignature? = nil
+  ) -> Task<Void, Never>? {
     guard fromWatchFolder,
       watchFolderSettings.moveToTrashAfterImport,
-      let sourceURL
+      let sourceURL,
+      let expectedSignature
     else {
       return nil
     }
     return Task { @MainActor [weak self] in
-      await self?.moveWatchedTorrentToTrashOffMainActor(sourceURL)
+      await self?.moveWatchedTorrentToTrashOffMainActor(sourceURL, expected: expectedSignature)
     }
   }
 
@@ -927,12 +932,12 @@ extension AppState {
   }
 
   private func moveWatchedTorrentToTrashOffMainActor(
-    _ url: URL, expected: WatchFolderMonitor.FileSignature? = nil
+    _ url: URL, expected: WatchFolderMonitor.FileSignature?
   ) async {
     let trashHandler = trashFileHandler
     let trashError: Error? = await Task.detached(priority: .utility) {
-      guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-      if let expected, WatchFolderMonitor.statRegularFileSignature(at: url) != expected {
+      guard let expected else { return nil }
+      guard WatchFolderMonitor.statRegularFileSignature(at: url) == expected else {
         return nil
       }
       do {

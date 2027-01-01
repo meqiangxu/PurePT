@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct ParsedTorrentFileBundle: Sendable {
   let metadata: TorrentFileMetadata
+  let sourceSignature: WatchFolderMonitor.FileSignature?
   let selectedFileIndices: Set<Int>
   let fileSizesByIndex: [Int: Int64]
   let fileTreeNodes: [TorrentFileTreeNode]
@@ -14,7 +15,13 @@ struct ParsedTorrentFileBundle: Sendable {
 enum ParsedTorrentFileLoader {
   static func load(url: URL) async throws -> ParsedTorrentFileBundle {
     try await Task.detached(priority: .userInitiated) {
+      let beforeSignature = WatchFolderMonitor.statRegularFileSignature(at: url)
       let metadata = try TorrentFileParser.parse(url: url)
+      let afterSignature = WatchFolderMonitor.statRegularFileSignature(at: url)
+      let sourceSignature: WatchFolderMonitor.FileSignature? =
+        (beforeSignature != nil && beforeSignature == afterSignature)
+        ? beforeSignature
+        : nil
       let selectedIndices = Set(metadata.files.map(\.index))
       let sizesByIndex = Dictionary(
         uniqueKeysWithValues: metadata.files.map { ($0.index, $0.length) }
@@ -23,6 +30,7 @@ enum ParsedTorrentFileLoader {
       let expandedIDs = TorrentFileTreeBuilder.topLevelDirectoryIDs(in: nodes)
       return ParsedTorrentFileBundle(
         metadata: metadata,
+        sourceSignature: sourceSignature,
         selectedFileIndices: selectedIndices,
         fileSizesByIndex: sizesByIndex,
         fileTreeNodes: nodes,
@@ -1166,6 +1174,7 @@ struct AddTorrentSheet: View {
   @State private var cachedSelectionSummary: TorrentFileSelectionSummary = .empty
   @State private var cachedSelectedTotalSize: Int64 = 0
   @State private var sourceCameFromWatchFolder: Bool = false
+  @State private var parsedSourceSignature: WatchFolderMonitor.FileSignature?
   @State private var magnetInput: String = ""
   @State private var downloadDirState = AddTorrentSheetPolicy.DownloadDirState()
   @State private var directoryTarget: AddTorrentSheetPolicy.DirectoryTarget?
@@ -1768,6 +1777,7 @@ struct AddTorrentSheet: View {
         torrentParseTask = nil
         isParsingTorrentFile = false
         sourceCameFromWatchFolder = false
+        parsedSourceSignature = nil
         mode = .magnetOrURL
         applyMagnetInputChange(newMagnet)
         errorMessage = nil
@@ -2525,6 +2535,7 @@ struct AddTorrentSheet: View {
       source: source,
       sourceCameFromWatchFolder: sourceCameFromWatchFolder
     )
+    let watchFolderSourceSignature = fromWatchFolder ? parsedSourceSignature : nil
     appState.openMultiServerImportReview(
       source: source,
       initialPaused: pausedHandoff.defaultPaused,
@@ -2533,7 +2544,8 @@ struct AddTorrentSheet: View {
       initialCategory: initialCategory,
       initialLabels: initialLabels,
       transitionFromAddSheet: true,
-      fromWatchFolder: fromWatchFolder
+      fromWatchFolder: fromWatchFolder,
+      watchFolderSourceSignature: watchFolderSourceSignature
     )
   }
 
@@ -3122,6 +3134,7 @@ struct AddTorrentSheet: View {
     torrentParseGeneration += 1
     isParsingTorrentFile = false
     sourceCameFromWatchFolder = false
+    parsedSourceSignature = nil
     mode = .magnetOrURL
     magnetInput = prefill.sourceURL ?? ""
     let nextLabels = AddTorrentSheetPolicy.prefillLabels(from: prefill)
@@ -3203,6 +3216,7 @@ struct AddTorrentSheet: View {
     torrentParseGeneration += 1
     let generation = torrentParseGeneration
     isParsingTorrentFile = true
+    parsedSourceSignature = nil
     clearExplicitTargetServer()
 
     torrentParseTask = Task {
@@ -3212,6 +3226,7 @@ struct AddTorrentSheet: View {
         parsedMetadata = bundle.metadata
         crossSeedCache.invalidate()
         sourceCameFromWatchFolder = fromWatchFolder
+        parsedSourceSignature = fromWatchFolder ? bundle.sourceSignature : nil
         selectedFileIndices = bundle.selectedFileIndices
         fileSizesByIndex = bundle.fileSizesByIndex
         fileTreeNodes = bundle.fileTreeNodes
@@ -3227,6 +3242,7 @@ struct AddTorrentSheet: View {
         parsedMetadata = nil
         crossSeedCache.invalidate()
         sourceCameFromWatchFolder = false
+        parsedSourceSignature = nil
         selectedFileIndices = []
         fileSizesByIndex = [:]
         fileTreeNodes = []
@@ -3338,7 +3354,8 @@ struct AddTorrentSheet: View {
         )
         appState.finishWatchFolderSheetAdd(
           for: meta.sourceURL,
-          fromWatchFolder: sourceCameFromWatchFolder
+          fromWatchFolder: sourceCameFromWatchFolder,
+          expectedSignature: parsedSourceSignature
         )
       case .magnetOrURL:
         let input = magnetInput.trimmingCharacters(in: .whitespacesAndNewlines)

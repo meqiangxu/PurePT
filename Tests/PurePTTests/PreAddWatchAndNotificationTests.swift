@@ -497,8 +497,19 @@ struct PreAddWatchAndNotificationTests {
     appState.finishWatchFolderSheetAdd(for: fileA, fromWatchFolder: false)
     #expect(trashed.all.isEmpty)
 
-    // Watch-folder add moves fileA to Trash asynchronously off @MainActor.
-    appState.finishWatchFolderSheetAdd(for: fileA, fromWatchFolder: true)
+    // Watch-folder add without an expected signature fails closed and keeps the file.
+    let missingSigTask = appState.finishWatchFolderSheetAdd(for: fileA, fromWatchFolder: true)
+    #expect(missingSigTask == nil)
+    #expect(trashed.all.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: fileA.path))
+
+    // Watch-folder add with matching signature moves fileA to Trash asynchronously off @MainActor.
+    let fileASignature = try #require(WatchFolderMonitor.statRegularFileSignature(at: fileA))
+    appState.finishWatchFolderSheetAdd(
+      for: fileA,
+      fromWatchFolder: true,
+      expectedSignature: fileASignature
+    )
     try await TestAsyncWait.waitUntil(
       timeoutNanoseconds: 3_000_000_000,
       description: "watch-folder sheet add trash"
