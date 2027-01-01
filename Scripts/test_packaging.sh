@@ -3644,9 +3644,14 @@ with open(dest, "w", encoding="utf-8") as fh:
     raise "missing meta step" unless meta
     File.write(ARGV[1], meta["run"])
     upload = steps.find { |s| s["id"] == "upload" }
-    raise "upload step missing #50 fail-closed message" unless
-      upload && upload["run"].include?("#50") &&
-        upload["run"].include?("exit 1")
+    raise "upload step missing archive/export/upload commands" unless
+      upload &&
+        upload["run"].include?("xcodebuild") &&
+        upload["run"].include?("archive") &&
+        upload["run"].include?("-exportArchive") &&
+        upload["run"].include?("codesign -d --entitlements") &&
+        upload["run"].include?("xcrun altool") &&
+        upload["run"].include?("trap cleanup EXIT")
     pub = steps.find { |s| s["name"].to_s.include?("Publish GitHub Release") }
     raise "publish step missing --latest=false" unless
       pub && pub["run"].include?("--latest=false")

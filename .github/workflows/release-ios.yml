@@ -252,12 +252,190 @@ jobs:
           !(steps.meta.outputs.promote_rc == 'true' &&
             steps.meta.outputs.rc_record_verified == 'true') &&
           steps.secrets.outputs.configured == 'true'
+        env:
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          IOS_CERT_BASE64: ${{ secrets.APPLE_IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          IOS_CERT_PASSWORD: ${{ secrets.APPLE_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ secrets.APPLE_IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_SHARE_EXT_PROFILE_BASE64: ${{ secrets.APPLE_IOS_SHARE_EXT_PROVISIONING_PROFILE_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
         run: |
           set -euo pipefail
-          echo "Error: Signed archive, Share Extension entitlement verification, and TestFlight" >&2
-          echo "upload are blocked on Apple Developer Program enrollment (#50)." >&2
-          echo "Failing closed instead of reporting a no-op success. See docs/iOS-RELEASE.md." >&2
-          exit 1
+          work_dir="${RUNNER_TEMP}/ios-signing"
+          keychain_path="${work_dir}/release.keychain-db"
+          keychain_pass="$(uuidgen)"
+          cert_path="${work_dir}/distribution.p12"
+          host_profile_tmp="${work_dir}/host.mobileprovision"
+          share_profile_tmp="${work_dir}/share.mobileprovision"
+          host_profile_plist="${work_dir}/host-profile.plist"
+          share_profile_plist="${work_dir}/share-profile.plist"
+          profiles_dir="${HOME}/Library/MobileDevice/Provisioning Profiles"
+          asc_key_dir="${work_dir}/private_keys"
+          asc_key_path="${asc_key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          archive_path="${RUNNER_TEMP}/PurePTMobile.xcarchive"
+          export_dir="${RUNNER_TEMP}/PurePTMobile-export"
+          export_options="${work_dir}/ExportOptions.plist"
+          installed_profiles=()
+
+          cleanup() {
+            rm -rf "${work_dir}" "${export_dir}"
+            for p in ${installed_profiles[@]+"${installed_profiles[@]}"}; do
+              rm -f "${p}"
+            done
+            if [[ -f "${keychain_path}" ]]; then
+              security delete-keychain "${keychain_path}" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          mkdir -p "${work_dir}" "${profiles_dir}" "${asc_key_dir}" "${export_dir}"
+          chmod 700 "${work_dir}" "${asc_key_dir}"
+
+          printf '%s' "${IOS_CERT_BASE64}" | base64 --decode >"${cert_path}"
+          printf '%s' "${IOS_PROFILE_BASE64}" | base64 --decode >"${host_profile_tmp}"
+          printf '%s' "${IOS_SHARE_EXT_PROFILE_BASE64}" | base64 --decode >"${share_profile_tmp}"
+          printf '%s' "${ASC_KEY_BASE64}" | base64 --decode >"${asc_key_path}"
+          chmod 600 "${cert_path}" "${asc_key_path}"
+
+          # Import distribution certificate into an ephemeral keychain.
+          security create-keychain -p "${keychain_pass}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${keychain_pass}" "${keychain_path}"
+          security import "${cert_path}" \
+            -P "${IOS_CERT_PASSWORD}" \
+            -A -t cert -f pkcs12 \
+            -k "${keychain_path}"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "${keychain_pass}" \
+            "${keychain_path}" >/dev/null
+          security list-keychains -d user -s "${keychain_path}" login.keychain-db
+
+          # Decode and install both provisioning profiles.
+          security cms -D -i "${host_profile_tmp}" >"${host_profile_plist}"
+          security cms -D -i "${share_profile_tmp}" >"${share_profile_plist}"
+
+          host_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${host_profile_plist}")"
+          share_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${share_profile_plist}")"
+          team_id="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "${host_profile_plist}")"
+          share_team_id="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "${share_profile_plist}")"
+
+          if [[ "${team_id}" != "${share_team_id}" ]]; then
+            echo "Error: host and Share Extension profiles belong to different teams." >&2
+            exit 1
+          fi
+
+          host_app_id="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "${host_profile_plist}")"
+          share_app_id="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "${share_profile_plist}")"
+          host_bundle_id="${host_app_id#"${team_id}."}"
+          share_bundle_id="${share_app_id#"${team_id}."}"
+
+          if [[ "${share_bundle_id}" != "${host_bundle_id}.share" ]]; then
+            echo "Error: Share Extension bundle ID '${share_bundle_id}' does not match '${host_bundle_id}.share'." >&2
+            exit 1
+          fi
+
+          cp "${host_profile_tmp}" "${profiles_dir}/${host_uuid}.mobileprovision"
+          installed_profiles+=("${profiles_dir}/${host_uuid}.mobileprovision")
+          cp "${share_profile_tmp}" "${profiles_dir}/${share_uuid}.mobileprovision"
+          installed_profiles+=("${profiles_dir}/${share_uuid}.mobileprovision")
+
+          # Build signed archive using the installed distribution cert and profiles.
+          xcodebuild \
+            -project iOS/PurePTMobile.xcodeproj \
+            -scheme PurePTMobile \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${archive_path}" \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            DEVELOPMENT_TEAM="${team_id}" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            archive
+
+          # Verify host app and Share Extension share matching App Group & Keychain groups.
+          host_app="${archive_path}/Products/Applications/PurePTMobile.app"
+          share_appex="${host_app}/PlugIns/PurePTShareExtension.appex"
+          if [[ ! -d "${share_appex}" ]]; then
+            echo "Error: Share Extension bundle missing at ${share_appex}." >&2
+            exit 1
+          fi
+
+          host_ent="${work_dir}/host-entitlements.plist"
+          share_ent="${work_dir}/share-entitlements.plist"
+          codesign -d --entitlements - --xml "${host_app}" >"${host_ent}"
+          codesign -d --entitlements - --xml "${share_appex}" >"${share_ent}"
+
+          python3 - "${host_ent}" "${share_ent}" <<'PY'
+          import plistlib, sys
+          host = plistlib.load(open(sys.argv[1], "rb"))
+          share = plistlib.load(open(sys.argv[2], "rb"))
+          for key in ("com.apple.security.application-groups", "keychain-access-groups"):
+              hv = host.get(key) or []
+              sv = share.get(key) or []
+              if not hv or not sv:
+                  sys.exit(f"Error: missing required entitlement '{key}' (host={hv}, share={sv})")
+              if sorted(hv) != sorted(sv):
+                  sys.exit(f"Error: mismatched entitlement '{key}' (host={hv}, share={sv})")
+          print("Verified matching App Group and Keychain Access Group entitlements.")
+          PY
+
+          # Generate manual ExportOptions.plist and export the IPA.
+          cat >"${export_options}" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>destination</key>
+            <string>export</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${host_bundle_id}</key>
+              <string>${host_uuid}</string>
+              <key>${share_bundle_id}</key>
+              <string>${share_uuid}</string>
+            </dict>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>teamID</key>
+            <string>${team_id}</string>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "${archive_path}" \
+            -exportPath "${export_dir}" \
+            -exportOptionsPlist "${export_options}"
+
+          ipa_path="$(find "${export_dir}" -maxdepth 1 -name '*.ipa' | head -n 1)"
+          if [[ -z "${ipa_path}" || ! -f "${ipa_path}" ]]; then
+            echo "Error: exported IPA not found in ${export_dir}." >&2
+            exit 1
+          fi
+
+          # Upload to TestFlight / App Store Connect via API key.
+          API_PRIVATE_KEYS_DIR="${asc_key_dir}" xcrun altool \
+            --upload-app \
+            --type ios \
+            --file "${ipa_path}" \
+            --apiKey "${ASC_KEY_ID}" \
+            --apiIssuer "${ASC_ISSUER_ID}"
 
       - name: Publish GitHub Release (always --latest=false)
         if: >-
