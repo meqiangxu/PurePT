@@ -380,6 +380,7 @@ extension AppState {
 
         case .success(.openStatus):
           requestMainWindowFocus()
+          cancelPendingFleetBrowserRowOpen()
           isFleetOverviewActive = false
 
         case .success(.openCreateTorrent):

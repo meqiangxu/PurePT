@@ -447,6 +447,7 @@ struct FleetOverviewView: View {
 
         Button(telemetry.isSelected ? L10n.string("Show Torrents") : L10n.string("Open Server")) {
           if telemetry.isSelected {
+            appState.cancelPendingFleetBrowserRowOpen()
             appState.isFleetOverviewActive = false
           } else {
             appState.selectProfile(telemetry.id)
