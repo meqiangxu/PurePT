@@ -786,6 +786,7 @@ struct Issue582ManualImportDestinationSwitchTests {
 
     let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
     let release = DispatchSemaphore(value: 0)
+    let releaseTimedOut = LockedFlag()
     defer {
       enteredContinuation.finish()
       release.signal()
@@ -806,9 +807,8 @@ struct Issue582ManualImportDestinationSwitchTests {
     let copyTask = session.importPickedFile(.success([pickedURL])) { _ in
       enteredContinuation.yield()
       enteredContinuation.finish()
-      let result = release.wait(timeout: .now() + 30)
-      if result == .timedOut {
-        Issue.record("Timed out waiting for release signal during file copy test")
+      if release.wait(timeout: .now() + 60) == .timedOut {
+        releaseTimedOut.mark()
       }
       return copiedURL
     }
@@ -821,6 +821,7 @@ struct Issue582ManualImportDestinationSwitchTests {
     release.signal()
     await copyTask?.value
 
+    #expect(!releaseTimedOut.value, "Timed out waiting for release signal during file copy test")
     #expect(!session.isCopyingFile)
     #expect(!FileManager.default.fileExists(atPath: copiedURL.path))
     #expect(session.reusableInput == nil)
@@ -853,6 +854,13 @@ struct Issue582ManualImportDestinationSwitchTests {
     #expect(!FileManager.default.fileExists(atPath: ownedFileURL.path))
     #expect(!FileManager.default.fileExists(atPath: ownedDataURL.path))
     #expect(FileManager.default.fileExists(atPath: externalURL.path))
+  }
+
+  private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flagged = false
+    func mark() { lock.withLock { flagged = true } }
+    var value: Bool { lock.withLock { flagged } }
   }
 
   private final class BackendSlot: @unchecked Sendable {

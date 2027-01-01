@@ -70,6 +70,9 @@ final class FleetBridgeStore {
   @ObservationIgnored let fleetUpdateStamps = OSAllocatedUnfairLock<[UUID: UInt64]>(
     initialState: [:]
   )
+  @ObservationIgnored
+  var backgroundFleetSnapshotObserversForTesting:
+    [UUID: @MainActor (UUID, FleetServerSnapshot) -> Void] = [:]
   @ObservationIgnored var fleetRowOpenGeneration: UInt64 = 0
   @ObservationIgnored var fleetRowOpenTask: Task<Void, Never>?
   @ObservationIgnored var fleetSessionRotationByID: [UUID: Int] = [:]

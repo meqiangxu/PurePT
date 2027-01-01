@@ -394,6 +394,7 @@ struct Issue617PickedFilePreviewTests {
 
     let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
     let release = DispatchSemaphore(value: 0)
+    let releaseTimedOut = CopyFlagBox()
     defer {
       enteredContinuation.finish()
       release.signal()
@@ -412,9 +413,8 @@ struct Issue617PickedFilePreviewTests {
       session.importPickedFile(.success([pickedURL])) { _ in
         enteredContinuation.yield()
         enteredContinuation.finish()
-        let result = release.wait(timeout: .now() + 30)
-        if result == .timedOut {
-          Issue.record("Timed out waiting for release signal during external cancel test")
+        if release.wait(timeout: .now() + 60) == .timedOut {
+          releaseTimedOut.mark()
         }
         return copiedURL
       }
@@ -427,6 +427,10 @@ struct Issue617PickedFilePreviewTests {
     release.signal()
     await copyTask.value
 
+    #expect(
+      !releaseTimedOut.value,
+      "Timed out waiting for release signal during external cancel test"
+    )
     #expect(!session.isCopyingFile)
     #expect(session.reusableInput == nil)
     guard case .idle = session.coordinator.state else {
@@ -448,6 +452,7 @@ struct Issue617PickedFilePreviewTests {
 
     let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
     let release = DispatchSemaphore(value: 0)
+    let releaseTimedOut = CopyFlagBox()
     defer {
       enteredContinuation.finish()
       release.signal()
@@ -466,9 +471,8 @@ struct Issue617PickedFilePreviewTests {
       session.importPickedFile(.success([pickedURL])) { _ in
         enteredContinuation.yield()
         enteredContinuation.finish()
-        let result = release.wait(timeout: .now() + 30)
-        if result == .timedOut {
-          Issue.record("Timed out waiting for release signal during session cancel test")
+        if release.wait(timeout: .now() + 60) == .timedOut {
+          releaseTimedOut.mark()
         }
         return copiedURL
       }
@@ -481,6 +485,10 @@ struct Issue617PickedFilePreviewTests {
     release.signal()
     await copyTask.value
 
+    #expect(
+      !releaseTimedOut.value,
+      "Timed out waiting for release signal during session cancel test"
+    )
     #expect(!session.isCopyingFile)
     #expect(session.reusableInput == nil)
     guard case .idle = session.coordinator.state else {

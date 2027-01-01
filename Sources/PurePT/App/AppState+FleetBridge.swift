@@ -1370,6 +1370,51 @@ extension AppState {
     backgroundFleetSnapshots[profileID] = update.snapshot
   }
 
+  /// Waits for a background Fleet snapshot for `profileID` matching `predicate`.
+  internal func waitForBackgroundFleetSnapshotForTesting(
+    for profileID: UUID,
+    timeout: Duration = .seconds(30),
+    onObserverRegistered: (@MainActor () -> Void)? = nil,
+    matching predicate: @MainActor @escaping (FleetServerSnapshot) -> Bool
+  ) async -> FleetServerSnapshot? {
+    if let existing = backgroundFleetSnapshots[profileID], predicate(existing) {
+      return existing
+    }
+    guard !Task.isCancelled else { return nil }
+
+    let (stream, continuation) = AsyncStream<FleetServerSnapshot>.makeStream()
+    let observerID = UUID()
+    fleetBridge.backgroundFleetSnapshotObserversForTesting[observerID] = { id, snapshot in
+      guard id == profileID, predicate(snapshot) else { return }
+      continuation.yield(snapshot)
+      continuation.finish()
+    }
+    onObserverRegistered?()
+    defer {
+      fleetBridge.backgroundFleetSnapshotObserversForTesting.removeValue(forKey: observerID)
+      continuation.finish()
+    }
+
+    if let existing = backgroundFleetSnapshots[profileID], predicate(existing) {
+      return existing
+    }
+
+    return await withTaskGroup(of: FleetServerSnapshot?.self) { group in
+      group.addTask {
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
+      }
+      group.addTask {
+        try? await Task.sleep(for: timeout)
+        return nil
+      }
+      let first = await group.next() ?? nil
+      group.cancelAll()
+      continuation.finish()
+      return first
+    }
+  }
+
   private func applyBackgroundFleetEndpointState(
     _ endpointState: FleetEndpointStateUpdate,
     for profileID: UUID,

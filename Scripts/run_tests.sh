@@ -614,6 +614,25 @@ is_swiftpm_toolchain_failure() {
   return 1
 }
 
+resolve_test_targets() {
+  local mode="${1:-all}"
+  case "${mode}" in
+    unit-only)
+      printf '%s\n' "PurePTCoreTests" "PurePTTests"
+      ;;
+    integration-only)
+      printf '%s\n' "PurePTIntegrationTests"
+      ;;
+    all)
+      printf '%s\n' "PurePTCoreTests" "PurePTTests" "PurePTIntegrationTests"
+      ;;
+    *)
+      err "Unknown test mode: ${mode}"
+      return 2
+      ;;
+  esac
+}
+
 main() {
   export PUREPT_IT_PREFIX="purept-it-$$"
   export PUREPT_TEST_DEFAULTS_PREFIX="com.purept.tests.run-$$"
@@ -686,15 +705,10 @@ main() {
     fi
   fi
 
-  local -a swift_test_args=()
-  if [[ "${mode}" == "unit-only" ]]; then
-    swift_test_args=(--skip PurePTIntegrationTests)
-  elif [[ "${mode}" == "integration-only" ]]; then
-    swift_test_args=(--filter PurePTIntegrationTests)
-  fi
-
   mkdir -p "${PROJECT_DIR}/.build"
   local log_file="${PROJECT_DIR}/.build/swift-test.log"
+  local build_log="${PROJECT_DIR}/.build/swift-test-build.log"
+  local target_log="${PROJECT_DIR}/.build/swift-test-target.log"
 
   local -a swift_test_env=()
   if [[ "${mode}" != "integration-only" ]]; then
@@ -716,34 +730,63 @@ main() {
     fi
   fi
 
-  if (
-    cd "${PROJECT_DIR}" && \
-    env ${swift_test_env[@]+"${swift_test_env[@]}"} \
-      swift test ${swift_test_args[@]+"${swift_test_args[@]}"} \
-      2>&1 | tee "${log_file}"
-  ); then
-    if [[ "${mode}" != "integration-only" ]]; then
-      local spm_bin_dir
-      local active_sdk=""
-      spm_bin_dir="$(cd "${PROJECT_DIR}" && swift build --show-bin-path)"
-      active_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
-      verify_widget_extension_entrypoint "${spm_bin_dir}" "${active_sdk}"
+  if ! (cd "${PROJECT_DIR}" && swift build --build-tests \
+    2>&1 | tee "${build_log}"); then
+    cp "${build_log}" "${log_file}"
+    if ! is_swiftpm_toolchain_failure "${build_log}" "test"; then
+      err "SwiftPM test build failed (see ${log_file})."
+      return 1
     fi
-    return 0
+    if is_clt_missing_swift_testing_failure "${build_log}"; then
+      err "SwiftPM cannot find 'Testing' on Command Line Tools;" \
+        "falling back to direct swiftc..."
+    else
+      err "SwiftPM manifest test failed; falling back to direct swiftc..."
+    fi
+    run_fallback_tests "${mode}"
+    return $?
   fi
 
-  if ! is_swiftpm_toolchain_failure "${log_file}" "test"; then
-    err "SwiftPM test run failed (see ${log_file})."
-    return 1
-  fi
+  cp "${build_log}" "${log_file}"
+  local -a targets=()
+  local target=""
+  while IFS= read -r target; do
+    [[ -n "${target}" ]] && targets+=("${target}")
+  done < <(resolve_test_targets "${mode}")
 
-  if is_clt_missing_swift_testing_failure "${log_file}"; then
-    err "SwiftPM cannot find 'Testing' on Command Line Tools;" \
-      "falling back to direct swiftc..."
-  else
-    err "SwiftPM manifest test failed; falling back to direct swiftc..."
+  for target in ${targets[@]+"${targets[@]}"}; do
+    echo "==> Running ${target}..."
+    if ! (
+      cd "${PROJECT_DIR}" && \
+      env ${swift_test_env[@]+"${swift_test_env[@]}"} \
+        swift test --skip-build --filter "^${target}\\." \
+        2>&1 | tee "${target_log}"
+    ); then
+      cat "${target_log}" >>"${log_file}"
+      if ! is_swiftpm_toolchain_failure "${target_log}" "test"; then
+        err "SwiftPM test run failed for ${target} (see ${log_file})."
+        return 1
+      fi
+      if is_clt_missing_swift_testing_failure "${target_log}"; then
+        err "SwiftPM cannot find 'Testing' on Command Line Tools;" \
+          "falling back to direct swiftc..."
+      else
+        err "SwiftPM manifest test failed; falling back to direct swiftc..."
+      fi
+      run_fallback_tests "${mode}"
+      return $?
+    fi
+    cat "${target_log}" >>"${log_file}"
+  done
+
+  if [[ "${mode}" != "integration-only" ]]; then
+    local spm_bin_dir
+    local active_sdk=""
+    spm_bin_dir="$(cd "${PROJECT_DIR}" && swift build --show-bin-path)"
+    active_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
+    verify_widget_extension_entrypoint "${spm_bin_dir}" "${active_sdk}"
   fi
-  run_fallback_tests "${mode}"
+  return 0
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

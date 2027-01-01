@@ -441,6 +441,14 @@ final class AppState {
         }
         syncFleetTelemetryCaches()
         fleetSearchRevision &+= 1
+        if !fleetBridge.backgroundFleetSnapshotObserversForTesting.isEmpty {
+          let observers = Array(fleetBridge.backgroundFleetSnapshotObserversForTesting.values)
+          for (profileID, snapshot) in newValue where oldValue[profileID] != snapshot {
+            for observer in observers {
+              observer(profileID, snapshot)
+            }
+          }
+        }
       }
     }
   }

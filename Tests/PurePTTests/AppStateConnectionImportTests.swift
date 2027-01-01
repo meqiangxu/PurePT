@@ -739,17 +739,37 @@ struct AppStateConnectionImportTests {
     )
     defer { appState.stopPolling() }
 
+    @MainActor
+    func formatDiagnostics(label: String) async -> String {
+      let existingRequests = await transport.requestCount(for: "existing-b.example.com")
+      let aliasRequests = await transport.requestCount(for: "alias-b.example.com")
+      let sleepCount = await sleepGate.currentSleepCount()
+      let generation = appState.fleetConnectionGeneration(for: backgroundProfile.id)
+      let snapshotDesc = String(describing: appState.backgroundFleetSnapshots[backgroundProfile.id])
+      return "\(label) diagnostics: existingRequests=\(existingRequests) "
+        + "aliasRequests=\(aliasRequests) sleepCount=\(sleepCount) "
+        + "generation=\(generation) snapshot=\(snapshotDesc)"
+    }
+
     // Wait for initial automatic poll on Background B and confirm monitor is live.
-    let initialLive = await waitUntil(timeout: .seconds(30)) {
-      guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
-        return false
-      }
-      return snapshot.isConnected
+    let initialSnapshot = await appState.waitForBackgroundFleetSnapshotForTesting(
+      for: backgroundProfile.id,
+      timeout: .seconds(30)
+    ) { snapshot in
+      snapshot.isConnected
         && snapshot.downloadSpeed == 1024
         && snapshot.totalTorrentCount == 2
     }
-    #expect(initialLive)
-    try await sleepGate.waitForSleepCount(atLeast: 1)
+    if initialSnapshot == nil {
+      Issue.record(Comment(rawValue: await formatDiagnostics(label: "initialLive")))
+    }
+    #expect(initialSnapshot != nil)
+    do {
+      try await sleepGate.waitForSleepCount(atLeast: 1)
+    } catch {
+      Issue.record(Comment(rawValue: await formatDiagnostics(label: "initialSleep")))
+      throw error
+    }
 
     let previousToken = backgroundProfile.fleetConnectionToken
     let previousGeneration = appState.fleetConnectionGeneration(for: backgroundProfile.id)
@@ -802,54 +822,49 @@ struct AppStateConnectionImportTests {
 
     // Verify reconciled monitoring starts immediately and delivers fresh telemetry without waking
     // the superseded pre-import loop.
-    let recovered = await waitUntil(timeout: .seconds(30)) {
-      guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
-        return false
-      }
-      return snapshot.isConnected
+    let recoveredSnapshot = await appState.waitForBackgroundFleetSnapshotForTesting(
+      for: backgroundProfile.id,
+      timeout: .seconds(30)
+    ) { snapshot in
+      snapshot.isConnected
         && snapshot.downloadSpeed == 4096
         && snapshot.totalTorrentCount == 5
         && snapshot.displayAddress == backgroundProfile.primaryEndpoint.displayAddress
     }
-    #expect(recovered)
+    if recoveredSnapshot == nil {
+      Issue.record(Comment(rawValue: await formatDiagnostics(label: "recovered")))
+    }
+    #expect(recoveredSnapshot != nil)
     #expect(await transport.requestCount(for: "existing-b.example.com") > requestsBeforeImport)
     #expect(await transport.requestCount(for: "alias-b.example.com") == 0)
 
     // Advance one more scheduled automatic poll cycle and verify continued live updates.
-    try await sleepGate.waitForSleepCount(atLeast: sleepCountBeforeImport + 1)
+    do {
+      try await sleepGate.waitForSleepCount(atLeast: sleepCountBeforeImport + 1)
+    } catch {
+      Issue.record(Comment(rawValue: await formatDiagnostics(label: "nextSleep")))
+      throw error
+    }
     let requestsBeforeNextTick = await transport.requestCount(for: "existing-b.example.com")
     await transport.setTelemetry(downloadSpeed: 8192, torrentCount: 7)
     await sleepGate.releaseAll()
 
-    let nextPollLive = await waitUntil(timeout: .seconds(30)) {
-      guard let snapshot = appState.backgroundFleetSnapshots[backgroundProfile.id] else {
-        return false
-      }
-      return snapshot.isConnected
+    let nextPollSnapshot = await appState.waitForBackgroundFleetSnapshotForTesting(
+      for: backgroundProfile.id,
+      timeout: .seconds(30)
+    ) { snapshot in
+      snapshot.isConnected
         && snapshot.downloadSpeed == 8192
         && snapshot.totalTorrentCount == 7
         && snapshot.displayAddress == backgroundProfile.primaryEndpoint.displayAddress
     }
-    #expect(nextPollLive)
+    if nextPollSnapshot == nil {
+      Issue.record(Comment(rawValue: await formatDiagnostics(label: "nextPollLive")))
+    }
+    #expect(nextPollSnapshot != nil)
     #expect(await transport.requestCount(for: "existing-b.example.com") > requestsBeforeNextTick)
     #expect(await transport.requestCount(for: "alias-b.example.com") == 0)
   }
-}
-
-@MainActor
-private func waitUntil(
-  timeout: Duration,
-  condition: @MainActor () -> Bool
-) async -> Bool {
-  let clock = ContinuousClock()
-  let deadline = clock.now.advanced(by: timeout)
-  while clock.now < deadline {
-    if condition() {
-      return true
-    }
-    try? await Task.sleep(for: .milliseconds(10))
-  }
-  return condition()
 }
 
 private actor AliasMonitoringTransport: RPCTransport {
