@@ -98,6 +98,19 @@ final class WatchFolderMonitor: @unchecked Sendable {
     let inode: ino_t
     let size: Int64
     let modificationTime: TimeInterval
+    let isSymbolicLink: Bool
+
+    init(
+      inode: ino_t,
+      size: Int64,
+      modificationTime: TimeInterval,
+      isSymbolicLink: Bool = false
+    ) {
+      self.inode = inode
+      self.size = size
+      self.modificationTime = modificationTime
+      self.isSymbolicLink = isSymbolicLink
+    }
   }
 
   private struct PendingParseState {
@@ -489,6 +502,12 @@ final class WatchFolderMonitor: @unchecked Sendable {
   }
 
   static func statRegularFileSignature(at url: URL) -> FileSignature? {
+    var linkStatInfo = stat()
+    guard lstat(url.path, &linkStatInfo) == 0 else { return nil }
+    let linkMode = linkStatInfo.st_mode & S_IFMT
+    guard linkMode == S_IFREG || linkMode == S_IFLNK else { return nil }
+    let isSymbolicLink = linkMode == S_IFLNK
+
     var statInfo = stat()
     guard stat(url.path, &statInfo) == 0 else { return nil }
     guard (statInfo.st_mode & S_IFMT) == S_IFREG else { return nil }
@@ -496,7 +515,12 @@ final class WatchFolderMonitor: @unchecked Sendable {
     let modTime =
       TimeInterval(statInfo.st_mtimespec.tv_sec)
       + TimeInterval(statInfo.st_mtimespec.tv_nsec) / 1_000_000_000
-    return FileSignature(inode: statInfo.st_ino, size: size, modificationTime: modTime)
+    return FileSignature(
+      inode: statInfo.st_ino,
+      size: size,
+      modificationTime: modTime,
+      isSymbolicLink: isSymbolicLink
+    )
   }
 
   private static func listTorrentFiles(in directoryURL: URL) -> [ScannedTorrentFile] {

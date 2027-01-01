@@ -43,7 +43,8 @@ extension AppState {
     initialCategory: String? = nil,
     initialLabels: [String] = [],
     transitionFromAddSheet: Bool = false,
-    fromWatchFolder: Bool = false
+    fromWatchFolder: Bool = false,
+    watchFolderSourceSignature: WatchFolderMonitor.FileSignature? = nil
   ) {
     guard !fleetBridge.isMultiServerImportExecuting else {
       showNotice(L10n.string("A multi-server import is already running."), style: .warning)
@@ -72,10 +73,13 @@ extension AppState {
     }
 
     fleetBridge.multiServerImportSource = source
-    watchFolder.pendingMultiServerWatchFolderSourceURL = Self.watchFolderSourceURL(
+    let watchFolderSource = Self.watchFolderSource(
       for: source,
-      fromWatchFolder: fromWatchFolder
+      fromWatchFolder: fromWatchFolder,
+      signature: watchFolderSourceSignature
     )
+    watchFolder.pendingMultiServerWatchFolderSourceURL = watchFolderSource?.url
+    watchFolder.pendingMultiServerWatchFolderSourceSignature = watchFolderSource?.signature
     watchFolder.lastMultiServerWatchFolderCleanupTask = nil
     fleetBridge.multiServerImportDrafts = drafts
     fleetBridge.multiServerImportPathInputDrafts = [:]
@@ -876,14 +880,15 @@ extension AppState {
     cancelAllMultiServerImportProbes()
     fleetBridge.isMultiServerImportExecuting = true
 
-    let watchFolderSourceURL: URL?
-    if let candidate = watchFolder.pendingMultiServerWatchFolderSourceURL,
+    let watchFolderSource: (url: URL, signature: WatchFolderMonitor.FileSignature)?
+    if let candidateURL = watchFolder.pendingMultiServerWatchFolderSourceURL,
+      let candidateSignature = watchFolder.pendingMultiServerWatchFolderSourceSignature,
       case .torrentFile(let metadata, _) = plan.source,
-      metadata.sourceURL?.standardizedFileURL == candidate
+      metadata.sourceURL?.standardizedFileURL == candidateURL
     {
-      watchFolderSourceURL = candidate
+      watchFolderSource = (url: candidateURL, signature: candidateSignature)
     } else {
-      watchFolderSourceURL = nil
+      watchFolderSource = nil
     }
 
     let config = currentMultiServerImportConfig()
@@ -1065,14 +1070,18 @@ extension AppState {
       self.fleetBridge.multiServerImportResult = result
       self.fleetBridge.isMultiServerImportExecuting = false
       self.fleetBridge.multiServerImportExecutionTask = nil
-      if let watchFolderSourceURL,
-        self.watchFolder.pendingMultiServerWatchFolderSourceURL == watchFolderSourceURL,
+      if let watchFolderSource,
+        self.watchFolder.pendingMultiServerWatchFolderSourceURL == watchFolderSource.url,
+        self.watchFolder.pendingMultiServerWatchFolderSourceSignature
+          == watchFolderSource.signature,
         Self.shouldTrashWatchFolderSource(for: result, plan: plan)
       {
         self.watchFolder.pendingMultiServerWatchFolderSourceURL = nil
+        self.watchFolder.pendingMultiServerWatchFolderSourceSignature = nil
         self.watchFolder.lastMultiServerWatchFolderCleanupTask = self.finishWatchFolderSheetAdd(
-          for: watchFolderSourceURL,
-          fromWatchFolder: true
+          for: watchFolderSource.url,
+          fromWatchFolder: true,
+          expectedSignature: watchFolderSource.signature
         )
       }
       self.emitMultiServerImportNotice(for: result)
@@ -1105,6 +1114,7 @@ extension AppState {
   func clearMultiServerImportState() {
     fleetBridge.multiServerImportSource = nil
     watchFolder.pendingMultiServerWatchFolderSourceURL = nil
+    watchFolder.pendingMultiServerWatchFolderSourceSignature = nil
     fleetBridge.multiServerImportDrafts = []
     fleetBridge.multiServerImportPathInputDrafts = [:]
     fleetBridge.multiServerImportProbes = [:]
@@ -1114,6 +1124,19 @@ extension AppState {
     fleetBridge.multiServerImportIsFullProbing = false
     fleetBridge.multiServerImportActiveDestinationProbeGenerations = [:]
     updateMultiServerImportProbingState()
+  }
+
+  static func watchFolderSource(
+    for source: MultiServerImportSource,
+    fromWatchFolder: Bool,
+    signature: WatchFolderMonitor.FileSignature?
+  ) -> (url: URL, signature: WatchFolderMonitor.FileSignature)? {
+    guard let signature,
+      let url = watchFolderSourceURL(for: source, fromWatchFolder: fromWatchFolder)
+    else {
+      return nil
+    }
+    return (url: url, signature: signature)
   }
 
   static func watchFolderSourceURL(

@@ -12,6 +12,8 @@ final class WatchFolderCoordinator {
   var pendingTorrentFileURL: URL?
   var pendingTorrentFromWatchFolder: Bool = false
   @ObservationIgnored var pendingMultiServerWatchFolderSourceURL: URL?
+  @ObservationIgnored var pendingMultiServerWatchFolderSourceSignature:
+    WatchFolderMonitor.FileSignature?
   @ObservationIgnored var lastMultiServerWatchFolderCleanupTask: Task<Void, Never>?
   var pendingMagnetURL: String?
   var pendingAddTorrentPrefill: AddTorrentURLPrefill?
