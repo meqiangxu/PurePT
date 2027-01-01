@@ -293,9 +293,12 @@ struct MultiBackendAppStateTests {
       rpcPath: "/api/v2", engine: .qbittorrent
     )
     let transport = MockMultiBackendTransport()
+    // A minute rollover invalidates in-flight reports independently of tracker changes.
+    let now = Date(timeIntervalSince1970: 1_760_000_040)
     let state = AppState(
       profiles: [profile], selectedProfileID: profile.id, transport: transport,
-      userDefaults: defaults, autoStartPolling: false
+      userDefaults: defaults, autoStartPolling: false,
+      nowProvider: { now }
     )
     let link = TrackerHitAndRunOverride(trackerHost: "main.test", rule: .defaultPTRule)
     state.hitAndRunPolicy = HitAndRunPolicy(trackerOverrides: [link])
