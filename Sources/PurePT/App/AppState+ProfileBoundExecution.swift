@@ -196,6 +196,22 @@ extension AppState {
     )
   }
 
+  func verifyLiveMonitorBinding(
+    rawProfile: ServerProfile,
+    activeEndpoint: ServerEndpoint,
+    monitorGeneration: UInt64?
+  ) async -> Bool {
+    guard let expectedMonitorGen = monitorGeneration, expectedMonitorGen > 0 else {
+      return await fleetMonitor.activeEndpointBinding(for: rawProfile.id) == nil
+    }
+    guard let monitorBinding = await fleetMonitor.activeEndpointBinding(for: rawProfile.id) else {
+      return false
+    }
+    return monitorBinding.profile.matchesEndpointConfiguration(of: rawProfile)
+      && monitorBinding.endpoint == activeEndpoint
+      && monitorBinding.generation == expectedMonitorGen
+  }
+
   private func verifyLiveMonitorBinding(
     _ routedBinding: BoundRoutedEndpoint,
     rawProfile: ServerProfile
@@ -205,12 +221,11 @@ extension AppState {
     else {
       return true
     }
-    guard let monitorBinding = await fleetMonitor.activeEndpointBinding(for: rawProfile.id) else {
-      return false
-    }
-    return monitorBinding.profile.matchesEndpointConfiguration(of: rawProfile)
-      && monitorBinding.endpoint == routedBinding.activeEndpoint
-      && monitorBinding.generation == expectedMonitorGen
+    return await verifyLiveMonitorBinding(
+      rawProfile: rawProfile,
+      activeEndpoint: routedBinding.activeEndpoint,
+      monitorGeneration: expectedMonitorGen
+    )
   }
 
   /// Queries free disk space on `targetProfile` without switching the globally selected server.

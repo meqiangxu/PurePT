@@ -789,7 +789,14 @@ extension AppState {
     return (dataset, builtActiveSummaries)
   }
 
+  func cancelPendingFleetBrowserRowOpen() {
+    fleetBridge.fleetRowOpenGeneration &+= 1
+    fleetBridge.fleetRowOpenTask?.cancel()
+    fleetBridge.fleetRowOpenTask = nil
+  }
+
   func openFleetOverview(tab: FleetOverviewTab? = nil) {
+    cancelPendingFleetBrowserRowOpen()
     pendingJumpTarget = nil
     if let tab {
       fleetOverviewTab = tab
@@ -798,6 +805,7 @@ extension AppState {
   }
 
   func openFleetBrowserRow(_ row: FleetBrowserRow, openInspector: Bool = false) {
+    cancelPendingFleetBrowserRowOpen()
     syncFleetConnectionGenerations()
     guard let profile = profiles.first(where: { $0.id == row.serverID }) else {
       showNotice(L10n.string("That server profile is no longer available."), style: .info)
@@ -805,8 +813,187 @@ extension AppState {
     }
     guard let binding = resolvedFleetServerBinding(for: profile),
       binding.connectionToken == row.connectionToken,
-      binding.generation == row.connectionGeneration
+      binding.generation == row.connectionGeneration,
+      let authorizedEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+        matching: binding.activeEndpoint,
+        in: profile,
+        currentEndpoint: profile.activeEndpoint
+      ),
+      authorizedEndpoint == binding.activeEndpoint,
+      EndpointFailoverCoordinator.shouldSendStoredCredentials(
+        for: profile,
+        to: authorizedEndpoint
+      )
+        == EndpointFailoverCoordinator.shouldSendStoredCredentials(
+          for: profile,
+          to: binding.activeEndpoint
+        )
     else {
+      showNotice(
+        L10n.string("That server connection changed. Refreshing results before opening."),
+        style: .info
+      )
+      return
+    }
+
+    if row.serverID == selectedProfileID {
+      isQuickSwitcherPresented = false
+      isFleetOverviewActive = false
+      pendingJumpTarget = nil
+      let expectedFallbackName = row.isFallbackID ? row.summary.name : nil
+      selectAndScrollToFleetTorrent(
+        torrentID: row.summary.id,
+        openInspector: openInspector,
+        expectedFallbackName: expectedFallbackName
+      )
+      return
+    }
+
+    let needsLiveMonitorCheck =
+      (binding.monitorGeneration ?? 0) > 0
+      || fleetBridge.backgroundFleetActiveEndpoints[row.serverID] != nil
+      || (profile.fleetMonitoringEnabled && backgroundFleetSnapshots[row.serverID] != nil)
+    if needsLiveMonitorCheck {
+      let handoffGeneration = fleetBridge.fleetRowOpenGeneration
+      let startingSelectedID = selectedProfileID
+      let startingEpoch = connectionEpoch
+      let startingConfigRev = endpointConfigRevisionByProfileID[row.serverID, default: 0]
+      let expectedMonitorGen = binding.monitorGeneration
+      let expectedSendCreds = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+        for: profile,
+        to: authorizedEndpoint
+      )
+      fleetBridge.fleetRowOpenTask = Task { @MainActor [weak self] in
+        guard let self else { return }
+        await self.completeMonitoredFleetBrowserRowOpen(
+          row,
+          openInspector: openInspector,
+          expectedEndpoint: authorizedEndpoint,
+          expectedSendCredentials: expectedSendCreds,
+          expectedMonitorGeneration: expectedMonitorGen,
+          startingSelectedID: startingSelectedID,
+          startingEpoch: startingEpoch,
+          startingConfigRev: startingConfigRev,
+          handoffGeneration: handoffGeneration
+        )
+      }
+      return
+    }
+
+    completeValidatedFleetBrowserRowOpen(
+      row,
+      openInspector: openInspector,
+      authorizedEndpoint: authorizedEndpoint
+    )
+  }
+
+  private func completeMonitoredFleetBrowserRowOpen(
+    _ row: FleetBrowserRow,
+    openInspector: Bool,
+    expectedEndpoint: ServerEndpoint,
+    expectedSendCredentials: Bool,
+    expectedMonitorGeneration: UInt64?,
+    startingSelectedID: UUID,
+    startingEpoch: Int,
+    startingConfigRev: UInt64,
+    handoffGeneration: UInt64
+  ) async {
+    let monitorMatches: Bool
+    if let liveProfileBefore = profilesByID[row.serverID]
+      ?? profiles.first(where: { $0.id == row.serverID })
+    {
+      monitorMatches = await verifyLiveMonitorBinding(
+        rawProfile: liveProfileBefore,
+        activeEndpoint: expectedEndpoint,
+        monitorGeneration: expectedMonitorGeneration
+      )
+    } else {
+      monitorMatches = false
+    }
+    guard !Task.isCancelled,
+      fleetBridge.fleetRowOpenGeneration == handoffGeneration
+    else {
+      return
+    }
+    fleetBridge.fleetRowOpenTask = nil
+    guard selectedProfileID == startingSelectedID,
+      connectionEpoch == startingEpoch
+    else {
+      return
+    }
+    syncFleetConnectionGenerations()
+    guard
+      let liveProfile = profilesByID[row.serverID]
+        ?? profiles.first(where: { $0.id == row.serverID })
+    else {
+      showNotice(L10n.string("That server profile is no longer available."), style: .info)
+      return
+    }
+    guard monitorMatches,
+      endpointConfigRevisionByProfileID[row.serverID, default: 0] == startingConfigRev,
+      let liveBinding = resolvedFleetServerBinding(for: liveProfile),
+      liveBinding.connectionToken == row.connectionToken,
+      liveBinding.generation == row.connectionGeneration,
+      liveBinding.monitorGeneration == expectedMonitorGeneration,
+      let authorizedEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+        matching: liveBinding.activeEndpoint,
+        in: liveProfile,
+        currentEndpoint: liveProfile.activeEndpoint
+      ),
+      authorizedEndpoint == expectedEndpoint,
+      EndpointFailoverCoordinator.shouldSendStoredCredentials(
+        for: liveProfile,
+        to: authorizedEndpoint
+      ) == expectedSendCredentials
+    else {
+      showNotice(
+        L10n.string("That server connection changed. Refreshing results before opening."),
+        style: .info
+      )
+      return
+    }
+    completeValidatedFleetBrowserRowOpen(
+      row,
+      openInspector: openInspector,
+      authorizedEndpoint: authorizedEndpoint
+    )
+  }
+
+  private func completeValidatedFleetBrowserRowOpen(
+    _ row: FleetBrowserRow,
+    openInspector: Bool,
+    authorizedEndpoint: ServerEndpoint
+  ) {
+    guard let index = profiles.firstIndex(where: { $0.id == row.serverID }) else {
+      showNotice(L10n.string("That server profile is no longer available."), style: .info)
+      return
+    }
+    let liveProfile = profiles[index]
+    guard
+      let recheckedEndpoint = EndpointFailoverCoordinator.authorizedEndpoint(
+        matching: authorizedEndpoint,
+        in: liveProfile,
+        currentEndpoint: liveProfile.activeEndpoint
+      ),
+      recheckedEndpoint == authorizedEndpoint
+    else {
+      showNotice(
+        L10n.string("That server connection changed. Refreshing results before opening."),
+        style: .info
+      )
+      return
+    }
+    let targetActiveEndpointID: UUID? =
+      recheckedEndpoint.id == liveProfile.primaryEndpoint.id ? nil : recheckedEndpoint.id
+    let sendCredentials = EndpointFailoverCoordinator.shouldSendStoredCredentials(
+      for: liveProfile,
+      to: recheckedEndpoint
+    )
+    let expectedEffectiveProfile = liveProfile.profile(
+      using: recheckedEndpoint,
+      includeStoredCredentials: sendCredentials
+    )
+    guard expectedEffectiveProfile.fleetConnectionToken == row.connectionToken else {
       showNotice(
         L10n.string("That server connection changed. Refreshing results before opening."),
         style: .info
@@ -818,16 +1005,16 @@ extension AppState {
     isQuickSwitcherPresented = false
     isFleetOverviewActive = false
 
-    if row.serverID == selectedProfileID {
-      pendingJumpTarget = nil
-      selectAndScrollToFleetTorrent(
-        torrentID: row.summary.id,
-        openInspector: openInspector,
-        expectedFallbackName: expectedFallbackName
-      )
-      return
+    // Carry the verified endpoint into selected-server state before selectProfile discards
+    // background monitor bindings and starts the first poll or PT Safe Mode checks.
+    if profiles[index].activeEndpointID != targetActiveEndpointID {
+      var updated = profiles[index]
+      updated.activeEndpointID = targetActiveEndpointID
+      profiles[index] = updated
     }
-
+    // Align the active-binding token with the verified row so revisiting a profile on a
+    // different endpoint does not spuriously bump its generation before jump consumption.
+    fleetBridge.fleetActiveBindingTokenByID[row.serverID] = row.connectionToken
     selectProfile(row.serverID)
     pendingJumpTarget = PendingFleetJumpTarget(
       profileID: row.serverID,
@@ -840,6 +1027,7 @@ extension AppState {
   }
 
   func openServerErrors(for profileID: UUID) {
+    cancelPendingFleetBrowserRowOpen()
     pendingJumpTarget = nil
     isFleetOverviewActive = false
     if profileID != selectedProfileID {
@@ -853,6 +1041,7 @@ extension AppState {
     torrentID: TorrentID,
     openInspector: Bool = false
   ) {
+    cancelPendingFleetBrowserRowOpen()
     isQuickSwitcherPresented = false
     isFleetOverviewActive = false
 

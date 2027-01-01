@@ -130,11 +130,13 @@ extension AppState {
   }
 
   func selectSidebarFilter(_ filter: SidebarFilter) {
+    cancelPendingFleetBrowserRowOpen()
     isFleetOverviewActive = false
     sidebarFilter = filter
   }
 
   func selectProfile(_ id: UUID) {
+    cancelPendingFleetBrowserRowOpen()
     guard let profile = profilesByID[id] ?? profiles.first(where: { $0.id == id }) else { return }
     if id == selectedProfileID {
       isFleetOverviewActive = false
@@ -291,7 +293,27 @@ extension AppState {
       serverIdentitiesByProfileID.removeValue(forKey: profileToPersist.id)
       endpointRecordsByProfileID.removeValue(forKey: profileToPersist.id)
       pendingEndpointConfirmations.removeValue(forKey: profileToPersist.id)
+    } else if let activeID = profileToPersist.activeEndpointID,
+      activeID != profileToPersist.primaryEndpoint.id
+    {
+      let candidate = profileToPersist.alternativeEndpoints.first { $0.id == activeID }
+      let authorized = candidate.flatMap {
+        EndpointFailoverCoordinator.authorizedEndpoint(
+          matching: $0,
+          in: profileToPersist,
+          currentEndpoint: profileToPersist.primaryEndpoint
+        )
+      }
+      if authorized == nil {
+        profileToPersist.activeEndpointID = nil
+      }
     }
+    let previousEffectiveProfile = previousProfile.map { effectiveConnectionProfile(for: $0) }
+    let nextEffectiveProfile = effectiveConnectionProfile(for: profileToPersist)
+    let activeConnectionChanged = Self.connectionOrCredentialsChanged(
+      from: previousEffectiveProfile,
+      to: nextEffectiveProfile
+    )
     do {
       suppressPendingCredentialRetryInPersist = true
       defer { suppressPendingCredentialRetryInPersist = false }
@@ -303,7 +325,7 @@ extension AppState {
     }
 
     if profileToPersist.id == selectedProfileID {
-      if endpointOrCredentialsChanged {
+      if endpointOrCredentialsChanged || activeConnectionChanged {
         let epoch = resetActiveServerState(clearTorrentsAndUI: true)
         scheduleProfileSynchronization(
           profile: profileToPersist,
@@ -329,10 +351,19 @@ extension AppState {
         }
       }
     }
+    if endpointOrCredentialsChanged || activeConnectionChanged {
+      cancelPendingFleetBrowserRowOpen()
+    }
     if !profileToPersist.fleetMonitoringEnabled || profileToPersist.id == selectedProfileID
-      || endpointOrCredentialsChanged
+      || endpointOrCredentialsChanged || activeConnectionChanged
     {
-      backgroundFleetSnapshots.removeValue(forKey: profileToPersist.id)
+      if profileToPersist.id != selectedProfileID
+        && (endpointOrCredentialsChanged || activeConnectionChanged)
+      {
+        invalidateBackgroundFleetState(for: profileToPersist.id)
+      } else {
+        backgroundFleetSnapshots.removeValue(forKey: profileToPersist.id)
+      }
       if profileToPersist.id != selectedProfileID && !profileToPersist.fleetMonitoringEnabled {
         pendingEndpointConfirmations.removeValue(forKey: profileToPersist.id)
         fleetBridge.dismissedEndpointConfirmationIDsByProfileID.removeValue(
@@ -421,6 +452,7 @@ extension AppState {
 
   func deleteProfile(_ id: UUID) {
     guard profiles.count > 1 else { return }
+    cancelPendingFleetBrowserRowOpen()
     deleteCredentialFromStore(for: id)
     transferHistoryStore.removeHistory(for: id)
     backgroundFleetSnapshots.removeValue(forKey: id)
