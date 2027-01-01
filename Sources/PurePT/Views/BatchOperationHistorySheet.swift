@@ -47,12 +47,22 @@ struct BatchOperationHistorySheet: View {
       header
       Divider()
       filterBar
+      if let notice = appState.batchHistoryReconciliationNotice {
+        Divider()
+        reconciliationNoticeBanner(notice)
+      }
       Divider()
       content
       Divider()
       footer
     }
     .frame(minWidth: 720, minHeight: 520)
+    .onAppear {
+      appState.clearBatchHistoryReconciliationNotice()
+    }
+    .onDisappear {
+      appState.clearBatchHistoryReconciliationNotice()
+    }
     .alert(
       L10n.string("Clear Operation History?"),
       isPresented: $showClearConfirmation
@@ -111,7 +121,9 @@ struct BatchOperationHistorySheet: View {
       Spacer()
       if appState.pendingBatchReconciliationCount > 0 {
         Button {
-          appState.reconcileAllPendingBatchRecords()
+          Task {
+            _ = await appState.reconcileAllPendingBatchRecordsLive()
+          }
         } label: {
           Label(
             L10n.format("Reconcile (%lld)", appState.pendingBatchReconciliationCount),
@@ -120,6 +132,11 @@ struct BatchOperationHistorySheet: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
+        .disabled(
+          appState.isAnyBatchHistoryReconciling
+            || appState.isFleetBatchReconciling
+            || appState.isFleetBatchRunning
+        )
       }
       Button(L10n.string("Done")) {
         dismiss()
@@ -172,6 +189,46 @@ struct BatchOperationHistorySheet: View {
     .padding(.vertical, 10)
   }
 
+  private func reconciliationNoticeBanner(_ notice: ActionNotice) -> some View {
+    let iconName: String
+    let tint: Color
+    switch notice.style {
+    case .success:
+      iconName = "checkmark.circle.fill"
+      tint = .green
+    case .info:
+      iconName = "info.circle.fill"
+      tint = .secondary
+    case .warning:
+      iconName = "exclamationmark.triangle.fill"
+      tint = .orange
+    case .error:
+      iconName = "xmark.octagon.fill"
+      tint = .red
+    }
+    return HStack(spacing: 8) {
+      Image(systemName: iconName)
+        .foregroundStyle(tint)
+      Text(notice.message)
+        .font(.caption)
+        .foregroundStyle(.primary)
+        .lineLimit(2)
+      Spacer()
+      Button {
+        appState.clearBatchHistoryReconciliationNotice()
+      } label: {
+        Image(systemName: "xmark")
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(L10n.string("Dismiss"))
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 8)
+    .background(tint.opacity(0.08))
+  }
+
   @ViewBuilder
   private var content: some View {
     if filteredRecords.isEmpty {
@@ -200,7 +257,9 @@ struct BatchOperationHistorySheet: View {
                   }
                 },
                 onReconcile: {
-                  appState.reconcileBatchRecord(record.id)
+                  Task {
+                    _ = await appState.reconcileBatchRecordLive(record.id)
+                  }
                 },
                 onPreviewUndo: {
                   activeUndoPreview = appState.prepareLabelUndoPreview(for: record.id)
@@ -337,6 +396,11 @@ private struct BatchOperationRecordRow: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.mini)
+          .disabled(
+            appState.isReconcilingBatchRecord(record.id)
+              || appState.isFleetBatchReconciling
+              || appState.isFleetBatchRunning
+          )
         } else if FleetBatchActionKind(batchOperationKind: record.kind) != nil,
           case .allowed = appState.retryEligibility(for: record)
         {
@@ -347,7 +411,11 @@ private struct BatchOperationRecordRow: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.mini)
-          .disabled(appState.isFleetBatchReconciling || appState.isFleetBatchRunning)
+          .disabled(
+            appState.isAnyBatchHistoryReconciling
+              || appState.isFleetBatchReconciling
+              || appState.isFleetBatchRunning
+          )
         } else if record.kind == .labelChange && record.reversibility.isReversible {
           Button(L10n.string("Preview Undo…")) {
             onPreviewUndo()

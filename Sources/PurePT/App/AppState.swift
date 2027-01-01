@@ -1311,6 +1311,9 @@ final class AppState {
   var isBatchHistorySheetPresented: Bool = false
   var pendingLabelUndoPreview: BatchLabelUndoPreview?
   var batchHistoryLastError: String?
+  var reconcilingBatchRecordIDs: Set<UUID> = []
+  var isReconcilingAllBatchRecords: Bool = false
+  var batchHistoryReconciliationNotice: ActionNotice?
   let widgetSnapshotStore: WidgetSnapshotStore?
   let widgetCenterReloader: any WidgetCenterReloading
   @ObservationIgnored var widgetSnapshotWriteTask: Task<Void, Never>?

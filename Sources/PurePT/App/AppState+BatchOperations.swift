@@ -9,9 +9,34 @@ extension AppState {
     batchOperationRecords.filter(\.needsReconciliation).count
   }
 
+  /// True while a single-record or bulk live history reconciliation is in flight.
+  var isAnyBatchHistoryReconciling: Bool {
+    isReconcilingAllBatchRecords || !reconcilingBatchRecordIDs.isEmpty
+  }
+
+  /// True while `recordID` is blocked by an in-flight row or bulk live reconciliation.
+  func isReconcilingBatchRecord(_ recordID: UUID) -> Bool {
+    isReconcilingAllBatchRecords || reconcilingBatchRecordIDs.contains(recordID)
+  }
+
+  /// Clears any inline reconciliation feedback shown in Operation History.
+  func clearBatchHistoryReconciliationNotice() {
+    batchHistoryReconciliationNotice = nil
+  }
+
+  private func setBatchHistoryReconciliationNotice(
+    _ message: String,
+    style: ActionNotice.Style
+  ) {
+    let redacted = SensitiveTextRedactor.redactSensitiveText(message)
+    batchHistoryReconciliationNotice = ActionNotice(message: redacted, style: style)
+    showNotice(redacted, style: style)
+  }
+
   /// Opens the Operation History sheet if no other blocking modal is presented.
   func openBatchHistorySheet() {
     guard !isAnyModalSheetPresented || isBatchHistorySheetPresented else { return }
+    batchHistoryReconciliationNotice = nil
     isBatchHistorySheetPresented = true
     requestMainWindowFocus()
   }
@@ -265,26 +290,141 @@ extension AppState {
     return persistReconciliationReport(report, originalRecord: record, now: now)
   }
 
+  private enum BatchReconciliationFeedback {
+    case missingRecord
+    case nothingPending
+    case serverChanged
+    case serverNotSelected(serverName: String)
+    case serverDisconnected(serverName: String)
+    case manualVerificationRequired
+    case nonCanonicalIDs
+    case serverChangedDuringCheck
+    case fetchFailed(detail: String)
+    case ambiguousResponse
+    case missingLabelsEvidence
+    case persistenceFailed(detail: String)
+    case evaluated(confirmed: Int, failed: Int, remaining: Int, manualOnly: Bool)
+
+    var notice: (message: String, style: ActionNotice.Style)? {
+      switch self {
+      case .missingRecord, .nothingPending:
+        return nil
+      case .serverChanged:
+        return (
+          L10n.string("Server profile changed or was removed; outcomes cannot be verified."),
+          .warning
+        )
+      case .serverNotSelected(let serverName):
+        return (
+          L10n.format("Select %@ and connect to reconcile this record.", serverName),
+          .warning
+        )
+      case .serverDisconnected(let serverName):
+        return (
+          L10n.format("Connect to %@ to reconcile this record.", serverName),
+          .warning
+        )
+      case .manualVerificationRequired:
+        return (
+          L10n.string(
+            "This operation cannot be verified automatically; check the server directly."),
+          .info
+        )
+      case .nonCanonicalIDs:
+        return (
+          L10n.string(
+            "Cannot verify items without a canonical infohash; check the server directly."
+          ),
+          .warning
+        )
+      case .serverChangedDuringCheck:
+        return (
+          L10n.string("Server changed during reconciliation; no outcomes were updated."),
+          .warning
+        )
+      case .fetchFailed(let detail):
+        return (
+          L10n.format("Could not fetch live state for reconciliation: %@", detail),
+          .warning
+        )
+      case .ambiguousResponse:
+        return (
+          L10n.string("Live response was ambiguous; could not verify this record."),
+          .warning
+        )
+      case .missingLabelsEvidence:
+        return (
+          L10n.string("Server did not return tag data needed to verify this label change."),
+          .warning
+        )
+      case .persistenceFailed(let detail):
+        return (
+          L10n.format("Could not persist operation history: %@", detail),
+          .warning
+        )
+      case .evaluated(let confirmed, let failed, let remaining, let manualOnly):
+        if confirmed > 0 || failed > 0 {
+          if remaining == 0 {
+            let style: ActionNotice.Style = failed == 0 ? .success : .info
+            return (
+              L10n.format("Reconciled: %lld confirmed, %lld failed.", confirmed, failed),
+              style
+            )
+          }
+          return (
+            L10n.format(
+              "Reconciled: %lld confirmed, %lld failed, %lld still need attention.",
+              confirmed,
+              failed,
+              remaining
+            ),
+            .warning
+          )
+        }
+        if manualOnly {
+          return (
+            L10n.string(
+              "This operation cannot be verified automatically; check the server directly."
+            ),
+            .info
+          )
+        }
+        return (
+          L10n.string("No outcomes could be verified from live server state."),
+          .warning
+        )
+      }
+    }
+  }
+
   /// Reconciles one pending or unknown record against a fresh, profile-bound daemon fetch.
   @discardableResult
   func reconcileBatchRecordLive(_ recordID: UUID) async -> BatchReconciliationReport? {
-    guard let record = batchOperationRecords.first(where: { $0.id == recordID }) else {
+    guard !isReconcilingAllBatchRecords, !reconcilingBatchRecordIDs.contains(recordID) else {
       return nil
+    }
+    reconcilingBatchRecordIDs.insert(recordID)
+    defer { reconcilingBatchRecordIDs.remove(recordID) }
+
+    batchHistoryReconciliationNotice = nil
+    let result = await reconcileBatchRecordLiveInternal(recordID)
+    if let notice = result.feedback.notice {
+      setBatchHistoryReconciliationNotice(notice.message, style: notice.style)
+    }
+    return result.report
+  }
+
+  private func reconcileBatchRecordLiveInternal(
+    _ recordID: UUID
+  ) async -> (report: BatchReconciliationReport?, feedback: BatchReconciliationFeedback) {
+    guard let record = batchOperationRecords.first(where: { $0.id == recordID }) else {
+      return (nil, .missingRecord)
     }
     let liveProfile = profilesByID[record.serverID].flatMap {
       resolvedFleetServerBinding(for: $0)?.effectiveProfile
     }
     let nowBefore = nowProvider()
     guard record.needsReconciliation else {
-      return BatchOperationReconciler.reconcile(
-        record: record,
-        liveProfile: liveProfile,
-        liveTorrentsByID: nil,
-        inventoryCapturedAt: nil,
-        now: nowBefore
-      )
-    }
-    guard let liveProfile, record.matchesServerBinding(liveProfile) else {
       let report = BatchOperationReconciler.reconcile(
         record: record,
         liveProfile: liveProfile,
@@ -292,10 +432,41 @@ extension AppState {
         inventoryCapturedAt: nil,
         now: nowBefore
       )
-      return persistReconciliationReport(report, originalRecord: record, now: nowBefore)
+      return (report, .nothingPending)
     }
-    guard record.serverID == selectedProfile.id, connectionState.isConnected else {
-      return unavailableReconciliationReport(for: record)
+    guard let liveProfile, record.matchesServerBinding(liveProfile) else {
+      let rawReport = BatchOperationReconciler.reconcile(
+        record: record,
+        liveProfile: liveProfile,
+        liveTorrentsByID: nil,
+        inventoryCapturedAt: nil,
+        now: nowBefore
+      )
+      let persisted = persistReconciliationReport(rawReport, originalRecord: record, now: nowBefore)
+      if rawReport.hasChanges && !persisted.hasChanges {
+        let detail =
+          batchHistoryLastError ?? L10n.string("Could not persist operation history.")
+        return (persisted, .persistenceFailed(detail: detail))
+      }
+      return (persisted, .serverChanged)
+    }
+    guard record.serverID == selectedProfile.id else {
+      return (
+        unavailableReconciliationReport(for: record),
+        .serverNotSelected(serverName: resolveLiveServerDisplayName(for: record.serverID))
+      )
+    }
+    guard connectionState.isConnected else {
+      return (
+        unavailableReconciliationReport(for: record),
+        .serverDisconnected(serverName: resolveLiveServerDisplayName(for: record.serverID))
+      )
+    }
+    switch record.kind {
+    case .reannounce, .moveData, .trackerEdit:
+      return (unavailableReconciliationReport(for: record), .manualVerificationRequired)
+    case .pause, .resume, .verify, .removal, .importTorrent, .labelChange:
+      break
     }
 
     var seen = Set<TorrentID>()
@@ -304,7 +475,7 @@ extension AppState {
       return seen.insert(item.torrentID).inserted ? item.torrentID : nil
     }
     guard !targetIDs.isEmpty else {
-      return unavailableReconciliationReport(for: record)
+      return (unavailableReconciliationReport(for: record), .nonCanonicalIDs)
     }
 
     let epoch = connectionEpoch
@@ -317,19 +488,21 @@ extension AppState {
         )
       }
     } catch {
+      if Self.isCancellationOrProfileChange(error) {
+        return (unavailableReconciliationReport(for: record), .serverChangedDuringCheck)
+      }
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
-      showNotice(
-        L10n.format("Could not fetch live state for reconciliation: %@", detail),
-        style: .warning
-      )
-      return unavailableReconciliationReport(for: record)
+      return (unavailableReconciliationReport(for: record), .fetchFailed(detail: detail))
     }
 
-    guard epoch == connectionEpoch,
-      let currentRecord = batchOperationRecords.first(where: { $0.id == recordID }),
+    guard let currentRecord = batchOperationRecords.first(where: { $0.id == recordID }) else {
+      return (nil, .missingRecord)
+    }
+    guard !Task.isCancelled,
+      epoch == connectionEpoch,
       currentRecord.serverID == selectedProfile.id
     else {
-      return unavailableReconciliationReport(for: record)
+      return (unavailableReconciliationReport(for: currentRecord), .serverChangedDuringCheck)
     }
     let currentProfile = profilesByID[currentRecord.serverID].flatMap {
       resolvedFleetServerBinding(for: $0)?.effectiveProfile
@@ -339,12 +512,12 @@ extension AppState {
     // removal can never be falsely confirmed by dropping ambiguous matches.
     let hasDuplicateMatches = grouped.values.contains { $0.count > 1 }
     if hasDuplicateMatches {
-      return unavailableReconciliationReport(for: currentRecord)
+      return (unavailableReconciliationReport(for: currentRecord), .ambiguousResponse)
     }
     if currentRecord.kind == .labelChange,
       grouped.values.contains(where: { $0.first?.hasLabelsEvidence == false })
     {
-      return unavailableReconciliationReport(for: currentRecord)
+      return (unavailableReconciliationReport(for: currentRecord), .missingLabelsEvidence)
     }
     var uniqueByID: [TorrentID: Torrent] = [:]
     uniqueByID.reserveCapacity(grouped.count)
@@ -355,14 +528,37 @@ extension AppState {
     }
 
     let nowAfter = nowProvider()
-    let report = BatchOperationReconciler.reconcile(
+    let rawReport = BatchOperationReconciler.reconcile(
       record: currentRecord,
       liveProfile: currentProfile,
       liveTorrentsByID: uniqueByID,
       inventoryCapturedAt: nil,
       now: nowAfter
     )
-    return persistReconciliationReport(report, originalRecord: currentRecord, now: nowAfter)
+    let report = persistReconciliationReport(
+      rawReport,
+      originalRecord: currentRecord,
+      now: nowAfter
+    )
+    if rawReport.hasChanges && !report.hasChanges {
+      let detail = batchHistoryLastError ?? L10n.string("Could not persist operation history.")
+      return (report, .persistenceFailed(detail: detail))
+    }
+    if report.itemResults.contains(where: { $0.outcome == .serverChanged }) {
+      return (report, .serverChanged)
+    }
+    let confirmed = report.itemResults.filter { $0.outcome == .confirmedByLiveState }.count
+    let failed = report.itemResults.filter { $0.outcome == .notApplied }.count
+    let remaining = report.itemResults.filter { $0.proposedStatus.isUncertain }.count
+    let manualOnly =
+      remaining > 0
+      && report.itemResults
+        .filter { $0.proposedStatus.isUncertain }
+        .allSatisfy { $0.outcome == .requiresManualVerification }
+    return (
+      report,
+      .evaluated(confirmed: confirmed, failed: failed, remaining: remaining, manualOnly: manualOnly)
+    )
   }
 
   /// Reconciles every retained record containing `requested` or `unknown` outcomes.
@@ -374,6 +570,182 @@ extension AppState {
       if let report = reconcileBatchRecord(id), report.hasChanges {
         updatedCount += 1
       }
+    }
+    return updatedCount
+  }
+
+  /// Reconciles every pending record via fresh profile-bound reads without replaying actions.
+  @discardableResult
+  func reconcileAllPendingBatchRecordsLive() async -> Int {
+    guard !isReconcilingAllBatchRecords, reconcilingBatchRecordIDs.isEmpty else {
+      return 0
+    }
+    let targetIDs = batchOperationRecords.filter(\.needsReconciliation).map(\.id)
+    guard !targetIDs.isEmpty else {
+      return 0
+    }
+    isReconcilingAllBatchRecords = true
+    defer { isReconcilingAllBatchRecords = false }
+
+    batchHistoryReconciliationNotice = nil
+    let startingEpoch = connectionEpoch
+    var updatedCount = 0
+    var resolvedCount = 0
+    var needsAttentionCount = 0
+    var unselectedServers = Set<String>()
+    var unselectedCount = 0
+    var disconnectedServers = Set<String>()
+    var disconnectedCount = 0
+    var serverChangedCount = 0
+    var persistenceFailedCount = 0
+    var lastPersistenceError: String?
+    var stoppedForServerChange = false
+
+    for id in targetIDs {
+      if Task.isCancelled || connectionEpoch != startingEpoch {
+        stoppedForServerChange = true
+        break
+      }
+      let result = await reconcileBatchRecordLiveInternal(id)
+      if let report = result.report, report.hasChanges {
+        updatedCount += 1
+      }
+      switch result.feedback {
+      case .missingRecord, .nothingPending:
+        break
+      case .serverNotSelected(let serverName):
+        unselectedServers.insert(serverName)
+        unselectedCount += 1
+        needsAttentionCount += 1
+      case .serverDisconnected(let serverName):
+        disconnectedServers.insert(serverName)
+        disconnectedCount += 1
+        needsAttentionCount += 1
+      case .serverChanged:
+        serverChangedCount += 1
+        needsAttentionCount += 1
+      case .serverChangedDuringCheck:
+        stoppedForServerChange = true
+        needsAttentionCount += 1
+      case .persistenceFailed(let detail):
+        persistenceFailedCount += 1
+        lastPersistenceError = detail
+        needsAttentionCount += 1
+      case .manualVerificationRequired, .nonCanonicalIDs, .fetchFailed,
+        .ambiguousResponse, .missingLabelsEvidence:
+        needsAttentionCount += 1
+      case .evaluated(let confirmed, let failed, let remaining, _):
+        if confirmed > 0 || failed > 0 {
+          resolvedCount += 1
+        }
+        if remaining > 0 {
+          needsAttentionCount += 1
+        }
+      }
+      if stoppedForServerChange {
+        break
+      }
+    }
+
+    if persistenceFailedCount > 0 {
+      let message: String
+      if resolvedCount > 0 {
+        message = L10n.format(
+          "Reconciled %lld record(s), but could not save %lld.",
+          resolvedCount,
+          persistenceFailedCount
+        )
+      } else {
+        let detail = lastPersistenceError ?? L10n.string("Could not persist operation history.")
+        message = L10n.format("Could not persist operation history: %@", detail)
+      }
+      setBatchHistoryReconciliationNotice(message, style: .warning)
+    } else if stoppedForServerChange {
+      let message =
+        resolvedCount > 0
+        ? L10n.format(
+          "Reconciled %lld record(s); stopped because the server changed.",
+          resolvedCount
+        )
+        : L10n.string("Server changed during reconciliation; no outcomes were updated.")
+      setBatchHistoryReconciliationNotice(message, style: .warning)
+    } else if resolvedCount > 0 && needsAttentionCount == 0 {
+      setBatchHistoryReconciliationNotice(
+        L10n.format("Reconciled %lld record(s).", resolvedCount),
+        style: .success
+      )
+    } else if resolvedCount > 0 {
+      let message: String
+      if unselectedCount == needsAttentionCount && unselectedCount > 0 {
+        message = L10n.format(
+          "Reconciled %lld record(s); select the other server and connect for %lld.",
+          resolvedCount,
+          unselectedCount
+        )
+      } else if disconnectedCount == needsAttentionCount && disconnectedCount > 0 {
+        message = L10n.format(
+          "Reconciled %lld record(s); connect to verify %lld remaining.",
+          resolvedCount,
+          disconnectedCount
+        )
+      } else {
+        message = L10n.format(
+          "Reconciled %lld record(s); %lld still need attention.",
+          resolvedCount,
+          needsAttentionCount
+        )
+      }
+      setBatchHistoryReconciliationNotice(message, style: .warning)
+    } else if unselectedCount > 0 && unselectedCount == needsAttentionCount {
+      if unselectedServers.count == 1, let onlyName = unselectedServers.first {
+        let message =
+          unselectedCount == 1
+          ? L10n.format("Select %@ and connect to reconcile this record.", onlyName)
+          : L10n.format(
+            "Select %@ and connect to reconcile %lld records.",
+            onlyName,
+            unselectedCount
+          )
+        setBatchHistoryReconciliationNotice(message, style: .warning)
+      } else {
+        setBatchHistoryReconciliationNotice(
+          L10n.format(
+            "Select the affected server and connect to reconcile %lld record(s).",
+            unselectedCount
+          ),
+          style: .warning
+        )
+      }
+    } else if disconnectedCount > 0 && disconnectedCount == needsAttentionCount {
+      if disconnectedServers.count == 1, let onlyName = disconnectedServers.first {
+        let message =
+          disconnectedCount == 1
+          ? L10n.format("Connect to %@ to reconcile this record.", onlyName)
+          : L10n.format(
+            "Connect to %@ to reconcile %lld records.",
+            onlyName,
+            disconnectedCount
+          )
+        setBatchHistoryReconciliationNotice(message, style: .warning)
+      } else {
+        setBatchHistoryReconciliationNotice(
+          L10n.format(
+            "Connect to the server to reconcile %lld record(s).",
+            disconnectedCount
+          ),
+          style: .warning
+        )
+      }
+    } else if serverChangedCount > 0 && serverChangedCount == needsAttentionCount {
+      setBatchHistoryReconciliationNotice(
+        L10n.string("Server profile changed or was removed; outcomes cannot be verified."),
+        style: .warning
+      )
+    } else if needsAttentionCount > 0 {
+      setBatchHistoryReconciliationNotice(
+        L10n.string("No outcomes could be verified from live server state."),
+        style: .warning
+      )
     }
     return updatedCount
   }
@@ -936,6 +1308,7 @@ extension AppState {
     do {
       try batchOperationLogStore.clearAll()
       batchHistoryLastError = nil
+      batchHistoryReconciliationNotice = nil
       batchOperationRecords = batchOperationLogStore.loadAll()
       pendingLabelUndoPreview = nil
     } catch {
