@@ -249,6 +249,23 @@ function isStringArray(value) {
  * @returns {boolean}
  */
 function validateCLIOutput(subcommand, data) {
+  if (subcommand === "servers") {
+    return (
+      Array.isArray(data) &&
+      data.every(
+        (server) =>
+          isPlainObject(server) &&
+          typeof server.id === "string" &&
+          typeof server.name === "string" &&
+          typeof server.engine === "string" &&
+          typeof server.address === "string" &&
+          typeof server.useHTTPS === "boolean" &&
+          typeof server.isLocal === "boolean" &&
+          typeof server.isActive === "boolean" &&
+          typeof server.fleetMonitoringEnabled === "boolean",
+      )
+    );
+  }
   if (!isPlainObject(data)) {
     return false;
   }
@@ -377,69 +394,79 @@ export function runPurePTCLI(subcommand, subArgs = [], options = {}) {
   const execFn = options.execFileImpl ?? execFile;
 
   return new Promise((resolve, reject) => {
-    execFn(
-      binPath,
-      args,
-      { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err) {
-          const execErr =
-            /** @type {import("node:child_process").ExecFileException} */ (err);
-          const trimmedStderr = String(stderr ?? "").trim();
-          // Node's error message can include arbitrary arguments and CLI stderr.
-          if (execErr.code === "ENOENT") {
-            reject(
-              new Error(
-                redactSensitiveText(
-                  `PurePT CLI not found (${binPath}). Install PurePT via 'brew install --cask meqiangxu/tap/purept' or GitHub Releases, or set the "purept CLI Path" preference in Raycast.`,
-                ),
-              ),
-            );
-            return;
-          }
-          let message = trimmedStderr
-            ? trimmedStderr
-            : formatExecFailureFallback(subcommand, execErr);
-          if (trimmedStderr) {
-            try {
-              const parsedErr = JSON.parse(trimmedStderr);
-              if (parsedErr && typeof parsedErr.error === "string") {
-                message = parsedErr.error;
-              }
-            } catch {
-              // Keep raw stderr when non-JSON
-            }
-          }
-          reject(new Error(redactCLIErrorMessage(message, subArgs)));
-          return;
-        }
-
-        const rawOut = String(stdout ?? "").trim();
-        if (!rawOut) {
-          reject(new Error(`Empty output from purept CLI '${subcommand}'`));
-          return;
-        }
-        /** @type {unknown} */
-        let parsed;
-        try {
-          parsed = redactParsedJSON(JSON.parse(rawOut));
-        } catch {
+    /** @type {ExecFileCallback} */
+    const handleResult = (err, stdout, stderr) => {
+      if (err) {
+        const execErr =
+          /** @type {import("node:child_process").ExecFileException} */ (err);
+        const trimmedStderr = String(stderr ?? "").trim();
+        // Node's error message can include arbitrary arguments and CLI stderr.
+        if (execErr.code === "ENOENT") {
           reject(
             new Error(
-              `Invalid JSON from purept CLI: ${redactSensitiveText(rawOut)}`,
+              redactSensitiveText(
+                `PurePT CLI not found (${binPath}). Install PurePT via 'brew install --cask meqiangxu/tap/purept' or GitHub Releases, or set the "purept CLI Path" preference in Raycast.`,
+              ),
             ),
           );
           return;
         }
-        if (!validateCLIOutput(subcommand, parsed)) {
-          reject(
-            new Error(`Unexpected output from purept CLI '${subcommand}'`),
-          );
-          return;
+        let message = trimmedStderr
+          ? trimmedStderr
+          : formatExecFailureFallback(subcommand, execErr);
+        if (trimmedStderr) {
+          try {
+            const parsedErr = JSON.parse(trimmedStderr);
+            if (parsedErr && typeof parsedErr.error === "string") {
+              message = parsedErr.error;
+            }
+          } catch {
+            // Keep raw stderr when non-JSON
+          }
         }
-        resolve(parsed);
-      },
-    );
+        reject(new Error(redactCLIErrorMessage(message, subArgs)));
+        return;
+      }
+
+      const rawOut = String(stdout ?? "").trim();
+      if (!rawOut) {
+        reject(new Error(`Empty output from purept CLI '${subcommand}'`));
+        return;
+      }
+      /** @type {unknown} */
+      let parsed;
+      try {
+        parsed = redactParsedJSON(JSON.parse(rawOut));
+      } catch {
+        reject(
+          new Error(
+            `Invalid JSON from purept CLI: ${redactSensitiveText(rawOut)}`,
+          ),
+        );
+        return;
+      }
+      if (!validateCLIOutput(subcommand, parsed)) {
+        reject(new Error(`Unexpected output from purept CLI '${subcommand}'`));
+        return;
+      }
+      resolve(parsed);
+    };
+
+    try {
+      execFn(
+        binPath,
+        args,
+        { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+        handleResult,
+      );
+    } catch {
+      // Synchronous argument errors can echo raw preferences in usePromise's toast and logs.
+      reject(
+        new Error(
+          "Could not start PurePT CLI. Check the CLI path and command arguments.",
+        ),
+      );
+    }
   });
 }
 

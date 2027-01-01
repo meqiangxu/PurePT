@@ -209,22 +209,6 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
   assert.ok(!JSON.stringify(parsed).includes("keysecret999"));
   assert.ok(JSON.stringify(parsed).includes("REDACTED"));
 
-  // Regression: escaped quotes adjacent to sensitive key=value must remain valid JSON
-  const quotedEscapeParsed = await runPurePTCLI("servers", [], {
-    cliPath: "/fake/purept",
-    execFileImpl: (_bin, _argv, _opts, cb) => {
-      cb(
-        null,
-        JSON.stringify({ torrentName: 'Release "passkey=abc123secret" 2026' }),
-        "",
-      );
-    },
-  });
-  assert.equal(
-    quotedEscapeParsed.torrentName,
-    'Release "passkey=REDACTED" 2026',
-  );
-
   // Missing CLI (ENOENT) surfaces actionable install / preference guidance
   await assert.rejects(
     runPurePTCLI("status", [], {
@@ -347,6 +331,57 @@ test("purept-cli builds argument arrays safely without shell interpolation", asy
     },
   );
 });
+
+test("servers accepts empty and populated arrays of redacted server summaries", async () => {
+  const server = {
+    id: "7b27c65d-690b-4ca7-9ec6-82899f24257d",
+    name: 'Home "passkey=abc123secret" 2026',
+    engine: "transmission",
+    address: "localhost:9091",
+    useHTTPS: false,
+    isLocal: true,
+    isActive: true,
+    fleetMonitoringEnabled: false,
+  };
+  const readServers = (payload) =>
+    runPurePTCLI("servers", [], {
+      cliPath: "/fake/purept",
+      execFileImpl: (_bin, _argv, _opts, cb) =>
+        cb(null, JSON.stringify(payload), ""),
+    });
+
+  assert.deepEqual(await readServers([]), []);
+  // Quoted key=value text must remain valid after recursive redaction.
+  assert.deepEqual(await readServers([server]), [
+    { ...server, name: 'Home "passkey=REDACTED" 2026' },
+  ]);
+  for (const malformed of [
+    server,
+    [null],
+    [server, { ...server, isActive: "yes" }],
+  ]) {
+    await assert.rejects(
+      readServers(malformed),
+      /Unexpected output.*'servers'/,
+    );
+  }
+});
+
+for (const command of ["status", "errors"]) {
+  test(`${command} hides synchronous CLI errors before usePromise receives them`, async () => {
+    await assert.rejects(
+      runPurePTCLI(command, [], {
+        cliPath: "/fake/purept",
+        server: "Home\0 passkey=sample123",
+      }),
+      (err) => {
+        assert.match(err.message, /Could not start PurePT CLI/);
+        assert.doesNotMatch(err.stack, /sample123|--server/);
+        return true;
+      },
+    );
+  });
+}
 
 test("ENOENT in add arguments or diagnostics preserves partial success", async (t) => {
   for (const [source, server, name] of [
