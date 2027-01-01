@@ -131,7 +131,9 @@ public final class MobileManualImportSession {
   ) -> Task<Void, Never>? {
     switch result {
     case .success(let urls):
-      guard let url = urls.first, !isDismissed, case .idle = coordinator.state else {
+      guard let url = urls.first, !isDismissed, !isAwaitingPrepare,
+        case .idle = coordinator.state
+      else {
         return nil
       }
       isCopyingFile = true
@@ -151,6 +153,10 @@ public final class MobileManualImportSession {
         switch copyResult {
         case .success(let tempURL):
           guard !Task.isCancelled, !self.isDismissed, copyGen == self.prepareGeneration else {
+            if copyGen == self.prepareGeneration {
+              self.isCopyingFile = false
+              self.activeCopyTask = nil
+            }
             MobileImportTempFileCleaner.removeTemporaryFiles([tempURL])
             return
           }
@@ -159,6 +165,10 @@ public final class MobileManualImportSession {
           await self.prepareInput(.torrentFile(tempURL, cleanupTemporaryFile: true))
         case .failure(let error):
           guard !Task.isCancelled, !self.isDismissed, copyGen == self.prepareGeneration else {
+            if copyGen == self.prepareGeneration {
+              self.isCopyingFile = false
+              self.activeCopyTask = nil
+            }
             return
           }
           self.isCopyingFile = false
@@ -167,7 +177,6 @@ public final class MobileManualImportSession {
         }
       }
       activeCopyTask = task
-      coordinator.trackTask(task)
       return task
     case .failure(let error):
       localValidationError = SafetyRedactor.redactError(
