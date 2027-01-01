@@ -1718,13 +1718,15 @@ public enum MultiServerImportCoordinator: Sendable {
         if wasVerified {
           return (.unverifiedTarget, L10n.format("Target identity unverified: %@", reason))
         }
-        // Reject new uncertainty introduced between review and execution (such as an empty
-        // daemon reporting torrents or changing directory/version), while preserving unchanged
-        // empty servers and already-acknowledged baseline uncertainties when a distinct
-        // reviewed snapshot was captured.
+        // Reject any new uncertainty between review and execution (including sparse overlap on
+        // nonempty targets and drift from empty targets), while preserving unchanged empty servers
+        // and explicitly acknowledged baseline uncertainties when a distinct reviewed snapshot was
+        // captured and still holds.
         let matchesReviewedUncertainty: Bool
-        if expected == target.baselineIdentity,
-          expected != target.reviewedIdentity,
+        if let reviewed = target.reviewedIdentity,
+          target.reviewAcknowledged,
+          expected == target.baselineIdentity,
+          expected != reviewed,
           case .uncertain(let reviewedReason) = target.identityStatus,
           reviewedReason == reason
         {
@@ -1732,12 +1734,12 @@ public enum MultiServerImportCoordinator: Sendable {
         } else {
           matchesReviewedUncertainty = false
         }
-        let driftedFromEmpty =
+        let isUnchangedEmpty =
           expected.torrentCount == 0
-          && (liveIdentity.torrentCount > 0
-            || expected.downloadDir != liveIdentity.downloadDir
-            || expected.daemonVersion != liveIdentity.daemonVersion)
-        if !matchesReviewedUncertainty && driftedFromEmpty {
+          && liveIdentity.torrentCount == 0
+          && expected.downloadDir == liveIdentity.downloadDir
+          && expected.daemonVersion == liveIdentity.daemonVersion
+        if !matchesReviewedUncertainty && !isUnchangedEmpty {
           return (.staleTarget, L10n.format("Target identity unverified: %@", reason))
         }
       }
