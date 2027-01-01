@@ -6,17 +6,12 @@ import Testing
 @Suite("Issue #576 combined-list async projection, caching, and freshness")
 struct Issue576CombinedListPerformanceTests {
   private actor AsyncGate {
-    private var entered = false
+    private let entry = AsyncStream<Void>.makeStream()
     private var released = false
-    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
     func enterAndWait() async {
-      entered = true
-      for waiter in enteredWaiters {
-        waiter.resume()
-      }
-      enteredWaiters.removeAll()
+      entry.continuation.finish()
       if released { return }
       await withCheckedContinuation { continuation in
         releaseWaiters.append(continuation)
@@ -24,10 +19,13 @@ struct Issue576CombinedListPerformanceTests {
     }
 
     func waitUntilEntered(timeout: Duration = .seconds(5)) async throws {
-      if entered { return }
+      // A cancelled stream iterator lets the group exit even if the gate is never reached.
+      let stream = entry.stream
       try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
-          await self.waitEntered()
+          var iterator = stream.makeAsyncIterator()
+          _ = await iterator.next()
+          try Task.checkCancellation()
         }
         group.addTask {
           try await Task.sleep(for: timeout)
@@ -35,13 +33,6 @@ struct Issue576CombinedListPerformanceTests {
         }
         _ = try await group.next()
         group.cancelAll()
-      }
-    }
-
-    private func waitEntered() async {
-      if entered { return }
-      await withCheckedContinuation { continuation in
-        enteredWaiters.append(continuation)
       }
     }
 
@@ -387,9 +378,12 @@ struct Issue576CombinedListPerformanceTests {
     #expect(coordinator.lastProjectionSortedServersForTesting == 0)
   }
 
-  @Test("Typing during concurrent polling with thousands of transfers keeps text and rates fresh")
+  @Test(
+    "Typing during concurrent polling with thousands of transfers keeps text and rates fresh",
+    arguments: [true, false]
+  )
   @MainActor
-  func testTypingDuringPollingFreshnessAndResponsiveness() async throws {
+  func testTypingDuringPollingFreshnessAndResponsiveness(commitBFirst: Bool) async throws {
     let profileA = Self.makeProfile(name: "NAS A", host: "10.0.2.1", engine: .transmission)
     let profileB = Self.makeProfile(name: "Box B", host: "10.0.2.2", engine: .qbittorrent)
     let initialA = (0..<2_000).map {
@@ -448,20 +442,55 @@ struct Issue576CombinedListPerformanceTests {
       await pollGate.enterAndWait()
     }
 
+    // FleetMonitor publishes B independently while A is parked. Control whether B reaches
+    // the cache before A returns, since reuse counters describe only the last projection.
+    let firstProjection = AsyncGate()
+    let finalProjection = AsyncGate()
+    coordinator.projectionDidStartForTesting = { _ in
+      await firstProjection.enterAndWait()
+    }
     let pollTask = Task { @MainActor in
       await coordinator.refreshAll(forceSessionFetch: false)
     }
-    try await pollGate.waitUntilEntered()
+    do {
+      try await pollGate.waitUntilEntered()
+      try await firstProjection.waitUntilEntered()
+      if commitBFirst {
+        await firstProjection.release()
+        await coordinator.waitForPendingProjectionForTesting()
+        let rows = coordinator.visibleRows.filter { $0.name == "debian-linux-arm64-test-42.iso" }
+        #expect(rows.first { $0.serverID == profileA.id }?.rateDownload == 1_000)
+        #expect(rows.first { $0.serverID == profileB.id }?.rateUpload == 4_321_000)
+        #expect(coordinator.lastProjectionSortedServersForTesting == 0)
+        #expect(coordinator.lastProjectionReusedEntriesForTesting == 3_999)
+        #expect(coordinator.lastProjectionBuiltEntriesForTesting == 1)
+      }
 
-    // Type rapidly while the poll request is in flight.
-    let clock = ContinuousClock()
-    let typingStart = clock.now
-    for query in ["d", "de", "deb", "test-42."] {
-      coordinator.setSearchQuery(query)
+      // Type rapidly while the poll request is in flight.
+      let clock = ContinuousClock()
+      let typingStart = clock.now
+      for query in ["d", "de", "deb", "test-42."] {
+        coordinator.setSearchQuery(query)
+      }
+      #expect(typingStart.duration(to: clock.now) < .milliseconds(50))
+
+      // The search requests captured the first hook. Only A's update can start this one.
+      coordinator.projectionDidStartForTesting = { _ in
+        await finalProjection.enterAndWait()
+      }
+      await pollGate.release()
+      try await finalProjection.waitUntilEntered()
+    } catch {
+      pollTask.cancel()
+      await pollGate.release()
+      await firstProjection.release()
+      await finalProjection.release()
+      await pollTask.value
+      throw error
     }
-    #expect(typingStart.duration(to: clock.now) < .milliseconds(50))
-
-    await pollGate.release()
+    coordinator.projectionDidStartForTesting = nil
+    await firstProjection.release()
+    await finalProjection.release()
     await pollTask.value
     await coordinator.waitForPendingProjectionForTesting()
 
@@ -471,10 +500,10 @@ struct Issue576CombinedListPerformanceTests {
     let rowB = try #require(coordinator.visibleRows.first { $0.serverID == profileB.id })
     #expect(rowA.rateDownload == 9_876_543)
     #expect(rowB.rateUpload == 4_321_000)
-    // Only the 2 changed rows were rebuilt; all 3,998 unchanged rows were reused with zero sorting.
+    let changedRows = commitBFirst ? 1 : 2
     #expect(coordinator.lastProjectionSortedServersForTesting == 0)
-    #expect(coordinator.lastProjectionReusedEntriesForTesting == 3_998)
-    #expect(coordinator.lastProjectionBuiltEntriesForTesting == 2)
+    #expect(coordinator.lastProjectionReusedEntriesForTesting == 4_000 - changedRows)
+    #expect(coordinator.lastProjectionBuiltEntriesForTesting == changedRows)
   }
 
   @Test("Older projection cannot overwrite newer search text, rates, or server scope")
