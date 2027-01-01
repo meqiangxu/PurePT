@@ -118,6 +118,38 @@ If an iOS release is ever accidentally marked as `Latest`:
 
 ## TestFlight & App Store Review Checklist
 
+Use the [1.0.0 listing, tester instructions and review draft](iOS-1.0.0.md)
+for the first release. The app and extension use `com.purept.ios` and
+`com.purept.ios.share`. Both profiles need the same App Group
+(`group.com.purept.shared`) and Keychain group suffix (`com.purept.shared`).
+
+Configure these Actions secrets in the repository settings. Keep the values
+out of release records, workflow inputs and issues.
+
+| Material | Secret names |
+| --- | --- |
+| Distribution certificate (.p12) and password | `APPLE_IOS_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD` |
+| App and extension profiles | `APPLE_IOS_PROVISIONING_PROFILE_BASE64`, `APPLE_IOS_SHARE_EXT_PROVISIONING_PROFILE_BASE64` |
+| App Store Connect API | `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_API_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_BASE64` |
+
+1. Run a rehearsal on the intended commit. This consumes a workflow run
+   number but creates no tag, upload or release.
+
+   ```bash
+   gh workflow run release-ios.yml --ref main \
+     -f tag=ios-v1.0.0-rc.1 -f dry_run=true -f publish_release=false
+   ```
+
+2. After approval to upload, push only the RC tag on the verified commit.
+   Tag pushes trigger real uploads. Check the workflow run number exceeds
+   previous uploads and verify the processed build in TestFlight.
+3. After acceptance, merge the record described above into `main`. Once
+   the store page is live, dispatch the workflow **on the RC tag** with
+   `tag=ios-v1.0.0`, `rc_tag=ios-v1.0.0-rc.1`, the accepted
+   `rc_build_number`, `promote_existing_rc=true`, `publish_release=true`,
+   `dry_run=false` and the real `app_store_url`. Let the workflow create the
+   stable tag. Pushing it manually triggers another upload without a store URL.
+
 - [ ] Configure repository secrets for Apple Distribution certificate,
       provisioning profiles (app + Share Extension), and App Store Connect API
       key.

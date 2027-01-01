@@ -708,10 +708,15 @@ public enum L10n: Sendable {
   }
 
   private static func readSystemPreferredLanguagesUncached() -> [String] {
-    systemPreferredLanguages(
-      globalDomain: UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain),
-      localePreferredLanguages: Locale.preferredLanguages
-    )
+    #if os(iOS)
+      // Honor the app's language without reading the global defaults domain.
+      Locale.preferredLanguages
+    #else
+      systemPreferredLanguages(
+        globalDomain: UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain),
+        localePreferredLanguages: Locale.preferredLanguages
+      )
+    #endif
   }
 
   /// Returns cached macOS global preferred languages without app-domain `AppleLanguages` overrides.

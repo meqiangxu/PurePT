@@ -59,6 +59,8 @@
 		A10000090000000000000015 /* MobileDirectoryPresetPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000036 /* MobileDirectoryPresetPicker.swift */; };
 		A10000090000000000000016 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000090000000000000030 /* PurePTCore */; };
 		A10000090000000000000017 /* PurePTShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000090000000000000007 /* PurePTShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A100000400000000000000F1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A100000300000000000000F0 /* PrivacyInfo.xcprivacy */; };
+		A100000900000000000000F2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A100000900000000000000F0 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -148,6 +150,8 @@
 		A10000090000000000000006 /* PurePTShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PurePTShareExtension.entitlements; sourceTree = "<group>"; };
 		A10000090000000000000007 /* PurePTShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PurePTShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000090000000000000008 /* PurePTMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PurePTMobile.entitlements; sourceTree = "<group>"; };
+		A100000300000000000000F0 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A100000900000000000000F0 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -211,6 +215,7 @@
 				A10000030000000000000004 /* Assets.xcassets */,
 				A10000090000000000000008 /* PurePTMobile.entitlements */,
 				A10000030000000000000003 /* Info.plist */,
+				A100000300000000000000F0 /* PrivacyInfo.xcprivacy */,
 			);
 			path = PurePTMobile;
 			sourceTree = "<group>";
@@ -223,6 +228,7 @@
 				A10000090000000000000004 /* ShareExtensionViewController.swift */,
 				A10000090000000000000006 /* PurePTShareExtension.entitlements */,
 				A10000090000000000000005 /* Info.plist */,
+				A100000900000000000000F0 /* PrivacyInfo.xcprivacy */,
 			);
 			path = PurePTShareExtension;
 			sourceTree = "<group>";
@@ -445,6 +451,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A100000400000000000000F1 /* PrivacyInfo.xcprivacy in Resources */,
 				A10000040000000000000001 /* Assets.xcassets in Resources */,
 				A10000040000000000000023 /* AppShortcuts.xcstrings in Resources */,
 				A10000040000000000000024 /* Localizable.xcstrings in Resources */,
@@ -464,6 +471,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A100000900000000000000F2 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
