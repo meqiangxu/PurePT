@@ -55,7 +55,7 @@ NexusPHP、Gazelle、UNIT3D 等私有站点严格执行客户端白名单策略�
   <tr>
     <td width="50%" valign="top">
       <strong>多服务器 Fleet 与 <kbd>⌘</kbd> <kbd>K</kbd></strong><br />
-      <sub>一屏统筹本机 Mac、远程 NAS、Docker 与 Seedbox 上的 Transmission 及 qBittorrent，支持跨服秒搜与一键切换。</sub>
+      <sub>一屏统筹本机 Mac、远程 NAS、Docker 与 Seedbox 上的 Transmission 及 qBittorrent，支持跨服秒搜、带安全校验的跨服批量操作，以及 LAN / VPN / 远程地址自动切换。</sub>
     </td>
     <td width="50%" valign="top">
       <strong>原生 SwiftUI · 120Hz</strong><br />
@@ -126,6 +126,8 @@ brew install --cask meqiangxu/tap/purept
       <ul>
         <li><b>Transmission &amp; qBittorrent</b> — 原生支持 JSON-RPC 与 WebUI API v2（独立 <code>SID</code> Cookie 认证、403 自动重登与伪 Tracker 过滤）。</li>
         <li><b>Fleet 总览与 <kbd>⌘</kbd> <kbd>K</kbd></b> — 按需开启多服后台监控，支持 Spotlight 风格跨服搜索与直达。</li>
+        <li><b>跨服批量操作与操作历史</b> — 先预览再对多台服务器批量执行，每个任务都会重新校验 PT 安全模式与 H&amp;R；结果不确定的操作会在重试前先与服务器核对。</li>
+        <li><b>多服导入与地址切换</b> — 一次导入同时审查并发往多台指定服务器；同一服务器可在 LAN、VPN 与远程地址间自动重连；支持从不含密码的<a href="docs/CONNECTION_LIST_FORMAT.md">连接列表</a>导入现有服务器。</li>
         <li><b>守护进程与网络配置</b> — 直接调整端口、加密、定时限速与队列上限；所有凭据仅存于 <b>macOS 钥匙串</b>。</li>
       </ul>
     </td>
@@ -384,8 +386,8 @@ open ./PurePT.app
 推送 `v*` 标签自动触发 `.github/workflows/release.yml`（`macos-15`），完成检查、测试、打包、可选签名公证，并发布 `.dmg`、`.zip`、`purept-companion-chrome-mv3.zip` 与 `SHA256SUMS.txt` 至 GitHub Releases：
 
 ```bash
-git tag v2.1.0
-git push origin v2.1.0
+git tag -a v2.6.0 -m "Release v2.6.0"
+git push origin v2.6.0
 ```
 
 可选仓库 Secrets（未配置时自动平滑降级为 ad-hoc 签名 / GitHub Releases 更新提示）：
@@ -397,9 +399,9 @@ git push origin v2.1.0
 
 本机 Apple Silicon（`arm64`）打包与手动同步 Tap：
 ```bash
-./Scripts/bundle_app.sh --version 2.1.0 --build 1 --arch arm64 --output dist/PurePT.app
-./Scripts/package_release.sh --app dist/PurePT.app --version 2.1.0 --output-dir dist --notarize
-HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.1.0 --checksums dist/SHA256SUMS.txt --app dist/PurePT.app
+./Scripts/bundle_app.sh --version 2.6.0 --build 1 --arch arm64 --output dist/PurePT.app
+./Scripts/package_release.sh --app dist/PurePT.app --version 2.6.0 --output-dir dist --notarize
+HOMEBREW_TAP_TOKEN=<pat> ./Scripts/sync_homebrew_tap.sh --version 2.6.0 --checksums dist/SHA256SUMS.txt --app dist/PurePT.app
 ```
 
 </details>
