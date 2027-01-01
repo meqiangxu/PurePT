@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2027-01-01
+
+### Cross-Server Fleet Console & Safe Batch Operations (#337–#339, #508–#509, #512, #515–#517, #523–#525, #527, #530–#531, #537, #541, #543–#544, #547, #550, #553–#556, #559–#561, #563, #565–#566, #604, #607, #611–#612, #628, #641, #643–#644, #649)
+- Added cross-server **Fleet browsing and filtering** across monitored servers (#337, #508), with row stability under pointer hover (#544, #604), in-flight filter/rate-patch reconciliation (#525, #543, #550, #566), off-main-actor full-library identity sampling (#524, #556), and Overview search refresh on return from All Torrents (#531, #549).
+- Added **cross-server batch preview and execution** with per-task safety checks (#339, #512), revalidating live protection settings and PT Safe Mode before every Fleet chunk and rejecting mutations when fresh status or protection evidence is missing (#527, #555, #607, #628, #641, #649).
+- Added **Operation History and uncertain-operation reconciliation** before retry (#338, #509), live coordinator reads on Reconcile buttons (#611, #643), qBittorrent cache bypass when reconciling Fleet retries (#612, #644), post-operation evidence checks (#523, #559), stopping unsent batch work on persistence failures (#517, #561), chunked archive writes (#537, #565), failover-safe label undo (#516, #547, #560), and window-close state reset (#541, #563).
+
+### Multi-Server Import Review & Endpoint Failover (#332, #340, #381, #510–#511, #513–#514, #518–#522, #526, #528–#529, #532–#536, #538–#540, #542, #545–#546, #548, #551–#552, #557–#558, #564, #567–#570, #572, #586, #601–#603, #605, #608–#610, #627, #638, #642, #645, #650)
+- Added **multi-server import review** for explicitly selected servers (#340, #513), preflight daemon binding (#534, #564), live PT Safe Mode rechecks before every add (#522, #545), verified Fleet background endpoints for routed adds (#539, #569, #608, #645), v1/pure-v2 qBittorrent duplicate detection (#533, #558, #609, #638), blocking newly uncertain targets without baseline (#610, #642), endpoint deduplication (#519, #548), path edit preservation and debounced probes (#536, #601), explicit `Add paused` and category `None` clearing (#520–#521, #568, #570), unsupported-label disclosure (#535, #586), and watched-file signature verification before trashing (#542, #557, #627, #650).
+- Added **multi-address failover** across LAN, VPN, and remote endpoints (#332, #510), **local connection profile list import** (#381, #511), revoked endpoint/credential enforcement (#514, #546), sparse-overlap confirmation during failover (#538, #567), current Fleet endpoint/confirmation visibility and stale confirmation cleanup (#532, #540, #602, #605), background monitoring stability for imported aliases (#518, #603), transient safety-check recovery (#526, #572), explicit same-password reentry recognition (#528, #551), and consistent directory preset validation (#529, #552).
+
+### macOS Safety, Finder, Raycast & CI Hardening (#488–#493, #500–#507, #600, #606, #648, #652–#654)
+- Hardened restored server password holds (#488, #503), replaced handoff magnet routing overrides (#489, #501), routed Transmission label warnings (#490, #507), restored push-channel verification holds (#491, #504), stale unattended-import session folder rejection (#492, #502), and saved RSS source verification (#493, #506).
+- Declared `AppIcon` for `.torrent` files in Finder (#652), addressed Raycast Store PR #36073 review items with `showFailureToast`, missing-CLI setup guidance, server-list validation, and safer error reporting (#377), ignored the root SwiftPM lockfile (#654), and stabilized parallel macOS CI tests (#505, #600, #653).
+
+### iOS/iPadOS Companion (#349–#352, #486, #497, #562, #571, #573–#585, #587–#599, #619, #639–#640, #646)
+- Added multi-server switching and combined transfer list (#349, #486), Safari Share Extension (#350, #571), directory presets, automatic categories, and safe batch actions (#351, #562), and StoreKit 2 Mobile Pro one-time unlock with restore (#352, #497).
+- Hardened PT Safe Mode live rechecks and unavailable-status display (#573–#574, #584, #587, #589, #591), verified Fleet endpoint handoff (#619, #640), off-main-actor Share Extension parsing, combined-list projection, search indexing, and import file I/O (#576–#577, #581, #596–#598, #646), Share Extension retry preservation (#583, #595), Files-picker preview race (#639), manual import source retention (#582, #593), portrait iPad launch layout (#578, #590), accessibility text sizing (#579, #599), Errors filter secondary trackers (#580, #592), All Servers offline/loading state (#575, #594), Xcode 16.4 CI (#500), and RC build verification before stable iOS releases (#585, #588).
+
 ## [2.5.0] - 2026-12-29
 
 ### Release Signing, Notarization & Bundled Desktop WidgetKit (#380, #406, #498)
