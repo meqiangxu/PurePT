@@ -3895,116 +3895,6 @@
         }
       }
     },
-    "Allow Opt-In External Provider" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Allow Opt-In External Provider"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permitir proveedor externo opcional"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允许可选的外部提供商"
-          }
-        }
-      }
-    },
-    "API Key (Keychain Only)" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API Key (Keychain Only)"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clave API (solo Llavero)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥（仅钥匙串）"
-          }
-        }
-      }
-    },
-    "API key removed from Keychain." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API key removed from Keychain."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clave API eliminada del Llavero."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥已从钥匙串删除。"
-          }
-        }
-      }
-    },
-    "API key replaced in Keychain." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API key replaced in Keychain."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clave API reemplazada en el Llavero."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥已在钥匙串中替换。"
-          }
-        }
-      }
-    },
-    "API key saved in Keychain." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API key saved in Keychain."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clave API guardada en el Llavero."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥已保存到钥匙串。"
-          }
-        }
-      }
-    },
     "API Path" : {
       "localizations" : {
         "en" : {
@@ -6711,28 +6601,6 @@
         }
       }
     },
-    "Ask PurePT" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ask PurePT"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ask PurePT"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ask PurePT"
-          }
-        }
-      }
-    },
     "Assign / Edit Labels..." : {
       "localizations" : {
         "en" : {
@@ -8449,28 +8317,6 @@
         }
       }
     },
-    "Cancel Test" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cancel Test"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cancelar prueba"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取消测试"
-          }
-        }
-      }
-    },
     "Cannot add unpaused until PT Safe Mode is verified. Connect and verify the daemon, or enable Add in paused state." : {
       "localizations" : {
         "en" : {
@@ -8999,512 +8845,6 @@
         }
       }
     },
-    "Configuring opt-in Ollama or OpenAI-compatible providers on iOS requires PurePT Mobile Pro. Provider keys and choices are stored separately from StoreKit." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Configuring opt-in Ollama or OpenAI-compatible providers on iOS requires PurePT Mobile Pro. Provider keys and choices are stored separately from StoreKit."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Configurar proveedores opcionales de Ollama o compatibles con OpenAI en iOS requiere PurePT Mobile Pro. Las claves y elecciones del proveedor se almacenan por separado de StoreKit."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 iOS 上配置可选的 Ollama 或 OpenAI 兼容提供商需要 PurePT Mobile Pro。提供商密钥与选择独立于 StoreKit 存储。"
-          }
-        }
-      }
-    },
-    "Connected to %@ (%@) in %lld ms using synthetic input only." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connected to %@ (%@) in %lld ms using synthetic input only."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conectado a %@ (%@) en %lld ms usando solo entrada sintética."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已仅使用合成输入连接到 %@（%@），耗时 %lld ms。"
-          }
-        }
-      }
-    },
-    "Connection Test" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connection Test"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Prueba de conexión"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接测试"
-          }
-        }
-      }
-    },
-    "Data Minimization & Approval" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Data Minimization & Approval"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Minimización de datos y aprobación"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "数据最小化与批准"
-          }
-        }
-      }
-    },
-    "Destination & Model" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Destination & Model"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Destino y modelo"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目标与模型"
-          }
-        }
-      }
-    },
-    "Disables external AI sharing, clears the configured endpoint, and deletes stored provider API keys from Keychain." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disables external AI sharing, clears the configured endpoint, and deletes stored provider API keys from Keychain."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desactiva el uso compartido con IA externa, borra el endpoint configurado y elimina las claves API del proveedor almacenadas en el Llavero."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "禁用外部 AI 共享、清除已配置的端点，并从钥匙串中删除已保存的提供商 API 密钥。"
-          }
-        }
-      }
-    },
-    "Disconnect & Remove Key" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disconnect & Remove Key"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desconectar y eliminar clave"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "断开并删除密钥"
-          }
-        }
-      }
-    },
-    "Disconnect External Provider?" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disconnect External Provider?"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Desconectar proveedor externo?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "断开外部提供商？"
-          }
-        }
-      }
-    },
-    "Disconnect Provider" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disconnect Provider"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desconectar proveedor"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "断开提供商"
-          }
-        }
-      }
-    },
-    "Do not embed credentials or query parameters in the endpoint URL." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Do not embed credentials or query parameters in the endpoint URL."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No incluyas credenciales ni parámetros de consulta en la URL del endpoint."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不要在端点 URL 中嵌入凭据或查询参数。"
-          }
-        }
-      }
-    },
-    "Endpoint URL" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Endpoint URL"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "URL del endpoint"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "端点 URL"
-          }
-        }
-      }
-    },
-    "Enter a valid endpoint URL before saving an API key." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enter a valid endpoint URL before saving an API key."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Introduce una URL de endpoint válida antes de guardar una clave API."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存 API 密钥前请先输入有效的端点 URL。"
-          }
-        }
-      }
-    },
-    "Enter API key (stored in Keychain)" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enter API key (stored in Keychain)"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Introduce la clave API (guardada en Llavero)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "输入 API 密钥（保存在钥匙串中）"
-          }
-        }
-      }
-    },
-    "Enter new API key to replace" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enter new API key to replace"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Introduce la nueva clave API para reemplazar"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "输入新的 API 密钥以替换"
-          }
-        }
-      }
-    },
-    "Every external request requires reviewing a minimized, redacted preview and approving it explicitly. Raw task names, infohashes, server addresses, tracker details, and RPC secrets are never included." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Every external request requires reviewing a minimized, redacted preview and approving it explicitly. Raw task names, infohashes, server addresses, tracker details, and RPC secrets are never included."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cada solicitud externa requiere revisar una vista previa minimizada y censurada y aprobarla explícitamente. Nunca se incluyen nombres de tareas sin procesar, infohashes, direcciones de servidor, detalles de tracker ni secretos RPC."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "每次外部请求都需要先查看最小化且脱敏的预览并明确批准。绝不包含原始任务名称、infohash、服务器地址、Tracker 详情或 RPC 密钥。"
-          }
-        }
-      }
-    },
-    "External AI Providers" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "External AI Providers"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Proveedores de IA externos"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外部 AI 提供商"
-          }
-        }
-      }
-    },
-    "External AI Providers (Pro)" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "External AI Providers (Pro)"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Proveedores de IA externos (Pro)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外部 AI 提供商（Pro）"
-          }
-        }
-      }
-    },
-    "External Processing" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "External Processing"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Procesamiento externo"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外部处理"
-          }
-        }
-      }
-    },
-    "Keychain API Key" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keychain API Key"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clave API en Llavero"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "钥匙串 API 密钥"
-          }
-        }
-      }
-    },
-    "Model Name" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Model Name"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nombre del modelo"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "模型名称"
-          }
-        }
-      }
-    },
-    "Not Set" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not Set"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No configurada"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未设置"
-          }
-        }
-      }
-    },
-    "Off by default. Local failures never automatically route to an external provider." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Off by default. Local failures never automatically route to an external provider."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desactivado por defecto. Los fallos locales nunca se envían automáticamente a un proveedor externo."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "默认关闭。本地失败绝不会自动路由到外部提供商。"
-          }
-        }
-      }
-    },
-    "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit approval before sharing minimized, redacted data." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit approval before sharing minimized, redacted data."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los modelos opcionales de Ollama o compatibles con OpenAI están desactivados por defecto y requieren aprobación explícita antes de compartir datos minimizados y censurados."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "可选的 Ollama 或 OpenAI 兼容模型默认关闭，在共享最小化且脱敏的数据前需要明确批准。"
-          }
-        }
-      }
-    },
     "Preset \"%@\" is missing on %@." : {
       "localizations" : {
         "en" : {
@@ -9523,160 +8863,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“%@”在 %@ 上不存在。"
-          }
-        }
-      }
-    },
-    "Provider disconnected and stored keys removed." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Provider disconnected and stored keys removed."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Proveedor desconectado y claves almacenadas eliminadas."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "提供商已断开连接，已保存的密钥已删除。"
-          }
-        }
-      }
-    },
-    "Provider Format" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Provider Format"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Formato del proveedor"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "提供商格式"
-          }
-        }
-      }
-    },
-    "PurePT Mobile Pro Required" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PurePT Mobile Pro Required"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se requiere PurePT Mobile Pro"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要 PurePT Mobile Pro"
-          }
-        }
-      }
-    },
-    "PurePT sends requests only to this explicit endpoint and never silently substitutes another address." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PurePT sends requests only to this explicit endpoint and never silently substitutes another address."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PurePT envía solicitudes solo a este endpoint explícito y nunca sustituye silenciosamente otra dirección."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PurePT 仅向此明确指定的端点发送请求，绝不会静默替换为其他地址。"
-          }
-        }
-      }
-    },
-    "Remove API Key" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remove API Key"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eliminar clave API"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "删除 API 密钥"
-          }
-        }
-      }
-    },
-    "Replace API Key" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replace API Key"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reemplazar clave API"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "替换 API 密钥"
-          }
-        }
-      }
-    },
-    "Save API Key" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save API Key"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guardar clave API"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存 API 密钥"
           }
         }
       }
@@ -44793,28 +43979,6 @@
         }
       }
     },
-    "Stored" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stored"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guardada"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存"
-          }
-        }
-      }
-    },
     "Stored Keychain password will be cleared when you save." : {
       "localizations" : {
         "en" : {
@@ -44877,28 +44041,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安全保存在 macOS 钥匙串中"
-          }
-        }
-      }
-    },
-    "Stored strictly in Keychain. API keys are excluded from prompts, logs, diagnostics, and configuration sync." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stored strictly in Keychain. API keys are excluded from prompts, logs, diagnostics, and configuration sync."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Almacenada estrictamente en el Llavero. Las claves API se excluyen de prompts, registros, diagnósticos y sincronización de configuración."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "严格保存在钥匙串中。API 密钥不会出现在提示词、日志、诊断信息或配置同步中。"
           }
         }
       }
@@ -45915,28 +45057,6 @@
         }
       }
     },
-    "Test Connection (Synthetic Input)" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Test Connection (Synthetic Input)"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Probar conexión (entrada sintética)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "测试连接（合成输入）"
-          }
-        }
-      }
-    },
     "Test Port" : {
       "localizations" : {
         "en" : {
@@ -45999,28 +45119,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "测试入站监听端口可达性"
-          }
-        }
-      }
-    },
-    "Testing connection with synthetic input..." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Testing connection with synthetic input..."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Probando conexión con entrada sintética..."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在使用合成输入测试连接..."
           }
         }
       }
@@ -78257,1564 +77355,3720 @@
         }
       }
     },
-    "Advanced Filter": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced Filter"
+    "Some secondary tracker errors may not be shown." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some secondary tracker errors may not be shown."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filtro avanzado"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que no se muestren algunos errores de trackers secundarios."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高级筛选"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分备用 Tracker 错误可能未显示。"
           }
         }
       }
     },
-    "Ask About Transfers": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask About Transfers"
+    "Tracker check incomplete on %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker check incomplete on %@"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pregunta sobre transferencias"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comprobación de trackers incompleta en %@"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "询问任务状态"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 上的 Tracker 检查未完成"
           }
         }
       }
     },
-    "Ask PurePT (Pro)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT (Pro)"
+    "%lld active" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld active"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT (Pro)"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld activas"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT（Pro）"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 活动中"
           }
         }
       }
     },
-    "Ask PurePT Requires Pro": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT Requires Pro"
+    "%lld errors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld errors"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT requiere Pro"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld errores"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT 需要 Pro"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个错误"
           }
         }
       }
     },
-    "Ask PurePT cards never pause, resume, remove, add, or modify transfers.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT cards never pause, resume, remove, add, or modify transfers."
+    "All Authorized Servers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All Authorized Servers"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las tarjetas de Ask PurePT nunca pausan, reanudan, eliminan, añaden ni modifican transferencias."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todos los servidores autorizados"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT 卡片绝不会暂停、恢复、移除、添加或修改任务。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有已授权服务器"
           }
         }
       }
     },
-    "Ask PurePT question input": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT question input"
+    "All Authorized Servers (%lld)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All Authorized Servers (%lld)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Entrada de pregunta de Ask PurePT"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todos los servidores autorizados (%lld)"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT 问题输入框"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有已授权服务器（%lld）"
           }
         }
       }
     },
-    "Ask PurePT results were cleared because PurePT Mobile Pro access was revoked.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask PurePT results were cleared because PurePT Mobile Pro access was revoked."
+    "Ask" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los resultados de Ask PurePT se borraron porque se revocó el acceso a PurePT Mobile Pro."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preguntar"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "由于 PurePT Mobile Pro 权限已被撤销，Ask PurePT 结果已清除。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提问"
           }
         }
       }
     },
-    "Ask a question or follow-up…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask a question or follow-up…"
+    "Ask PurePT" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Haz una pregunta o seguimiento…"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preguntar a PurePT"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入问题或追问…"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问 PurePT"
           }
         }
       }
     },
-    "Ask about transfer status, tracker errors, H&R protection, advanced filters, or single-server reclaim candidates. All eligibility decisions stay local.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask about transfer status, tracker errors, H&R protection, advanced filters, or single-server reclaim candidates. All eligibility decisions stay local."
+    "Ask PurePT (⌘⇧A)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT (⌘⇧A)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Consulta estado, errores de tracker, protección H&R, filtros avanzados o candidatos de recuperación de un solo servidor. Toda evaluación es local."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preguntar a PurePT (⌘⇧A)"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查询任务状态、Tracker 错误、H&R 保护、高级筛选或单服务器可回收空间候选。所有资格判断均在本地完成。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问 PurePT (⌘⇧A)"
           }
         }
       }
     },
-    "Check Live Status": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check Live Status"
+    "Ask PurePT question" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT question"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ver estado en vivo"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pregunta para Ask PurePT"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查实时状态"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT 问题"
           }
         }
       }
     },
-    "Checking local server data…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking local server data…"
+    "Ask PurePT..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT..."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comprobando datos locales del servidor…"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preguntar a PurePT..."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在检查本地服务器数据…"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问 PurePT..."
           }
         }
       }
     },
-    "Choose a suggested filter or use standard search when the model is unavailable.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose a suggested filter or use standard search when the model is unavailable."
+    "Ask PurePT: %@ (%lld)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT: %@ (%lld)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Elige un filtro sugerido o usa la búsqueda estándar cuando el modelo no esté disponible."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preguntar a PurePT: %@ (%lld)"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请选择建议筛选，或在本地模型不可用时使用标准搜索。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问 PurePT：%@（%lld）"
           }
         }
       }
     },
-    "Clarification": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clarification"
+    "Ask a follow-up to refine results, or use ordinary structured filters below." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask a follow-up to refine results, or use ordinary structured filters below."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aclaración"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz una pregunta de seguimiento para refinar o usa los filtros estructurados."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要澄清"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可继续追问以细化筛选，或使用下方结构化筛选预设。"
           }
         }
       }
     },
-    "Clears Ask PurePT results and follow-up context.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clears Ask PurePT results and follow-up context."
+    "Ask a question or follow up..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask a question or follow up..."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Borra los resultados de Ask PurePT y el contexto de seguimiento."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz una pregunta o un seguimiento..."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除 Ask PurePT 结果及追问上下文。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入问题或继续追问..."
           }
         }
       }
     },
-    "Compact read-only assistant. Cards never modify transfers.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compact read-only assistant. Cards never modify transfers."
+    "Ask about your downloads, errors, safety, or H&R timers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask about your downloads, errors, safety, or H&R timers"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Asistente compacto de solo lectura. Las tarjetas nunca modifican transferencias."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pregunta sobre descargas, errores, seguridad o temporizadores H&R"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "紧凑只读助手。结果卡片绝不会修改任务。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问下载状态、错误、安全模式或 H&R 倒计时"
           }
         }
       }
     },
-    "Complete Evidence": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Complete Evidence"
+    "Changing scope resets the current conversation." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changing scope resets the current conversation."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evidencia completa"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambiar el ámbito restablece la conversación actual."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "证据完整"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换范围将重置当前对话。"
           }
         }
       }
     },
-    "Estimates are computed locally. Physical storage overlap and hardlink sharing are unknown until verified on the host; reclaim cards never delete files.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimates are computed locally. Physical storage overlap and hardlink sharing are unknown until verified on the host; reclaim cards never delete files."
+    "Conversation reset after server switch." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversation reset after server switch."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las estimaciones se calculan localmente. La superposición física y los enlaces duros son desconocidos hasta verificarlos en el host; las tarjetas nunca eliminan archivos."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversación restablecida tras cambiar de servidor."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "估算在本地完成。物理存储重叠与硬链接共享情况在主机验证前未知；回收卡片绝不会删除文件。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换服务器后已重置对话。"
           }
         }
       }
     },
-    "Evidence: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evidence: %@"
+    "Conversation reset for new scope." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversation reset for new scope."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evidencia: %@"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversación restablecida para el nuevo ámbito."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "证据质量：%@"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已为新范围重置对话。"
           }
         }
       }
     },
-    "Found %lld H&R-related entries (showing %lld).": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Found %lld H&R-related entries (showing %lld)."
+    "Enter a question or select a filter preset." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a question or select a filter preset."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se encontraron %lld entradas de H&R (mostrando %lld)."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce una pregunta o selecciona un filtro."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找到 %lld 条 H&R 相关记录（显示 %lld 条）。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入问题或选择一个筛选预设。"
           }
         }
       }
     },
-    "Found %lld matching error entries (showing %lld).": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Found %lld matching error entries (showing %lld)."
+    "Error Groups" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error Groups"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se encontraron %lld entradas de error (mostrando %lld)."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupos de errores"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找到 %lld 条匹配错误记录（显示 %lld 条）。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "错误分组"
           }
         }
       }
     },
-    "Group Errors": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group Errors"
+    "H&R Countdowns" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R Countdowns"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agrupar errores"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuentas atrás H&R"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分组错误"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R 倒计时"
           }
         }
       }
     },
-    "Identified %lld single-server reclaim candidates locally.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Identified %lld single-server reclaim candidates locally."
+    "H&R unverified" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R unverified"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se identificaron localmente %lld candidatos de recuperación de un solo servidor."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R sin verificar"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已在本地识别 %lld 个单服务器可回收空间候选。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R 未验证"
           }
         }
       }
     },
-    "Incomplete Evidence": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Incomplete Evidence"
+    "Likely Cause / Model Summary (Unverified)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Likely Cause / Model Summary (Unverified)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evidencia incompleta"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Causa probable / Resumen del modelo (sin verificar)"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "证据不完整"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可能原因 / 模型摘要（未验证）"
           }
         }
       }
     },
-    "Inspect Task": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inspect Task"
+    "Likely cause: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Likely cause: %@"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inspeccionar tarea"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Causa probable: %@"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看任务详情"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可能原因：%@"
           }
         }
       }
     },
-    "Matched %lld transfers (showing %lld).": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Matched %lld transfers (showing %lld)."
+    "Linked Tasks" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linked Tasks"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Coinciden %lld transferencias (mostrando %lld)."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tareas vinculadas"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "匹配 %lld 个任务（显示 %lld 个）。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关联任务"
           }
         }
       }
     },
-    "No Matches": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Matches"
+    "Local Model" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local Model"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin coincidencias"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modelo local"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无匹配项"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地模型"
           }
         }
       }
     },
-    "No Server": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Server"
+    "Local model assistance is disabled. Structured filters and review views remain available." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local model assistance is disabled. Structured filters and review views remain available."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin servidor"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La asistencia del modelo local está desactivada. Los filtros estructurados y las vistas de revisión siguen disponibles."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未选择服务器"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地模型辅助已禁用。结构化筛选与审查视图仍可正常使用。"
           }
         }
       }
     },
-    "No changes were made.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No changes were made."
+    "Local read-only queries. No model action can change a task." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local read-only queries. No model action can change a task."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se realizaron cambios."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consultas locales de solo lectura. Ninguna acción del modelo puede modificar una tarea."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未进行任何更改。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地只读查询。任何模型操作均无法更改任务。"
           }
         }
       }
     },
-    "Observation is stale; refresh transfers for current state.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Observation is stale; refresh transfers for current state."
+    "Measured Facts" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Measured Facts"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La observación está desactualizada; actualiza las transferencias."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datos medidos"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "观测数据已过期；请刷新任务以获取最新状态。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实测事实"
           }
         }
       }
     },
-    "Observed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Observed"
+    "No linked tasks are available to filter." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No linked tasks are available to filter."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Observado"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay tareas vinculadas disponibles para filtrar."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "观测时间"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有可供筛选的关联任务。"
           }
         }
       }
     },
-    "Observed %lld server status entries (%lld H&R protected).": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Observed %lld server status entries (%lld H&R protected)."
+    "None of the matched tasks are currently available on this server. No other tasks were selected." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None of the matched tasks are currently available on this server. No other tasks were selected."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se observaron %lld estados de servidor (%lld protegidos por H&R)."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguna de las tareas coincidentes está disponible en este servidor. No se seleccionaron otras."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已观测 %lld 条服务器状态（%lld 项受 H&R 保护）。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前服务器上未找到任何匹配任务，未选择其他任务。"
           }
         }
       }
     },
-    "Observed %lld server status entries.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Observed %lld server status entries."
+    "Observed at %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observed at %@"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se observaron %lld estados de servidor."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observado a las %@"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已观测 %lld 条服务器状态。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "观测时间 %@"
           }
         }
       }
     },
-    "On-Device": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On-Device"
+    "Open Filtered Table" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Filtered Table"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En el dispositivo"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir tabla filtrada"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地模型"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开筛选表格"
           }
         }
       }
     },
-    "On-Device Summary": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On-Device Summary"
+    "Opens this item using a locally resolved reference." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens this item using a locally resolved reference."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resumen local"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre este elemento mediante una referencia resuelta localmente."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地摘要"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用本地解析的不透明引用打开此项。"
           }
         }
       }
     },
-    "On-device model could not answer. Showing structured local results instead.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On-device model could not answer. Showing structured local results instead."
+    "Partial or limited data: verify offline servers, truncated counts, or missing rules." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partial or limited data: verify offline servers, truncated counts, or missing rules."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El modelo local no pudo responder. Mostrando resultados estructurados locales."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datos parciales o limitados: revisa servidores sin conexión, recuentos truncados o reglas faltantes."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地模型无法回答，改为显示本地结构化结果。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分或受限数据：请核查离线服务器、截断计数或缺失规则。"
           }
         }
       }
     },
-    "Only H&R Protected": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only H&R Protected"
+    "Protected sibling" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protected sibling"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo protegidos por H&R"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hermano protegido"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅 H&R 保护"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "受保护的同源任务"
           }
         }
       }
     },
-    "Only Seeding": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only Seeding"
+    "Query cancelled." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Query cancelled."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo compartiendo"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consulta cancelada."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅做种中"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查询已取消。"
           }
         }
       }
     },
-    "Only Tracker Errors": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only Tracker Errors"
+    "Query scope" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Query scope"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo errores de tracker"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ámbito de consulta"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅 Tracker 错误"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查询范围"
           }
         }
       }
     },
-    "Open Filtered List": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Filtered List"
+    "Querying authorized servers..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Querying authorized servers..."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir lista filtrada"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consultando servidores autorizados..."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开筛选列表"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在查询已授权服务器..."
           }
         }
       }
     },
-    "Opens Safety settings to review PT Safe Mode and H&R rules.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opens Safety settings to review PT Safe Mode and H&R rules."
+    "Referenced tasks could not be resolved. No other tasks were selected." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Referenced tasks could not be resolved. No other tasks were selected."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abre Seguridad para revisar el Modo Seguro PT y las reglas H&R."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron resolver las tareas referenciadas. No se seleccionaron otras tareas."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开安全设置以查看 PT 安全模式和 H&R 规则。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法解析引用的任务，未选择其他任务。"
           }
         }
       }
     },
-    "Opens the matching transfers in read-only review mode.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opens the matching transfers in read-only review mode."
+    "Scope" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scope"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abre las transferencias coincidentes en modo de revisión de solo lectura."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ámbito"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以只读查看方式打开匹配的任务列表。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "范围"
           }
         }
       }
     },
-    "Opens the task inspector without modifying the transfer.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opens the task inspector without modifying the transfer."
+    "Selected Server" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected Server"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abre el inspector de tareas sin modificar la transferencia."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servidor seleccionado"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在不修改任务的情况下打开任务检查器。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选服务器"
           }
         }
       }
     },
-    "Partial Evidence": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Partial Evidence"
+    "Structured Filters" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Structured Filters"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evidencia parcial"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtros estructurados"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "证据部分完整"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结构化筛选"
           }
         }
       }
     },
-    "Read-Only Notice": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Read-Only Notice"
+    "Suggested Questions" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suggested Questions"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aviso de solo lectura"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preguntas sugeridas"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "只读提示"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "推荐问题"
           }
         }
       }
     },
-    "Read-Only Query Only": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Read-Only Query Only"
+    "Suggested review: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suggested review: %@"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo consultas de lectura"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisión sugerida: %@"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅支持只读查询"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建议排查：%@"
           }
         }
       }
     },
-    "Reclaim Candidates": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reclaim Candidates"
+    "Switched server. This task was not found in the current loaded list." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switched server. This task was not found in the current loaded list."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Candidatos de recuperación"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servidor cambiado. No se encontró esta tarea en la lista cargada actual."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可回收候选"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已切换服务器，但当前已加载列表中未找到此任务。"
           }
         }
       }
     },
-    "Refine Your Question": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refine Your Question"
+    "Task not found on this server after switching. No other row was selected." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task not found on this server after switching. No other row was selected."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refina tu pregunta"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se encontró la tarea en este servidor tras cambiar. No se seleccionó otra fila."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请细化问题"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换后未在此服务器上找到该任务，未选择其他行。"
           }
         }
       }
     },
-    "Results are partial or truncated; refine filters to narrow further.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Results are partial or truncated; refine filters to narrow further."
+    "The server owning this task is no longer available." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server owning this task is no longer available."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los resultados son parciales o truncados; refina los filtros para acotar."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El servidor propietario de esta tarea ya no está disponible."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "结果为部分或已截断；请细化筛选条件进一步缩小范围。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此任务所属的服务器已不可用。"
           }
         }
       }
     },
-    "Review Safety": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review Safety"
+    "This server is no longer available in your configured profiles." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This server is no longer available in your configured profiles."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Revisar seguridad"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este servidor ya no está disponible en tus perfiles configurados."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看安全设置"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此服务器已不在您的已配置档案中。"
           }
         }
       }
     },
-    "Runs a standard text search in the transfer list.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Runs a standard text search in the transfer list."
+    "This task is no longer available on this server. No other task was selected." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This task is no longer available on this server. No other task was selected."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ejecuta una búsqueda de texto estándar en la lista de transferencias."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta tarea ya no está disponible en este servidor. No se seleccionó otra tarea."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在任务列表中执行标准文本搜索。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此任务在当前服务器上已不可用，未选择其他任务。"
           }
         }
       }
     },
-    "Scope": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scope"
+    "This task reference could not be mapped to a valid identifier." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This task reference could not be mapped to a valid identifier."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ámbito"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo asignar esta referencia de tarea a un identificador válido."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "范围"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法将此任务引用映射到有效标识符。"
           }
         }
       }
     },
-    "Scope: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scope: %@"
+    "Tracker Failures" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker Failures"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ámbito: %@"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fallos de tracker"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "范围：%@"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker 故障"
           }
         }
       }
     },
-    "Send question": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send question"
+    "Unavailable Server" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unavailable Server"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enviar pregunta"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servidor no disponible"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发送问题"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不可用服务器"
           }
         }
       }
     },
-    "Server scope changed. Previous Ask PurePT results are no longer valid.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Server scope changed. Previous Ask PurePT results are no longer valid."
+    "Unclassified Error" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unclassified Error"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cambió el ámbito del servidor. Los resultados anteriores ya no son válidos."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error sin clasificar"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "服务器范围已变更，之前的 Ask PurePT 结果已失效。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未分类错误"
           }
         }
       }
     },
-    "Side-by-side read-only assistant. Cards never modify transfers.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Side-by-side read-only assistant. Cards never modify transfers."
+    "Use local on-device model" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use local on-device model"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Asistente lateral de solo lectura. Las tarjetas nunca modifican transferencias."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar modelo local en el dispositivo"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "并排只读助手。结果卡片绝不会修改任务。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用设备端本地模型"
           }
         }
       }
     },
-    "Some policy or tracker metadata is incomplete or unavailable.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some policy or tracker metadata is incomplete or unavailable."
+    "Verified Error" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verified Error"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Faltan algunos metadatos de política o tracker."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error verificado"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部分策略或 Tracker 元数据不完整或不可用。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已验证错误"
           }
         }
       }
     },
-    "Stale Evidence": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stale Evidence"
+    "Conversation reset after server removal." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversation reset after server removal."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Evidencia obsoleta"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversación restablecida tras eliminar el servidor."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "证据已过期"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除服务器后已重置对话。"
           }
         }
       }
     },
-    "Stalled & Errors": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stalled & Errors"
+    "Authorized servers changed before results could be loaded." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorized servers changed before results could be loaded."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Atascados y errores"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los servidores autorizados cambiaron antes de cargar los resultados."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "停滞与错误"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加载结果前已授权服务器发生变化。"
           }
         }
       }
     },
-    "Standard Fallback": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Standard Fallback"
+    "Showing current server only; excluded: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Showing current server only; excluded: %@"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Respaldo estándar"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrando solo el servidor actual; excluidos: %@"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标准回退"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示当前服务器；已排除：%@"
           }
         }
       }
     },
-    "Suggested Questions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Suggested Questions"
+    "H&R rules unverified or unavailable for this server." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H&R rules unverified or unavailable for this server."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preguntas sugeridas"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reglas H&R sin verificar o no disponibles para este servidor."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "建议问题"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此服务器的 H&R 规则未验证或不可用。"
           }
         }
       }
     },
-    "Tracker Errors": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tracker Errors"
+    "Allow Opt-In External Provider" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Opt-In External Provider"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Errores de tracker"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir proveedor externo opcional"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tracker 错误"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许可选的外部提供商"
           }
         }
       }
     },
-    "Units": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Units"
+    "API Key (Keychain Only)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API Key (Keychain Only)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unidades"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API (solo Llavero)"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "单位"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥（仅钥匙串）"
           }
         }
       }
     },
-    "Units: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Units: %@"
+    "API key removed from Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API key removed from Keychain."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unidades: %@"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API eliminada del Llavero."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "单位：%@"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥已从钥匙串删除。"
           }
         }
       }
     },
-    "Unlock Ask PurePT with the one-time PurePT Mobile Pro purchase for iPhone and iPad. All four Shortcuts, PT Safe Mode, H&R rules, basic filters, and manual controls remain free.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlock Ask PurePT with the one-time PurePT Mobile Pro purchase for iPhone and iPad. All four Shortcuts, PT Safe Mode, H&R rules, basic filters, and manual controls remain free."
+    "API key replaced in Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API key replaced in Keychain."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Desbloquea Ask PurePT con la compra única PurePT Mobile Pro para iPhone y iPad. Los cuatro Atajos, Modo Seguro PT, reglas H&R, filtros básicos y controles manuales siguen siendo gratuitos."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API reemplazada en el Llavero."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过 iPhone 和 iPad 通用的 PurePT Mobile Pro 一次性买断解锁 Ask PurePT。全部 4 个快捷指令、PT 安全模式、H&R 规则、基础筛选与手动控制永久免费。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥已在钥匙串中替换。"
           }
         }
       }
     },
-    "Use Standard Search": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use Standard Search"
+    "API key saved in Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API key saved in Keychain."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usar búsqueda estándar"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API guardada en el Llavero."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用标准搜索"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥已保存到钥匙串。"
           }
         }
       }
     },
-    "View Pro Options": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View Pro Options"
+    "Cancel Test" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Test"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ver opciones Pro"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar prueba"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看 Pro 选项"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消测试"
           }
         }
       }
     },
-    "bytes, B/s, seconds, ratio": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "bytes, B/s, seconds, ratio"
+    "Configuring opt-in Ollama or OpenAI-compatible providers on iOS requires PurePT Mobile Pro. Provider keys and choices are stored separately from StoreKit." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configuring opt-in Ollama or OpenAI-compatible providers on iOS requires PurePT Mobile Pro. Provider keys and choices are stored separately from StoreKit."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "bytes, B/s, segundos, ratio"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configurar proveedores opcionales de Ollama o compatibles con OpenAI en iOS requiere PurePT Mobile Pro. Las claves y elecciones del proveedor se almacenan por separado de StoreKit."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "字节、B/s、秒、分享率"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 iOS 上配置可选的 Ollama 或 OpenAI 兼容提供商需要 PurePT Mobile Pro。提供商密钥与选择独立于 StoreKit 存储。"
           }
         }
       }
     },
-    "Single Server Required": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Single Server Required"
+    "Connected to %@ (%@) in %lld ms using synthetic input only." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected to %@ (%@) in %lld ms using synthetic input only."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se requiere un solo servidor"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado a %@ (%@) en %lld ms usando solo entrada sintética."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要选择单个服务器"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已仅使用合成输入连接到 %@（%@），耗时 %lld ms。"
           }
         }
       }
     },
-    "Reclaim candidates are evaluated per server. Switch to a single server to review local reclaim estimates.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reclaim candidates are evaluated per server. Switch to a single server to review local reclaim estimates."
+    "Connection Test" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection Test"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los candidatos de recuperación se evalúan por servidor. Cambia a un solo servidor para revisar las estimaciones locales."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prueba de conexión"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可回收空间候选按单个服务器评估。请切换到单个服务器以查看本地回收估算。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接测试"
           }
         }
       }
     },
-    "Switch to a single server to review reclaim candidates.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch to a single server to review reclaim candidates."
+    "Data Minimization & Approval" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data Minimization & Approval"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cambia a un solo servidor para revisar candidatos de recuperación."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimización de datos y aprobación"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请切换到单个服务器以查看可回收候选。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据最小化与批准"
           }
         }
       }
     },
-    "This task is not currently loaded. Refresh transfers and try again.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This task is not currently loaded. Refresh transfers and try again."
+    "Destination & Model" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Destination & Model"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esta tarea no está cargada actualmente. Actualiza las transferencias e inténtalo de nuevo."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Destino y modelo"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前未加载该任务。请刷新任务列表后重试。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标与模型"
+          }
+        }
+      }
+    },
+    "Disables external AI sharing, clears the configured endpoint, and deletes stored provider API keys from Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disables external AI sharing, clears the configured endpoint, and deletes stored provider API keys from Keychain."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactiva el uso compartido con IA externa, borra el endpoint configurado y elimina las claves API del proveedor almacenadas en el Llavero."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "禁用外部 AI 共享、清除已配置的端点，并从钥匙串中删除已保存的提供商 API 密钥。"
+          }
+        }
+      }
+    },
+    "Disconnect & Remove Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect & Remove Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar y eliminar clave"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开并删除密钥"
+          }
+        }
+      }
+    },
+    "Disconnect External Provider?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect External Provider?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desconectar proveedor externo?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开外部提供商？"
+          }
+        }
+      }
+    },
+    "Disconnect Provider" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect Provider"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar proveedor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开提供商"
+          }
+        }
+      }
+    },
+    "Do not embed credentials or query parameters in the endpoint URL." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do not embed credentials or query parameters in the endpoint URL."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No incluyas credenciales ni parámetros de consulta en la URL del endpoint."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不要在端点 URL 中嵌入凭据或查询参数。"
+          }
+        }
+      }
+    },
+    "Endpoint URL" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endpoint URL"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL del endpoint"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端点 URL"
+          }
+        }
+      }
+    },
+    "Enter a valid endpoint URL before saving an API key." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a valid endpoint URL before saving an API key."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce una URL de endpoint válida antes de guardar una clave API."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存 API 密钥前请先输入有效的端点 URL。"
+          }
+        }
+      }
+    },
+    "Enter API key (stored in Keychain)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter API key (stored in Keychain)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce la clave API (guardada en Llavero)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入 API 密钥（保存在钥匙串中）"
+          }
+        }
+      }
+    },
+    "Enter new API key to replace" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter new API key to replace"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce la nueva clave API para reemplazar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入新的 API 密钥以替换"
+          }
+        }
+      }
+    },
+    "Every external request requires reviewing a minimized, redacted preview and approving it explicitly. Raw task names, infohashes, server addresses, tracker details, and RPC secrets are never included." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every external request requires reviewing a minimized, redacted preview and approving it explicitly. Raw task names, infohashes, server addresses, tracker details, and RPC secrets are never included."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cada solicitud externa requiere revisar una vista previa minimizada y censurada y aprobarla explícitamente. Nunca se incluyen nombres de tareas sin procesar, infohashes, direcciones de servidor, detalles de tracker ni secretos RPC."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每次外部请求都需要先查看最小化且脱敏的预览并明确批准。绝不包含原始任务名称、infohash、服务器地址、Tracker 详情或 RPC 密钥。"
+          }
+        }
+      }
+    },
+    "External AI Providers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "External AI Providers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedores de IA externos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部 AI 提供商"
+          }
+        }
+      }
+    },
+    "External AI Providers (Pro)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "External AI Providers (Pro)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedores de IA externos (Pro)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部 AI 提供商（Pro）"
+          }
+        }
+      }
+    },
+    "External Processing" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "External Processing"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Procesamiento externo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部处理"
+          }
+        }
+      }
+    },
+    "Keychain API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keychain API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API en Llavero"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "钥匙串 API 密钥"
+          }
+        }
+      }
+    },
+    "Model Name" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model Name"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre del modelo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型名称"
+          }
+        }
+      }
+    },
+    "Not Set" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not Set"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No configurada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未设置"
+          }
+        }
+      }
+    },
+    "Off by default. Local failures never automatically route to an external provider." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off by default. Local failures never automatically route to an external provider."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactivado por defecto. Los fallos locales nunca se envían automáticamente a un proveedor externo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认关闭。本地失败绝不会自动路由到外部提供商。"
+          }
+        }
+      }
+    },
+    "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit approval before sharing minimized, redacted data." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit approval before sharing minimized, redacted data."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los modelos opcionales de Ollama o compatibles con OpenAI están desactivados por defecto y requieren aprobación explícita antes de compartir datos minimizados y censurados."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选的 Ollama 或 OpenAI 兼容模型默认关闭，在共享最小化且脱敏的数据前需要明确批准。"
+          }
+        }
+      }
+    },
+    "Provider disconnected and stored keys removed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provider disconnected and stored keys removed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedor desconectado y claves almacenadas eliminadas."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供商已断开连接，已保存的密钥已删除。"
+          }
+        }
+      }
+    },
+    "Provider Format" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provider Format"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formato del proveedor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供商格式"
+          }
+        }
+      }
+    },
+    "PurePT Mobile Pro Required" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT Mobile Pro Required"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se requiere PurePT Mobile Pro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要 PurePT Mobile Pro"
+          }
+        }
+      }
+    },
+    "PurePT sends requests only to this explicit endpoint and never silently substitutes another address." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT sends requests only to this explicit endpoint and never silently substitutes another address."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT envía solicitudes solo a este endpoint explícito y nunca sustituye silenciosamente otra dirección."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT 仅向此明确指定的端点发送请求，绝不会静默替换为其他地址。"
+          }
+        }
+      }
+    },
+    "Remove API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar clave API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除 API 密钥"
+          }
+        }
+      }
+    },
+    "Replace API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reemplazar clave API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换 API 密钥"
+          }
+        }
+      }
+    },
+    "Save API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar clave API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存 API 密钥"
+          }
+        }
+      }
+    },
+    "Stored" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存"
+          }
+        }
+      }
+    },
+    "Stored strictly in Keychain. API keys are excluded from prompts, logs, diagnostics, and configuration sync." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored strictly in Keychain. API keys are excluded from prompts, logs, diagnostics, and configuration sync."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Almacenada estrictamente en el Llavero. Las claves API se excluyen de prompts, registros, diagnósticos y sincronización de configuración."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "严格保存在钥匙串中。API 密钥不会出现在提示词、日志、诊断信息或配置同步中。"
+          }
+        }
+      }
+    },
+    "Test Connection (Synthetic Input)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Test Connection (Synthetic Input)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probar conexión (entrada sintética)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试连接（合成输入）"
+          }
+        }
+      }
+    },
+    "Testing connection with synthetic input..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Testing connection with synthetic input..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probando conexión con entrada sintética..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在使用合成输入测试连接..."
+          }
+        }
+      }
+    },
+    "Advanced Filter" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced Filter"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtro avanzado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高级筛选"
+          }
+        }
+      }
+    },
+    "Ask About Transfers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask About Transfers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pregunta sobre transferencias"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问任务状态"
+          }
+        }
+      }
+    },
+    "Ask PurePT (Pro)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT (Pro)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT (Pro)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT（Pro）"
+          }
+        }
+      }
+    },
+    "Ask PurePT Requires Pro" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT Requires Pro"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT requiere Pro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT 需要 Pro"
+          }
+        }
+      }
+    },
+    "Ask PurePT cards never pause, resume, remove, add, or modify transfers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT cards never pause, resume, remove, add, or modify transfers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las tarjetas de Ask PurePT nunca pausan, reanudan, eliminan, añaden ni modifican transferencias."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT 卡片绝不会暂停、恢复、移除、添加或修改任务。"
+          }
+        }
+      }
+    },
+    "Ask PurePT question input" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT question input"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entrada de pregunta de Ask PurePT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT 问题输入框"
+          }
+        }
+      }
+    },
+    "Ask PurePT results were cleared because PurePT Mobile Pro access was revoked." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT results were cleared because PurePT Mobile Pro access was revoked."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los resultados de Ask PurePT se borraron porque se revocó el acceso a PurePT Mobile Pro."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由于 PurePT Mobile Pro 权限已被撤销，Ask PurePT 结果已清除。"
+          }
+        }
+      }
+    },
+    "Ask a question or follow-up…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask a question or follow-up…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz una pregunta o seguimiento…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入问题或追问…"
+          }
+        }
+      }
+    },
+    "Ask about transfer status, tracker errors, H&R protection, advanced filters, or single-server reclaim candidates. All eligibility decisions stay local." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask about transfer status, tracker errors, H&R protection, advanced filters, or single-server reclaim candidates. All eligibility decisions stay local."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consulta estado, errores de tracker, protección H&R, filtros avanzados o candidatos de recuperación de un solo servidor. Toda evaluación es local."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查询任务状态、Tracker 错误、H&R 保护、高级筛选或单服务器可回收空间候选。所有资格判断均在本地完成。"
+          }
+        }
+      }
+    },
+    "Check Live Status" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Live Status"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver estado en vivo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查实时状态"
+          }
+        }
+      }
+    },
+    "Checking local server data…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking local server data…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comprobando datos locales del servidor…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查本地服务器数据…"
+          }
+        }
+      }
+    },
+    "Choose a suggested filter or use standard search when the model is unavailable." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a suggested filter or use standard search when the model is unavailable."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige un filtro sugerido o usa la búsqueda estándar cuando el modelo no esté disponible."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择建议筛选，或在本地模型不可用时使用标准搜索。"
+          }
+        }
+      }
+    },
+    "Clarification" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clarification"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aclaración"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要澄清"
+          }
+        }
+      }
+    },
+    "Clears Ask PurePT results and follow-up context." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clears Ask PurePT results and follow-up context."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Borra los resultados de Ask PurePT y el contexto de seguimiento."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除 Ask PurePT 结果及追问上下文。"
+          }
+        }
+      }
+    },
+    "Compact read-only assistant. Cards never modify transfers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact read-only assistant. Cards never modify transfers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asistente compacto de solo lectura. Las tarjetas nunca modifican transferencias."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧凑只读助手。结果卡片绝不会修改任务。"
+          }
+        }
+      }
+    },
+    "Complete Evidence" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Complete Evidence"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidencia completa"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证据完整"
+          }
+        }
+      }
+    },
+    "Estimates are computed locally. Physical storage overlap and hardlink sharing are unknown until verified on the host; reclaim cards never delete files." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estimates are computed locally. Physical storage overlap and hardlink sharing are unknown until verified on the host; reclaim cards never delete files."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las estimaciones se calculan localmente. La superposición física y los enlaces duros son desconocidos hasta verificarlos en el host; las tarjetas nunca eliminan archivos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "估算在本地完成。物理存储重叠与硬链接共享情况在主机验证前未知；回收卡片绝不会删除文件。"
+          }
+        }
+      }
+    },
+    "Evidence: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidence: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidencia: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证据质量：%@"
+          }
+        }
+      }
+    },
+    "Found %lld H&R-related entries (showing %lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found %lld H&R-related entries (showing %lld)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se encontraron %lld entradas de H&R (mostrando %lld)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找到 %lld 条 H&R 相关记录（显示 %lld 条）。"
+          }
+        }
+      }
+    },
+    "Found %lld matching error entries (showing %lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found %lld matching error entries (showing %lld)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se encontraron %lld entradas de error (mostrando %lld)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找到 %lld 条匹配错误记录（显示 %lld 条）。"
+          }
+        }
+      }
+    },
+    "Group Errors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group Errors"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrupar errores"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分组错误"
+          }
+        }
+      }
+    },
+    "Identified %lld single-server reclaim candidates locally." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Identified %lld single-server reclaim candidates locally."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se identificaron localmente %lld candidatos de recuperación de un solo servidor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在本地识别 %lld 个单服务器可回收空间候选。"
+          }
+        }
+      }
+    },
+    "Incomplete Evidence" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incomplete Evidence"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidencia incompleta"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证据不完整"
+          }
+        }
+      }
+    },
+    "Inspect Task" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inspect Task"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inspeccionar tarea"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看任务详情"
+          }
+        }
+      }
+    },
+    "Matched %lld transfers (showing %lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matched %lld transfers (showing %lld)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coinciden %lld transferencias (mostrando %lld)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匹配 %lld 个任务（显示 %lld 个）。"
+          }
+        }
+      }
+    },
+    "No Matches" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Matches"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin coincidencias"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无匹配项"
+          }
+        }
+      }
+    },
+    "No Server" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Server"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin servidor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择服务器"
+          }
+        }
+      }
+    },
+    "No changes were made." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No changes were made."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se realizaron cambios."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未进行任何更改。"
+          }
+        }
+      }
+    },
+    "Observation is stale; refresh transfers for current state." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observation is stale; refresh transfers for current state."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La observación está desactualizada; actualiza las transferencias."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "观测数据已过期；请刷新任务以获取最新状态。"
+          }
+        }
+      }
+    },
+    "Observed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "观测时间"
+          }
+        }
+      }
+    },
+    "Observed %lld server status entries (%lld H&R protected)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observed %lld server status entries (%lld H&R protected)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se observaron %lld estados de servidor (%lld protegidos por H&R)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已观测 %lld 条服务器状态（%lld 项受 H&R 保护）。"
+          }
+        }
+      }
+    },
+    "Observed %lld server status entries." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observed %lld server status entries."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se observaron %lld estados de servidor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已观测 %lld 条服务器状态。"
+          }
+        }
+      }
+    },
+    "On-Device" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-Device"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En el dispositivo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地模型"
+          }
+        }
+      }
+    },
+    "On-Device Summary" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-Device Summary"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resumen local"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地摘要"
+          }
+        }
+      }
+    },
+    "On-device model could not answer. Showing structured local results instead." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device model could not answer. Showing structured local results instead."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modelo local no pudo responder. Mostrando resultados estructurados locales."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地模型无法回答，改为显示本地结构化结果。"
+          }
+        }
+      }
+    },
+    "Only H&R Protected" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only H&R Protected"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo protegidos por H&R"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅 H&R 保护"
+          }
+        }
+      }
+    },
+    "Only Seeding" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only Seeding"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo compartiendo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅做种中"
+          }
+        }
+      }
+    },
+    "Only Tracker Errors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only Tracker Errors"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo errores de tracker"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅 Tracker 错误"
+          }
+        }
+      }
+    },
+    "Open Filtered List" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Filtered List"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir lista filtrada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开筛选列表"
+          }
+        }
+      }
+    },
+    "Opens Safety settings to review PT Safe Mode and H&R rules." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens Safety settings to review PT Safe Mode and H&R rules."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre Seguridad para revisar el Modo Seguro PT y las reglas H&R."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开安全设置以查看 PT 安全模式和 H&R 规则。"
+          }
+        }
+      }
+    },
+    "Opens the matching transfers in read-only review mode." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the matching transfers in read-only review mode."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre las transferencias coincidentes en modo de revisión de solo lectura."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以只读查看方式打开匹配的任务列表。"
+          }
+        }
+      }
+    },
+    "Opens the task inspector without modifying the transfer." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the task inspector without modifying the transfer."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre el inspector de tareas sin modificar la transferencia."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在不修改任务的情况下打开任务检查器。"
+          }
+        }
+      }
+    },
+    "Partial Evidence" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partial Evidence"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidencia parcial"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证据部分完整"
+          }
+        }
+      }
+    },
+    "Read-Only Notice" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read-Only Notice"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aviso de solo lectura"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只读提示"
+          }
+        }
+      }
+    },
+    "Read-Only Query Only" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read-Only Query Only"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo consultas de lectura"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持只读查询"
+          }
+        }
+      }
+    },
+    "Reclaim Candidates" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reclaim Candidates"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Candidatos de recuperación"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可回收候选"
+          }
+        }
+      }
+    },
+    "Refine Your Question" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refine Your Question"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refina tu pregunta"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请细化问题"
+          }
+        }
+      }
+    },
+    "Results are partial or truncated; refine filters to narrow further." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Results are partial or truncated; refine filters to narrow further."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los resultados son parciales o truncados; refina los filtros para acotar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果为部分或已截断；请细化筛选条件进一步缩小范围。"
+          }
+        }
+      }
+    },
+    "Review Safety" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review Safety"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar seguridad"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看安全设置"
+          }
+        }
+      }
+    },
+    "Runs a standard text search in the transfer list." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Runs a standard text search in the transfer list."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ejecuta una búsqueda de texto estándar en la lista de transferencias."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在任务列表中执行标准文本搜索。"
+          }
+        }
+      }
+    },
+    "Scope: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scope: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ámbito: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "范围：%@"
+          }
+        }
+      }
+    },
+    "Send question" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send question"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar pregunta"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送问题"
+          }
+        }
+      }
+    },
+    "Server scope changed. Previous Ask PurePT results are no longer valid." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server scope changed. Previous Ask PurePT results are no longer valid."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambió el ámbito del servidor. Los resultados anteriores ya no son válidos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器范围已变更，之前的 Ask PurePT 结果已失效。"
+          }
+        }
+      }
+    },
+    "Side-by-side read-only assistant. Cards never modify transfers." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Side-by-side read-only assistant. Cards never modify transfers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asistente lateral de solo lectura. Las tarjetas nunca modifican transferencias."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "并排只读助手。结果卡片绝不会修改任务。"
+          }
+        }
+      }
+    },
+    "Some policy or tracker metadata is incomplete or unavailable." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some policy or tracker metadata is incomplete or unavailable."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faltan algunos metadatos de política o tracker."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分策略或 Tracker 元数据不完整或不可用。"
+          }
+        }
+      }
+    },
+    "Stale Evidence" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stale Evidence"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidencia obsoleta"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证据已过期"
+          }
+        }
+      }
+    },
+    "Stalled & Errors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stalled & Errors"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atascados y errores"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停滞与错误"
+          }
+        }
+      }
+    },
+    "Standard Fallback" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard Fallback"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Respaldo estándar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标准回退"
+          }
+        }
+      }
+    },
+    "Tracker Errors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker Errors"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Errores de tracker"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker 错误"
+          }
+        }
+      }
+    },
+    "Units" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Units"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unidades"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单位"
+          }
+        }
+      }
+    },
+    "Units: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Units: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unidades: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单位：%@"
+          }
+        }
+      }
+    },
+    "Unlock Ask PurePT with the one-time PurePT Mobile Pro purchase for iPhone and iPad. All four Shortcuts, PT Safe Mode, H&R rules, basic filters, and manual controls remain free." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unlock Ask PurePT with the one-time PurePT Mobile Pro purchase for iPhone and iPad. All four Shortcuts, PT Safe Mode, H&R rules, basic filters, and manual controls remain free."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquea Ask PurePT con la compra única PurePT Mobile Pro para iPhone y iPad. Los cuatro Atajos, Modo Seguro PT, reglas H&R, filtros básicos y controles manuales siguen siendo gratuitos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 iPhone 和 iPad 通用的 PurePT Mobile Pro 一次性买断解锁 Ask PurePT。全部 4 个快捷指令、PT 安全模式、H&R 规则、基础筛选与手动控制永久免费。"
+          }
+        }
+      }
+    },
+    "Use Standard Search" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Standard Search"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar búsqueda estándar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用标准搜索"
+          }
+        }
+      }
+    },
+    "View Pro Options" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View Pro Options"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver opciones Pro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 Pro 选项"
+          }
+        }
+      }
+    },
+    "bytes, B/s, seconds, ratio" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "bytes, B/s, seconds, ratio"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "bytes, B/s, segundos, ratio"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字节、B/s、秒、分享率"
+          }
+        }
+      }
+    },
+    "Single Server Required" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single Server Required"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se requiere un solo servidor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要选择单个服务器"
+          }
+        }
+      }
+    },
+    "Reclaim candidates are evaluated per server. Switch to a single server to review local reclaim estimates." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reclaim candidates are evaluated per server. Switch to a single server to review local reclaim estimates."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los candidatos de recuperación se evalúan por servidor. Cambia a un solo servidor para revisar las estimaciones locales."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可回收空间候选按单个服务器评估。请切换到单个服务器以查看本地回收估算。"
+          }
+        }
+      }
+    },
+    "Switch to a single server to review reclaim candidates." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to a single server to review reclaim candidates."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambia a un solo servidor para revisar candidatos de recuperación."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请切换到单个服务器以查看可回收候选。"
+          }
+        }
+      }
+    },
+    "This task is not currently loaded. Refresh transfers and try again." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This task is not currently loaded. Refresh transfers and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta tarea no está cargada actualmente. Actualiza las transferencias e inténtalo de nuevo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前未加载该任务。请刷新任务列表后重试。"
           }
         }
       }

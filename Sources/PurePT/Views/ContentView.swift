@@ -187,6 +187,20 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      isPresented: $state.isAskPurePTSheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.dismissAskPurePTSheet()
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      AskPurePTSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
       isPresented: $state.isTrackerFailureGroupsSheetPresented,
       onDismiss: {
         Task { @MainActor in
@@ -1048,6 +1062,14 @@ private struct MainWindowToolbar: ToolbarContent {
       }
       .help("H&R Milestone Forecast")
       .disabled(appState.isAnyModalSheetPresented && !appState.isHitAndRunForecastPresented)
+
+      Button {
+        appState.openAskPurePTSheet()
+      } label: {
+        Label(L10n.string("Ask PurePT"), systemImage: "sparkles.rectangle.stack")
+      }
+      .help(L10n.string("Ask PurePT (⌘⇧A)"))
+      .disabled(appState.isAnyModalSheetPresented && !appState.isAskPurePTSheetPresented)
 
       Button {
         appState.openRSSManagerSheet()

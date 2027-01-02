@@ -112,6 +112,8 @@ enum PendingMainWindowSheet: Equatable, Sendable {
   case trackerEditor(TrackerEditorRequest)
   case batchTrackerReplace(Set<TorrentID>)
   case batchHistory
+  case trackerFailureGroups
+  case hitAndRunForecast
   case fleetBatchAction
   case multiServerImportReview
   case removal(PendingRemovalRequest)

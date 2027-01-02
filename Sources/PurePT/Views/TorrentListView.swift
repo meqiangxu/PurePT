@@ -253,6 +253,39 @@ struct TorrentListView: View {
         .background(Color.accentColor.opacity(0.08))
       }
 
+      if let askState = appState.askPurePTFilterState {
+        Divider()
+        HStack(spacing: 8) {
+          Image(systemName: "sparkles.rectangle.stack")
+            .font(.system(size: 11.5))
+            .foregroundStyle(Color.accentColor)
+            .accessibilityHidden(true)
+          Text(
+            L10n.format(
+              "Ask PurePT: %@ (%lld)",
+              askState.title,
+              askState.torrentIDs.count
+            )
+          )
+          .font(.caption.weight(.medium))
+          .lineLimit(1)
+          Spacer()
+          Button(L10n.string("Back")) {
+            appState.restorePreviousViewFromAskPurePT()
+          }
+          .buttonStyle(.link)
+          .font(.caption)
+          Button(L10n.string("Clear")) {
+            appState.clearAskPurePTFilter()
+          }
+          .buttonStyle(.link)
+          .font(.caption)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.08))
+      }
+
       Divider()
 
       Group {
