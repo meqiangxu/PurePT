@@ -36,6 +36,8 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
   public let rateUpload: Int64
   /// Whether the torrent has a local or tracker error.
   public let hasError: Bool
+  /// True when the error originated from a tracker warning or announce failure.
+  public let hasTrackerAnnounceError: Bool
   /// Passkey-redacted error description, if any.
   public let redactedErrorMessage: String?
   /// Primary normalized tracker hostname, if available.
@@ -103,6 +105,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
       rateDownload: torrent.rateDownload,
       rateUpload: torrent.rateUpload,
       hasError: torrent.hasError,
+      hasTrackerAnnounceError: torrent.hasTrackerAnnounceError,
       redactedErrorMessage: torrent.displayErrorMessage,
       primaryTrackerHost: torrent.primaryTrackerHost,
       allTrackerHosts: torrent.allTrackerHosts,
@@ -134,6 +137,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     rateDownload: Int64,
     rateUpload: Int64,
     hasError: Bool,
+    hasTrackerAnnounceError: Bool = false,
     redactedErrorMessage: String? = nil,
     primaryTrackerHost: String? = nil,
     allTrackerHosts: [String] = [],
@@ -165,6 +169,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     self.rateDownload = max(0, rateDownload)
     self.rateUpload = max(0, rateUpload)
     self.hasError = hasError
+    self.hasTrackerAnnounceError = hasError && hasTrackerAnnounceError
     if let redactedErrorMessage, !redactedErrorMessage.isEmpty {
       self.redactedErrorMessage = SensitiveTextRedactor.redactSensitiveText(redactedErrorMessage)
     } else {
@@ -231,6 +236,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     self.rateDownload = max(0, rateDownload)
     self.rateUpload = max(0, rateUpload)
     self.hasError = source.hasError
+    self.hasTrackerAnnounceError = source.hasTrackerAnnounceError
     self.redactedErrorMessage = source.redactedErrorMessage
     self.primaryTrackerHost = source.primaryTrackerHost
     self.allTrackerHosts = source.allTrackerHosts
