@@ -596,6 +596,7 @@ public final class MobileFleetTransferCoordinator {
   private var recordsByID: [UUID: ServerRecord] = [:]
   private var lastAcceptedSequenceByProfile: [UUID: UInt64] = [:]
   private var activeRefreshCount: Int = 0
+  private var activeManualRefreshCount: Int = 0
   private var activePollTokensByServer: [UUID: Set<UUID>] = [:]
   private var activeRefreshTaskTokens: [UUID: UUID] = [:]
   private var monitorControlTask: Task<Void, Never>?
@@ -705,6 +706,7 @@ public final class MobileFleetTransferCoordinator {
     cancelActiveRefreshTasks()
     cancelActiveProjection()
     activeRefreshCount = 0
+    activeManualRefreshCount = 0
     activePollTokensByServer.removeAll()
     for id in orderedServerIDs {
       recordsByID[id]?.isPolling = false
@@ -832,6 +834,7 @@ public final class MobileFleetTransferCoordinator {
       uniqueKeysWithValues: targets.map { ($0.id, $0.fleetConnectionToken) }
     )
     activeRefreshCount += 1
+    activeManualRefreshCount += 1
     isRefreshing = true
     for profile in targets {
       activePollTokensByServer[profile.id, default: []].insert(pollToken)
@@ -841,6 +844,7 @@ public final class MobileFleetTransferCoordinator {
 
     defer {
       activeRefreshCount = max(0, activeRefreshCount - 1)
+      activeManualRefreshCount = max(0, activeManualRefreshCount - 1)
       isRefreshing = activeRefreshCount > 0
       for profile in targets {
         if var tokenSet = activePollTokensByServer[profile.id] {
@@ -1443,7 +1447,7 @@ public final class MobileFleetTransferCoordinator {
       if let checkedAt = update.safetyUpdatedAt, incoming.isPTSafe != true {
         onSafetyInvalidated?(id, checkedAt)
       }
-      if !didInspectAll {
+      if mergeResult.hasMissingCoverage, !mergedSummaries.isEmpty, activeManualRefreshCount == 0 {
         scheduleErrorInspectionIfNeeded()
       }
       if scheduleProjection {
@@ -1479,7 +1483,9 @@ public final class MobileFleetTransferCoordinator {
     }
     if isScopedQBitErrorView,
       snapshot.isConnected,
-      !snapshot.didInspectTrackersForErrors
+      !snapshot.didInspectTrackersForErrors,
+      !snapshot.hasIncompleteTrackerInspection,
+      activeManualRefreshCount == 0
     {
       scheduleErrorInspectionIfNeeded()
     }
