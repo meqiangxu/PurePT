@@ -3096,6 +3096,15 @@ public struct PurePTAutomationService: Sendable {
 
   internal enum NormalizedStatusFilter {
     case all, active, downloading, seeding, paused, verifying, error
+
+    var requiresStatusEvidence: Bool {
+      switch self {
+      case .downloading, .seeding, .paused, .verifying:
+        return true
+      case .all, .active, .error:
+        return false
+      }
+    }
   }
 
   internal static func parseStatusFilter(_ raw: String?) throws -> NormalizedStatusFilter? {
@@ -3133,6 +3142,9 @@ public struct PurePTAutomationService: Sendable {
     _ torrent: Torrent,
     filter: NormalizedStatusFilter
   ) -> Bool {
+    if filter.requiresStatusEvidence && !torrent.telemetry.status {
+      return false
+    }
     switch filter {
     case .all:
       return true
@@ -3156,11 +3168,15 @@ public struct PurePTAutomationService: Sendable {
     evaluation: HitAndRunEvaluation
   ) -> RedactedTorrentSummary {
     let statusTag: String
-    switch torrent.status {
-    case .stopped: statusTag = "paused"
-    case .checkWait, .check: statusTag = "verifying"
-    case .downloadWait, .download: statusTag = "downloading"
-    case .seedWait, .seed: statusTag = "seeding"
+    if !torrent.telemetry.status {
+      statusTag = "unknown"
+    } else {
+      switch torrent.status {
+      case .stopped: statusTag = "paused"
+      case .checkWait, .check: statusTag = "verifying"
+      case .downloadWait, .download: statusTag = "downloading"
+      case .seedWait, .seed: statusTag = "seeding"
+      }
     }
 
     let hnrTag: String
