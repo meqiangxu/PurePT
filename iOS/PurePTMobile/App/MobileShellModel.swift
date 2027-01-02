@@ -584,6 +584,38 @@ final class MobileShellModel {
     resetInspector()
   }
 
+  /// Returns whether side-by-side Ask PurePT is blocked by a pending inspector command.
+  func isSideBySideAskBlocked(
+    layoutMode: MobileAskPurePTLayoutMode,
+    owner: InspectorOwner
+  ) -> Bool {
+    guard layoutMode == .sideBySide, hasProAccess else { return false }
+    return inspectorOwner === owner && inspectedTask != nil && taskController.isCommandPending
+  }
+
+  /// Opens Ask PurePT while keeping an iPad inspector open if it owns a pending command.
+  @discardableResult
+  func openAskPurePT(
+    askLayoutMode: MobileAskPurePTLayoutMode,
+    navigation: MobileShellNavigationState,
+    owner: InspectorOwner
+  ) -> Bool {
+    guard hasProAccess else {
+      navigation.presentProUpgrade()
+      return false
+    }
+    if askLayoutMode == .sideBySide {
+      guard !isSideBySideAskBlocked(layoutMode: askLayoutMode, owner: owner) else {
+        return false
+      }
+      navigation.clearInspectedTask()
+      dismissInspector(owner: owner)
+    }
+    navigation.selectSection(.transfers)
+    askController.isPresented = true
+    return true
+  }
+
   /// Polling can clear selection while the removal sheet owns the presentation.
   func shouldCloseAfterRemovalSheet(for owner: InspectorOwner, taskID: TorrentID) -> Bool {
     guard inspectorOwner === owner, inspectedTorrentID == taskID,
