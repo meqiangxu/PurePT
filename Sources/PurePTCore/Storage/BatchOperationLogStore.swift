@@ -320,6 +320,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
   private var storeEpoch: UInt64 = 0
   private var isCompacting = false
   private var needsStaleDeltaCleanup = false
+  private var deltaNeedsTrailingNewline = false
 
   private var encodedDeltaBytes: Int64 = 0
   private var encodedSnapshotBytes: Int64 = 0
@@ -364,6 +365,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
     self.currentDeltaFileSize = loadResult.deltaFileSize
     self.uncompactedDeltaCount = loadResult.deltaEntryCount
     self.uncompactedDeltaBytes = loadResult.deltaFileSize
+    self.deltaNeedsTrailingNewline = loadResult.needsTrailingNewline
     self.needsStaleDeltaCleanup =
       loadResult.error == nil
       && loadResult.baseSequence == loadResult.currentSequence
@@ -673,6 +675,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         uncompactedDeltaBytes = 0
         deltasAppendedSinceCompactionStart = 0
         needsStaleDeltaCleanup = false
+        deltaNeedsTrailingNewline = false
         invalidateAllItemIndicesLocked()
         unreadableLoadError = nil
         snapshotLoadFailed = false
@@ -711,6 +714,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         uncompactedDeltaBytes = 0
         deltasAppendedSinceCompactionStart = 0
         needsStaleDeltaCleanup = false
+        deltaNeedsTrailingNewline = false
       } catch {
         // Snapshot already records appliedDeltaSequence; mark stale delta cleanup for retry.
         needsStaleDeltaCleanup = true
@@ -823,7 +827,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
       let compactingOffset: Int64
     }
 
-    let plan = lock.withLock { () -> CompactionPlan? in
+    let plan = try lock.withLock { () -> CompactionPlan? in
       compactionExecutedOnMainThread = compactionExecutedOnMainThread || Thread.isMainThread
       guard unreadableLoadError == nil, !isCompacting, uncompactedDeltaCount > 0 else {
         return nil
@@ -831,6 +835,9 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
       if !force && !shouldScheduleCompactionLocked() {
         return nil
       }
+      // Terminate an unterminated final record before capturing compactingOffset so concurrent
+      // appends never start with a leading LF inside the trailing slice.
+      try ensureTrailingNewlineLocked()
       var snapshot = archive
       snapshot.appliedDeltaSequence = currentDeltaSequence
       let capturedPlan = CompactionPlan(
@@ -896,6 +903,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
           uncompactedDeltaCount = 0
           uncompactedDeltaBytes = 0
           needsStaleDeltaCleanup = false
+          deltaNeedsTrailingNewline = false
         } catch {
           // Keep counters intact when stale delta removal fails so compaction retries cleanly.
           needsStaleDeltaCleanup = true
@@ -951,6 +959,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
   private func appendDeltaLocked(_ entry: BatchOperationDeltaEntry) throws {
     let lineData = try Self.encodeDeltaLine(entry)
     try ensureBaseSnapshotExistsLocked()
+    try ensureTrailingNewlineLocked()
     let writtenBytes = try appendLineDataLocked(lineData)
     currentDeltaSequence = entry.sequence
     currentDeltaFileSize += writtenBytes
@@ -961,6 +970,14 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
     }
     encodedDeltaBytes += writtenBytes
     deltaWriteCount += 1
+  }
+
+  private func ensureTrailingNewlineLocked() throws {
+    guard deltaNeedsTrailingNewline else { return }
+    let writtenBytes = try appendLineDataLocked(Data([0x0A]))
+    currentDeltaFileSize += writtenBytes
+    uncompactedDeltaBytes += writtenBytes
+    deltaNeedsTrailingNewline = false
   }
 
   private func ensureBaseSnapshotExistsLocked() throws {
@@ -1158,6 +1175,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
     let currentSequence: UInt64
     let deltaFileSize: Int64
     let deltaEntryCount: Int
+    let needsTrailingNewline: Bool
   }
 
   private static func loadArchive(from fileURL: URL, deltaURL: URL) -> LoadResult {
@@ -1181,7 +1199,8 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
           baseSequence: 0,
           currentSequence: 0,
           deltaFileSize: 0,
-          deltaEntryCount: 0
+          deltaEntryCount: 0,
+          needsTrailingNewline: false
         )
       }
     }
@@ -1195,7 +1214,8 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         baseSequence: baseSequence,
         currentSequence: baseSequence,
         deltaFileSize: 0,
-        deltaEntryCount: 0
+        deltaEntryCount: 0,
+        needsTrailingNewline: false
       )
     }
 
@@ -1214,7 +1234,8 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         baseSequence: baseSequence,
         currentSequence: replay.maxSequence,
         deltaFileSize: Int64(deltaData.count),
-        deltaEntryCount: replay.entryCount
+        deltaEntryCount: replay.entryCount,
+        needsTrailingNewline: replay.needsTrailingNewline
       )
     } catch {
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
@@ -1226,7 +1247,8 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         baseSequence: 0,
         currentSequence: 0,
         deltaFileSize: 0,
-        deltaEntryCount: 0
+        deltaEntryCount: 0,
+        needsTrailingNewline: false
       )
     }
   }
@@ -1235,8 +1257,8 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
     _ data: Data,
     onto archive: inout BatchHistoryArchive,
     baseSequence: UInt64
-  ) throws -> (maxSequence: UInt64, entryCount: Int) {
-    guard !data.isEmpty else { return (baseSequence, 0) }
+  ) throws -> (maxSequence: UInt64, entryCount: Int, needsTrailingNewline: Bool) {
+    guard !data.isEmpty else { return (baseSequence, 0, false) }
     let decoder = makeDecoder()
     var maxSequence = baseSequence
     var maxReplayedSequence = baseSequence
@@ -1265,7 +1287,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
       try entry.apply(to: &archive, indexCache: &replayIndexCache)
     }
 
-    return (maxSequence, entryCount)
+    return (maxSequence, entryCount, data.last != 0x0A)
   }
 
   private static func makeEncoder() -> JSONEncoder {
