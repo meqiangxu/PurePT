@@ -1428,15 +1428,29 @@ public enum TaskMetadataResolver: Sendable {
           )
           continue
         }
+        let isConfirmed = hasCompleteConfirmationEvidence(
+          candidate: candidate,
+          evidence: evidence
+        )
+        let confirmation: TaskConfirmationStatus =
+          isConfirmed ? .independentlyConfirmed : .structurallyValid
+        let reason =
+          isConfirmed
+          ? "Original file matched identity and trusted tracker evidence."
+          : "Original file is structurally valid; source tracker evidence is incomplete."
+        let nextAction =
+          isConfirmed
+          ? "Ready to embed inside the encrypted task archive."
+          : "Verify private flag and complete announce configuration before recovery use."
         entries.append(
           TaskResolvedEntry(
             result: TaskOriginalResolutionResult(
               taskID: key,
               status: .validated,
-              confirmation: .independentlyConfirmed,
+              confirmation: confirmation,
               provenance: candidate.provenance,
-              reason: "Original file matched identity and trusted tracker evidence.",
-              nextAction: "Ready to embed inside the encrypted task archive.",
+              reason: reason,
+              nextAction: nextAction,
               infoHashV1: candidate.infoHashV1,
               infoHashV2: candidate.infoHashV2,
               sanitizedTrackerHosts: candidate.sanitizedTrackerHosts,
@@ -1487,5 +1501,26 @@ public enum TaskMetadataResolver: Sendable {
       return "Candidate announce configuration differs from current source evidence."
     }
     return nil
+  }
+
+  private static func hasCompleteConfirmationEvidence(
+    candidate: ValidatedTorrentCandidate,
+    evidence: TaskTrackerEvidence
+  ) -> Bool {
+    guard let expectedPrivate = evidence.isPrivate, candidate.isPrivate == expectedPrivate else {
+      return false
+    }
+    guard !evidence.sanitizedHosts.isEmpty,
+      candidate.sanitizedTrackerHosts == evidence.sanitizedHosts
+    else {
+      return false
+    }
+    guard let expectedFingerprint = evidence.announceSetFingerprint,
+      !expectedFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      candidate.announceSetFingerprint == expectedFingerprint
+    else {
+      return false
+    }
+    return true
   }
 }
