@@ -282,7 +282,9 @@ public actor FleetMonitor {
               lastErrorMessage: previous.lastErrorMessage,
               lastUpdatedAt: previous.lastUpdatedAt,
               connectionGeneration: existing.pollGeneration,
-              torrentSummaries: previous.torrentSummaries
+              torrentSummaries: previous.torrentSummaries,
+              didInspectTrackersForErrors: previous.didInspectTrackersForErrors,
+              hasIncompleteTrackerInspection: previous.hasIncompleteTrackerInspection
             )
             _ = emitUpdate(for: &existing)
           }
@@ -325,7 +327,8 @@ public actor FleetMonitor {
   /// Performs a single immediate poll for `profile`, returning `nil` if cancelled or superseded.
   public func pollProfileUpdateOnce(
     _ profile: ServerProfile,
-    forceSessionFetch: Bool = true
+    forceSessionFetch: Bool = true,
+    inspectAllErrors: Bool = false
   ) async -> FleetSnapshotUpdate? {
     guard !Task.isCancelled else { return nil }
 
@@ -394,7 +397,8 @@ public actor FleetMonitor {
         client: client,
         timeout: requestTimeout,
         fetchSession: fetchSession,
-        previousSession: previousSession
+        previousSession: previousSession,
+        inspectAllErrors: inspectAllErrors
       )
     else {
       return nil
@@ -468,24 +472,32 @@ public actor FleetMonitor {
   /// Concurrently polls all supplied profiles once and returns sequenced updates.
   public func pollAllUpdatesOnce(
     profiles: [ServerProfile],
-    forceSessionFetch: Bool = true
+    forceSessionFetch: Bool = true,
+    inspectErrorProfileIDs: Set<UUID> = []
   ) async -> [UUID: FleetSnapshotUpdate] {
-    await pollUpdatesOnce(targets: profiles, forceSessionFetch: forceSessionFetch)
+    await pollUpdatesOnce(
+      targets: profiles,
+      forceSessionFetch: forceSessionFetch,
+      inspectErrorProfileIDs: inspectErrorProfileIDs
+    )
   }
 
   private func pollUpdatesOnce(
     targets: [ServerProfile],
-    forceSessionFetch: Bool
+    forceSessionFetch: Bool,
+    inspectErrorProfileIDs: Set<UUID> = []
   ) async -> [UUID: FleetSnapshotUpdate] {
     guard !targets.isEmpty else { return [:] }
 
     var results: [UUID: FleetSnapshotUpdate] = [:]
     await withTaskGroup(of: (UUID, FleetSnapshotUpdate?).self) { group in
       for profile in targets {
+        let shouldInspectErrors = inspectErrorProfileIDs.contains(profile.id)
         group.addTask {
           let update = await self.pollProfileUpdateOnce(
             profile,
-            forceSessionFetch: forceSessionFetch
+            forceSessionFetch: forceSessionFetch,
+            inspectAllErrors: shouldInspectErrors
           )
           return (profile.id, update)
         }
@@ -605,7 +617,9 @@ public actor FleetMonitor {
         lastErrorMessage: previous.lastErrorMessage,
         lastUpdatedAt: previous.lastUpdatedAt,
         connectionGeneration: state.pollGeneration,
-        torrentSummaries: previous.torrentSummaries
+        torrentSummaries: previous.torrentSummaries,
+        didInspectTrackersForErrors: previous.didInspectTrackersForErrors,
+        hasIncompleteTrackerInspection: previous.hasIncompleteTrackerInspection
       )
       state.safetyUpdatedAt = state.snapshot.lastUpdatedAt
       _ = emitUpdate(for: &state)
@@ -1205,7 +1219,9 @@ public actor FleetMonitor {
       lastErrorMessage: raw.lastErrorMessage,
       lastUpdatedAt: preservedUpdatedAt,
       connectionGeneration: state.pollGeneration,
-      torrentSummaries: raw.torrentSummaries
+      torrentSummaries: raw.torrentSummaries,
+      didInspectTrackersForErrors: raw.didInspectTrackersForErrors,
+      hasIncompleteTrackerInspection: raw.hasIncompleteTrackerInspection
     )
     let update = emitUpdate(for: &state)
     states[profileID] = state
@@ -1218,17 +1234,24 @@ public actor FleetMonitor {
     client: any TorrentBackend,
     timeout: TimeInterval,
     fetchSession: Bool,
-    previousSession: SessionConfig?
+    previousSession: SessionConfig?,
+    inspectAllErrors: Bool = false
   ) async -> PollOutcome? {
     if Task.isCancelled {
       return nil
     }
+    let shouldInspectTrackers = inspectAllErrors && client is QBittorrentBackend
     let errorBox = NetworkErrorObservation.Box()
     do {
       let (telemetry, sessionOutcome) = try await NetworkErrorObservation.$current.withValue(
         errorBox
       ) {
-        async let telemetryTask = client.getFleetTelemetry(timeout: timeout)
+        async let telemetryTask: FleetPollTelemetry = {
+          if shouldInspectTrackers, let qb = client as? QBittorrentBackend {
+            return try await qb.getFleetTelemetry(timeout: timeout, inspectAllErrors: true)
+          }
+          return try await client.getFleetTelemetry(timeout: timeout)
+        }()
         async let sessionOutcomeTask = fetchSessionOutcome(
           client: client,
           timeout: timeout,
@@ -1309,7 +1332,9 @@ public actor FleetMonitor {
         unsafeProtocols: unsafeProtocols,
         lastErrorMessage: nil,
         lastUpdatedAt: Date(),
-        torrentSummaries: summaries
+        torrentSummaries: summaries,
+        didInspectTrackersForErrors: shouldInspectTrackers,
+        hasIncompleteTrackerInspection: telemetry.hasIncompleteTrackerInspection
       )
       return PollOutcome(
         snapshot: snapshot,

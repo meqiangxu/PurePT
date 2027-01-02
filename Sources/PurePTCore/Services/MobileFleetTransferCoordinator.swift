@@ -68,6 +68,10 @@ public struct CombinedServerState: Identifiable, Equatable, Sendable {
   public let lastUpdatedAt: Date?
   /// True while a refresh request for this server is in flight.
   public let isPolling: Bool
+  /// True when the latest connected snapshot included an error-filter tracker inspection.
+  public let didInspectTrackersForErrors: Bool
+  /// True when the latest error-filter tracker inspection failed on one or more torrents.
+  public let hasIncompleteTrackerInspection: Bool
   /// Deterministic token representing endpoint and auth identity.
   public let fleetConnectionToken: String
 
@@ -97,6 +101,8 @@ public struct CombinedServerState: Identifiable, Equatable, Sendable {
     credentialLoadWarning: String? = nil,
     lastUpdatedAt: Date? = nil,
     isPolling: Bool = false,
+    didInspectTrackersForErrors: Bool = false,
+    hasIncompleteTrackerInspection: Bool = false,
     fleetConnectionToken: String = ""
   ) {
     self.id = id
@@ -122,6 +128,8 @@ public struct CombinedServerState: Identifiable, Equatable, Sendable {
     }
     self.lastUpdatedAt = lastUpdatedAt
     self.isPolling = isPolling
+    self.didInspectTrackersForErrors = didInspectTrackersForErrors
+    self.hasIncompleteTrackerInspection = hasIncompleteTrackerInspection
     self.fleetConnectionToken = fleetConnectionToken
   }
 }
@@ -539,6 +547,24 @@ public final class MobileFleetTransferCoordinator {
     serverStates.filter(\.isStale)
   }
 
+  /// True while an automatic error-filter tracker inspection task is in flight.
+  public var isInspectingErrors: Bool {
+    errorInspectionTask != nil
+  }
+
+  /// Scoped connected servers whose latest error-filter tracker inspection was incomplete.
+  public var incompleteErrorInspectionServers: [CombinedServerState] {
+    guard activeFilter == .errors else { return [] }
+    return scopedStatesList(from: serverStates).filter {
+      $0.isConnected && $0.hasIncompleteTrackerInspection
+    }
+  }
+
+  /// True when any scoped server has incomplete tracker coverage for the Errors filter.
+  public var hasIncompleteErrorInspection: Bool {
+    !incompleteErrorInspectionServers.isEmpty
+  }
+
   private struct ServerRecord {
     var saved: SavedServerState
     var lastSnapshot: FleetServerSnapshot?
@@ -549,6 +575,8 @@ public final class MobileFleetTransferCoordinator {
     var lastErrorMessage: String?
     var isPolling: Bool = false
     var isStaleByAge: Bool = false
+    var didInspectTrackersForErrors: Bool = false
+    var hasIncompleteTrackerInspection: Bool = false
   }
 
   private let fleetMonitor: FleetMonitor
@@ -571,6 +599,8 @@ public final class MobileFleetTransferCoordinator {
   private var activeRefreshTaskTokens: [UUID: UUID] = [:]
   private var monitorControlTask: Task<Void, Never>?
   private var activeRefreshTasks: [UUID: Task<Void, Never>] = [:]
+  private var errorInspectionTask: Task<Void, Never>?
+  private var errorInspectionTaskID: UUID?
 
   var syncProjectionThreshold: Int = MobileFleetTransferCoordinator.defaultSyncProjectionThreshold
   @ObservationIgnored var projectionDidStartForTesting: (@Sendable (UInt64) async -> Void)?
@@ -645,6 +675,7 @@ public final class MobileFleetTransferCoordinator {
     scopeGeneration &+= 1
     let clearedGeneration = scopeGeneration
     isActive = false
+    cancelErrorInspection()
     cancelActiveRefreshTasks()
     cancelActiveProjection()
     activeRefreshCount = 0
@@ -675,6 +706,7 @@ public final class MobileFleetTransferCoordinator {
     }
     scopeGeneration &+= 1
     let expectedGen = scopeGeneration
+    cancelErrorInspection()
     let invalidatedIDs = syncRecords(with: servers)
     if let selectedScopedID,
       !orderedServerIDs.contains(selectedScopedID.serverID)
@@ -709,6 +741,9 @@ public final class MobileFleetTransferCoordinator {
       await fleetMonitor.reconcileAll(profiles: pollableProfiles, isRunning: shouldRun)
     }
     rebuildDerivedState()
+    if activeFilter == .errors && sceneActivity == .active {
+      scheduleErrorInspectionIfNeeded()
+    }
   }
 
   /// Forwards app foreground/background transitions to `FleetMonitor`.
@@ -718,6 +753,9 @@ public final class MobileFleetTransferCoordinator {
     guard isActive else { return }
 
     let paused = activity != .active
+    if paused {
+      cancelErrorInspection()
+    }
     let pollableProfiles = pollableProfilesList()
     enqueueMonitorControl { [fleetMonitor] in
       await fleetMonitor.setPausedInBackground(paused)
@@ -781,9 +819,13 @@ public final class MobileFleetTransferCoordinator {
     await controlTask?.value
     guard !Task.isCancelled, isActive, scopeGeneration == expectedGen else { return }
 
+    let canceledInspection = errorInspectionTask != nil
+    cancelErrorInspection()
+    let inspectErrorIDs = activeFilter == .errors ? scopedQBittorrentServerIDs() : []
     let updates = await fleetMonitor.pollAllUpdatesOnce(
       profiles: targets,
-      forceSessionFetch: forceSessionFetch
+      forceSessionFetch: forceSessionFetch,
+      inspectErrorProfileIDs: inspectErrorIDs
     )
     guard !Task.isCancelled, isActive, scopeGeneration == expectedGen else { return }
     var didApplyAny = false
@@ -794,6 +836,8 @@ public final class MobileFleetTransferCoordinator {
     }
     if didApplyAny {
       rebuildDerivedState()
+    } else if canceledInspection || viewState == .loading {
+      scheduleOrRunProjection(localeID: L10n.currentLocale)
     }
     await waitForProjection(atLeast: projectionVersion, expectedGeneration: expectedGen)
   }
@@ -850,9 +894,14 @@ public final class MobileFleetTransferCoordinator {
         return
       }
 
+      let shouldInspectErrors =
+        self.activeFilter == .errors
+        && targetProfile.engine == .qbittorrent
+        && (self.serverFilterID == nil || self.serverFilterID == id)
       let update = await self.fleetMonitor.pollProfileUpdateOnce(
         targetProfile,
-        forceSessionFetch: forceSessionFetch
+        forceSessionFetch: forceSessionFetch,
+        inspectAllErrors: shouldInspectErrors
       )
       guard !Task.isCancelled,
         self.isActive,
@@ -935,6 +984,11 @@ public final class MobileFleetTransferCoordinator {
   public func setFilter(_ filter: TorrentFilter) {
     guard activeFilter != filter else { return }
     activeFilter = filter
+    if filter == .errors {
+      scheduleErrorInspectionIfNeeded()
+    } else {
+      cancelErrorInspection()
+    }
     scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
@@ -943,6 +997,10 @@ public final class MobileFleetTransferCoordinator {
     if let serverID, !orderedServerIDs.contains(serverID) { return }
     guard serverFilterID != serverID else { return }
     serverFilterID = serverID
+    cancelErrorInspection()
+    if activeFilter == .errors {
+      scheduleErrorInspectionIfNeeded()
+    }
     scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
@@ -959,6 +1017,7 @@ public final class MobileFleetTransferCoordinator {
     activeFilter = .all
     serverFilterID = nil
     searchQuery = ""
+    cancelErrorInspection()
     scheduleOrRunProjection(localeID: L10n.currentLocale)
   }
 
@@ -1016,6 +1075,134 @@ public final class MobileFleetTransferCoordinator {
     activeRefreshTaskTokens.removeAll()
   }
 
+  private func scopedQBittorrentServerIDs() -> Set<UUID> {
+    let ids: [UUID]
+    if let serverFilterID {
+      ids = orderedServerIDs.contains(serverFilterID) ? [serverFilterID] : []
+    } else {
+      ids = orderedServerIDs
+    }
+    var result: Set<UUID> = []
+    for id in ids {
+      guard let record = recordsByID[id],
+        record.saved.credentialLoadWarning == nil,
+        record.saved.profile.engine == .qbittorrent
+      else {
+        continue
+      }
+      result.insert(id)
+    }
+    return result
+  }
+
+  private func uninspectedScopedQBittorrentProfiles() -> [ServerProfile] {
+    scopedQBittorrentServerIDs().compactMap { id in
+      guard let record = recordsByID[id], !record.didInspectTrackersForErrors else {
+        return nil
+      }
+      return record.saved.profile
+    }
+  }
+
+  private func scheduleErrorInspectionIfNeeded() {
+    guard isActive, sceneActivity == .active, activeFilter == .errors else { return }
+    guard errorInspectionTask == nil else { return }
+    let targets = uninspectedScopedQBittorrentProfiles()
+    guard !targets.isEmpty else { return }
+
+    let expectedGen = scopeGeneration
+    let taskID = UUID()
+    let targetIDs = Set(targets.map(\.id))
+    let tokensByID = Dictionary(
+      uniqueKeysWithValues: targets.map { ($0.id, $0.fleetConnectionToken) }
+    )
+    errorInspectionTaskID = taskID
+    errorInspectionTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let pollToken = UUID()
+      var didApplyAny = false
+      self.activeRefreshCount += 1
+      self.isRefreshing = true
+      for id in targetIDs {
+        self.activePollTokensByServer[id, default: []].insert(pollToken)
+        self.recordsByID[id]?.isPolling = true
+      }
+      _ = self.refreshServerStatesOnly(localeID: L10n.currentLocale)
+      defer {
+        self.activeRefreshCount = max(0, self.activeRefreshCount - 1)
+        self.isRefreshing = self.activeRefreshCount > 0
+        for id in targetIDs {
+          if var tokenSet = self.activePollTokensByServer[id] {
+            tokenSet.remove(pollToken)
+            if tokenSet.isEmpty {
+              self.activePollTokensByServer.removeValue(forKey: id)
+            } else {
+              self.activePollTokensByServer[id] = tokenSet
+            }
+          }
+          self.recordsByID[id]?.isPolling =
+            !(self.activePollTokensByServer[id]?.isEmpty ?? true)
+        }
+        let wasCurrentTask = self.errorInspectionTaskID == taskID
+        if wasCurrentTask {
+          self.errorInspectionTask = nil
+          self.errorInspectionTaskID = nil
+        }
+        if self.isActive {
+          if didApplyAny {
+            self.rebuildDerivedState()
+          } else {
+            _ = self.refreshServerStatesOnly(localeID: L10n.currentLocale)
+            if wasCurrentTask {
+              self.scheduleOrRunProjection(localeID: L10n.currentLocale)
+            }
+          }
+        }
+      }
+
+      let controlTask = self.monitorControlTask
+      await controlTask?.value
+      guard !Task.isCancelled,
+        self.isActive,
+        self.scopeGeneration == expectedGen,
+        self.activeFilter == .errors,
+        self.errorInspectionTaskID == taskID
+      else {
+        return
+      }
+
+      let updates = await self.fleetMonitor.pollAllUpdatesOnce(
+        profiles: targets,
+        forceSessionFetch: false,
+        inspectErrorProfileIDs: targetIDs
+      )
+      guard !Task.isCancelled,
+        self.isActive,
+        self.scopeGeneration == expectedGen,
+        self.activeFilter == .errors,
+        self.errorInspectionTaskID == taskID
+      else {
+        return
+      }
+      for (id, update) in updates where tokensByID[id] == update.connectionToken {
+        if self.applyUpdateIfCurrent(
+          update,
+          expectedGeneration: expectedGen,
+          scheduleProjection: false
+        ) {
+          didApplyAny = true
+        }
+      }
+    }
+  }
+
+  private func cancelErrorInspection() {
+    guard let task = errorInspectionTask else { return }
+    errorInspectionTask = nil
+    errorInspectionTaskID = nil
+    task.cancel()
+  }
+
   private func pollableProfilesList() -> [ServerProfile] {
     orderedServerIDs.compactMap { id in
       guard let record = recordsByID[id], record.saved.credentialLoadWarning == nil else {
@@ -1070,6 +1257,8 @@ public final class MobileFleetTransferCoordinator {
           existing.lastErrorMessage = nil
           existing.isStaleByAge = false
           existing.isPolling = false
+          existing.didInspectTrackersForErrors = false
+          existing.hasIncompleteTrackerInspection = false
           activeRefreshTasks[saved.id]?.cancel()
           activeRefreshTasks.removeValue(forKey: saved.id)
           activeRefreshTaskTokens.removeValue(forKey: saved.id)
@@ -1111,6 +1300,59 @@ public final class MobileFleetTransferCoordinator {
     if update.snapshot.health == .connecting, record.lastSnapshot?.health == .error {
       return false
     }
+    let isScopedQBitErrorView =
+      activeFilter == .errors
+      && record.saved.profile.engine == .qbittorrent
+      && (serverFilterID == nil || serverFilterID == id)
+    if isScopedQBitErrorView,
+      record.lastSnapshot?.isConnected == true,
+      update.snapshot.isConnected,
+      record.didInspectTrackersForErrors,
+      !update.snapshot.didInspectTrackersForErrors
+    {
+      let incoming = update.snapshot
+      let mergedHealth = FleetServerSnapshot.deriveHealth(
+        isMonitoringEnabled: incoming.isMonitoringEnabled,
+        isConnected: true,
+        isPTSafe: incoming.isPTSafe,
+        errorTorrentCount: record.cachedErrorCount,
+        lastErrorMessage: nil
+      )
+      record.lastSnapshot = FleetServerSnapshot(
+        id: incoming.id,
+        profileName: incoming.profileName,
+        displayAddress: incoming.displayAddress,
+        engine: incoming.engine,
+        isSelected: incoming.isSelected,
+        isMonitoringEnabled: incoming.isMonitoringEnabled,
+        health: mergedHealth,
+        isConnected: true,
+        downloadSpeed: incoming.downloadSpeed,
+        uploadSpeed: incoming.uploadSpeed,
+        activeTorrentCount: incoming.activeTorrentCount,
+        totalTorrentCount: incoming.totalTorrentCount,
+        errorTorrentCount: record.cachedErrorCount,
+        isPTSafe: incoming.isPTSafe,
+        unsafeProtocols: incoming.unsafeProtocols,
+        lastErrorMessage: nil,
+        lastUpdatedAt: incoming.lastUpdatedAt,
+        connectionGeneration: incoming.connectionGeneration,
+        torrentSummaries: record.lastKnownSummaries,
+        didInspectTrackersForErrors: record.didInspectTrackersForErrors,
+        hasIncompleteTrackerInspection: record.hasIncompleteTrackerInspection
+      )
+      record.lastSuccessfulUpdatedAt = incoming.lastUpdatedAt ?? now()
+      record.lastErrorMessage = nil
+      record.isStaleByAge = false
+      recordsByID[id] = record
+      if let checkedAt = update.safetyUpdatedAt, incoming.isPTSafe != true {
+        onSafetyInvalidated?(id, checkedAt)
+      }
+      if scheduleProjection {
+        rebuildDerivedState()
+      }
+      return true
+    }
     record.lastSnapshot = update.snapshot
     if update.snapshot.isConnected {
       record.lastKnownSummaries = update.snapshot.torrentSummaries
@@ -1130,8 +1372,12 @@ public final class MobileFleetTransferCoordinator {
       record.lastSuccessfulUpdatedAt = update.snapshot.lastUpdatedAt ?? now()
       record.lastErrorMessage = nil
       record.isStaleByAge = false
+      record.didInspectTrackersForErrors = update.snapshot.didInspectTrackersForErrors
+      record.hasIncompleteTrackerInspection = update.snapshot.hasIncompleteTrackerInspection
     } else if update.snapshot.health == .error {
       record.lastErrorMessage = update.snapshot.lastErrorMessage
+      record.didInspectTrackersForErrors = false
+      record.hasIncompleteTrackerInspection = false
     }
     recordsByID[id] = record
     let snapshot = update.snapshot
@@ -1434,6 +1680,14 @@ public final class MobileFleetTransferCoordinator {
     if hasRows {
       return .populated
     }
+    if activeFilter == .errors,
+      isInspectingErrors,
+      scopedStates.contains(where: {
+        $0.isConnected && $0.engine == .qbittorrent && !$0.didInspectTrackersForErrors
+      })
+    {
+      return .loading
+    }
     if totalScopedCount > 0 {
       return .noResults(totalCount: totalScopedCount)
     }
@@ -1568,6 +1822,8 @@ public final class MobileFleetTransferCoordinator {
       credentialLoadWarning: nil,
       lastUpdatedAt: record.lastSuccessfulUpdatedAt,
       isPolling: record.isPolling,
+      didInspectTrackersForErrors: isConnected ? record.didInspectTrackersForErrors : false,
+      hasIncompleteTrackerInspection: isConnected ? record.hasIncompleteTrackerInspection : false,
       fleetConnectionToken: profile.fleetConnectionToken
     )
   }
