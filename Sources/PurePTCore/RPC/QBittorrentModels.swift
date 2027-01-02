@@ -297,6 +297,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
   var hasPeers: Bool
   var hasAmountLeft: Bool
   var hasCategory: Bool
+  var hasTags: Bool
   var isPrivate: Bool?
 
   /// Creates a snapshot from a dictionary key hash and initial patch.
@@ -330,6 +331,7 @@ struct QBittorrentTorrentSnapshot: Sendable {
     self.seedingTime = patch.seedingTime
     self.tracker = patch.tracker ?? ""
     self.tags = patch.tags ?? ""
+    self.hasTags = patch.tags != nil
     self.category = TorrentCategoryUtility.normalizeName(patch.category)
     self.hasCategory = patch.category != nil
     self.autoTMM = patch.autoTMM
@@ -385,7 +387,10 @@ struct QBittorrentTorrentSnapshot: Sendable {
     if let timeActive = patch.timeActive { self.timeActive = timeActive }
     if let seedingTime = patch.seedingTime { self.seedingTime = seedingTime }
     if let tracker = patch.tracker { self.tracker = tracker }
-    if let tags = patch.tags { self.tags = tags }
+    if let tags = patch.tags {
+      self.tags = tags
+      self.hasTags = true
+    }
     if let category = patch.category {
       self.category = TorrentCategoryUtility.normalizeName(category)
       self.hasCategory = true
@@ -609,7 +614,8 @@ struct QBittorrentTorrentSnapshot: Sendable {
       uploadedEver: hasUploaded,
       peersConnected: hasPeers,
       completion: hasAmountLeft && (size.map { $0 >= 0 } ?? (totalSize > 0)),
-      category: hasCategory
+      category: hasCategory,
+      labels: hasTags
     )
     return torrent
   }
