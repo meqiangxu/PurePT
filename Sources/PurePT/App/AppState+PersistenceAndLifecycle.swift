@@ -1185,7 +1185,7 @@ extension AppState {
     let nextHasFiltered: Bool
     if let cached = cachedFilteredTorrents {
       nextHasFiltered = !cached.isEmpty
-    } else if preparedQuery.isEmpty {
+    } else if preparedQuery.isEmpty && hitAndRunForecastFilterIDs == nil {
       switch sidebarFilter {
       case .status(let filter):
         nextHasFiltered = filterCounts.count(for: filter) > 0

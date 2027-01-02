@@ -401,6 +401,10 @@ final class AppState {
   var sidebarFilter: SidebarFilter = .status(.all) {
     didSet {
       if sidebarFilter != oldValue {
+        if !isApplyingHitAndRunForecastFilter {
+          hitAndRunForecastFilterBucket = nil
+          hitAndRunForecastFilterIDs = nil
+        }
         pendingJumpTarget = nil
         isFleetOverviewActive = false
         invalidateFilteredTorrentsCache()
@@ -842,6 +846,10 @@ final class AppState {
     get { removalReclaimer.isDiskReclaimerPresented }
     set { removalReclaimer.isDiskReclaimerPresented = newValue }
   }
+  var isHitAndRunForecastPresented = false
+  var hitAndRunForecastFilterBucket: HitAndRunForecastBucket?
+  var hitAndRunForecastFilterIDs: Set<TorrentID>?
+  @ObservationIgnored var isApplyingHitAndRunForecastFilter = false
   var removalSafetyRevision: UInt64 {
     get { removalReclaimer.removalSafetyRevision }
     set { removalReclaimer.removalSafetyRevision = newValue }
@@ -875,6 +883,9 @@ final class AppState {
   var cachedReclaimReport: CachedReclaimReport? {
     get { removalReclaimer.cachedReclaimReport }
     set { removalReclaimer.cachedReclaimReport = newValue }
+  }
+  var cachedReclaimReportRevision: UInt64 {
+    removalReclaimer.cachedReclaimReportRevision
   }
   var activeReclaimBuild: ActiveReclaimReportBuild? {
     get { removalReclaimer.activeReclaimBuild }

@@ -72031,24 +72031,24 @@
         }
       }
     },
-    "Open PurePT directly from the Home Screen to continue." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open PurePT directly from the Home Screen to continue."
+    "Open PurePT directly from the Home Screen to continue.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open PurePT directly from the Home Screen to continue."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre PurePT directamente desde la pantalla de inicio para continuar."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre PurePT directamente desde la pantalla de inicio para continuar."
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请直接从主屏幕打开 PurePT 以继续操作。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请直接从主屏幕打开 PurePT 以继续操作。"
           }
         }
       }
@@ -72559,7 +72559,7 @@
         }
       }
     },
-    "The task archive container is invalid: %@" : {
+    "The task archive container is invalid: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72581,7 +72581,7 @@
         }
       }
     },
-    "This task archive uses schema version %lld, which this version of PurePT cannot open." : {
+    "This task archive uses schema version %lld, which this version of PurePT cannot open.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72603,7 +72603,7 @@
         }
       }
     },
-    "Task archive validation failed: %@" : {
+    "Task archive validation failed: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72625,7 +72625,7 @@
         }
       }
     },
-    "Cannot replace the last verified task archive with an incomplete capture: %@" : {
+    "Cannot replace the last verified task archive with an incomplete capture: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72647,7 +72647,7 @@
         }
       }
     },
-    "Confirm that recovered .torrent files may contain plaintext tracker credentials." : {
+    "Confirm that recovered .torrent files may contain plaintext tracker credentials.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72669,7 +72669,7 @@
         }
       }
     },
-    "Cannot recover .torrent files into a watch folder: %@" : {
+    "Cannot recover .torrent files into a watch folder: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72691,7 +72691,7 @@
         }
       }
     },
-    "A file named \"%@\" already exists in the recovery folder." : {
+    "A file named \"%@\" already exists in the recovery folder.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72713,7 +72713,7 @@
         }
       }
     },
-    "The chosen recovery folder is unavailable: %@" : {
+    "The chosen recovery folder is unavailable: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72735,7 +72735,7 @@
         }
       }
     },
-    "Task archive storage operation failed: %@" : {
+    "Task archive storage operation failed: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72757,7 +72757,7 @@
         }
       }
     },
-    "The source server changed before metadata capture finished. Retry the capture." : {
+    "The source server changed before metadata capture finished. Retry the capture.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72779,7 +72779,7 @@
         }
       }
     },
-    "Torrent identifier is not a canonical infohash." : {
+    "Torrent identifier is not a canonical infohash.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72801,7 +72801,7 @@
         }
       }
     },
-    "Backend returned an empty torrent export." : {
+    "Backend returned an empty torrent export.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72823,7 +72823,7 @@
         }
       }
     },
-    "qBittorrent denied permission to export this torrent file." : {
+    "qBittorrent denied permission to export this torrent file.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72845,7 +72845,7 @@
         }
       }
     },
-    "qBittorrent could not find the original torrent file." : {
+    "qBittorrent could not find the original torrent file.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72867,7 +72867,7 @@
         }
       }
     },
-    "qBittorrent reported a conflict exporting metadata: %@" : {
+    "qBittorrent reported a conflict exporting metadata: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72889,7 +72889,7 @@
         }
       }
     },
-    "This qBittorrent version does not support torrent export." : {
+    "This qBittorrent version does not support torrent export.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72911,7 +72911,7 @@
         }
       }
     },
-    "qBittorrent torrent export failed (%@)." : {
+    "qBittorrent torrent export failed (%@).": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72933,7 +72933,7 @@
         }
       }
     },
-    "This backend does not support direct torrent export." : {
+    "This backend does not support direct torrent export.": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -72951,6 +72951,886 @@
           "stringUnit": {
             "state": "translated",
             "value": "此后端不支持直接导出种子文件。"
+          }
+        }
+      }
+    },
+    "Today": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天"
+          }
+        }
+      }
+    },
+    "Tomorrow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tomorrow"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mañana"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "明天"
+          }
+        }
+      }
+    },
+    "Next 7 Days": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next 7 Days"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Próximos 7 días"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未来 7 天"
+          }
+        }
+      }
+    },
+    "Protection disabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protection disabled"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protección desactivada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保护已禁用"
+          }
+        }
+      }
+    },
+    "Incomplete download": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete download"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descarga incompleta"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载未完成"
+          }
+        }
+      }
+    },
+    "Queued to seed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued to seed"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En cola para sembrar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待做种"
+          }
+        }
+      }
+    },
+    "Stale telemetry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stale telemetry"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telemetría obsoleta"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遥测数据过期"
+          }
+        }
+      }
+    },
+    "Ratio-only target": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ratio-only target"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Objetivo solo de ratio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅分享率目标"
+          }
+        }
+      }
+    },
+    "Required ratio unmet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required ratio unmet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ratio requerido no alcanzado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未达到所需分享率"
+          }
+        }
+      }
+    },
+    "Beyond 7 days": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beyond 7 days"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más allá de 7 días"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 7 天"
+          }
+        }
+      }
+    },
+    "Snapshot unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snapshot unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instantánea no disponible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照不可用"
+          }
+        }
+      }
+    },
+    "No time target": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No time target"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin objetivo de tiempo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无时长目标"
+          }
+        }
+      }
+    },
+    "Time met": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time met"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiempo cumplido"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已满足时长"
+          }
+        }
+      }
+    },
+    "R %@ / %@ (met)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R %@ / %@ (met)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R %@ / %@ (cumplido)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R %@ / %@ (已满足)"
+          }
+        }
+      }
+    },
+    "R %@ / %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R %@ / %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R %@ / %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R %@ / %@"
+          }
+        }
+      }
+    },
+    "H&R Forecast": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R Forecast"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previsión H&R"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R 预测"
+          }
+        }
+      }
+    },
+    "H&R Milestone Forecast": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R Milestone Forecast"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previsión de hitos H&R"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R 里程碑预测"
+          }
+        }
+      }
+    },
+    "Local clock: %@ · %lld pending tasks": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local clock: %@ · %lld pending tasks"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reloj local: %@ · %lld tareas pendientes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地时钟：%@ · %lld 个待处理任务"
+          }
+        }
+      }
+    },
+    "Local estimates only. Projections are not site-confirmed credit or permission to delete.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local estimates only. Projections are not site-confirmed credit or permission to delete."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo estimaciones locales. Las proyecciones no son crédito confirmado por el sitio ni permiso para eliminar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅为本地估算。预测结果不代表站点已确认达标，也不构成删除授权。"
+          }
+        }
+      }
+    },
+    "Logical Bytes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logical Bytes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bytes lógicos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逻辑字节"
+          }
+        }
+      }
+    },
+    "Total payload reaching local rules": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total payload reaching local rules"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carga total que alcanza las reglas locales"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到达本地规则的总数据量"
+          }
+        }
+      }
+    },
+    "Reclaimable Bytes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reclaimable Bytes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bytes recuperables"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可回收字节"
+          }
+        }
+      }
+    },
+    "Not verified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not verified"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No verificado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未验证"
+          }
+        }
+      }
+    },
+    "%lld unverified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld unverified"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld sin verificar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项未验证"
+          }
+        }
+      }
+    },
+    "From latest reclaim safety scan": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From latest reclaim safety scan"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Del último análisis de seguridad de recuperación"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自最近一次回收安全扫描"
+          }
+        }
+      }
+    },
+    "Logical: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logical: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lógico: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逻辑：%@"
+          }
+        }
+      }
+    },
+    "Reclaim: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reclaim: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperable: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可回收：%@"
+          }
+        }
+      }
+    },
+    "Reclaim: Unverified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reclaim: Unverified"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperable: Sin verificar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可回收：未验证"
+          }
+        }
+      }
+    },
+    "View Tasks": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Tasks"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver tareas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看任务"
+          }
+        }
+      }
+    },
+    "No pending H&R milestones": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No pending H&R milestones"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay hitos H&R pendientes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无待处理的 H&R 里程碑"
+          }
+        }
+      }
+    },
+    "All tracked torrents are currently satisfied or exempt from local H&R rules.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All tracked torrents are currently satisfied or exempt from local H&R rules."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los torrents supervisados cumplen o están exentos de las reglas locales de H&R."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前所有受监控的种子均已满足或豁免本地 H&R 规则。"
+          }
+        }
+      }
+    },
+    "Uncertain": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uncertain"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incierto"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不确定"
+          }
+        }
+      }
+    },
+    "H&R protection is disabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R protection is disabled"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La protección H&R está desactivada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R 保护已禁用"
+          }
+        }
+      }
+    },
+    "Enable H&R protection in Settings to forecast local seeding milestones.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable H&R protection in Settings to forecast local seeding milestones."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa la protección H&R en Ajustes para prever los hitos locales de siembra."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在设置中启用 H&R 保护以预测本地做种里程碑。"
+          }
+        }
+      }
+    },
+    "Show All Buckets": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All Buckets"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar todos los grupos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部分组"
+          }
+        }
+      }
+    },
+    "Observed: Unknown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Observed: Unknown"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Observado: Desconocido"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观测时间：未知"
+          }
+        }
+      }
+    },
+    "Observed: %@ (stale)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Observed: %@ (stale)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Observado: %@ (obsoleto)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观测时间：%@（过期）"
+          }
+        }
+      }
+    },
+    "Observed: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Observed: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Observado: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观测时间：%@"
+          }
+        }
+      }
+    },
+    "H&R Forecast: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R Forecast: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previsión H&R: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H&R 预测：%@"
+          }
+        }
+      }
+    },
+    "No tasks in this bucket": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No tasks in this bucket"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay tareas en este grupo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该分组暂无任务"
           }
         }
       }
