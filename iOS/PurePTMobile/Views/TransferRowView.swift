@@ -48,19 +48,29 @@ struct TransferRowView: View {
           .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 44, alignment: .trailing)
       }
 
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 10) {
-          state
-          rates
-          Spacer(minLength: 4)
-          ratioAndETA
-        }
-        .fixedSize(horizontal: true, vertical: false)
-
+      if dynamicTypeSize.isAccessibilitySize {
         VStack(alignment: .leading, spacing: 4) {
           state
           adaptivePair { rates }
           adaptivePair { ratioAndETA }
+        }
+      } else {
+        // Keep metadata on two fixed rows so changing speeds, ratio, or ETA never flip the row
+        // height between one line and three lines during refresh ticks.
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 8) {
+            state
+              .lineLimit(1, reservesSpace: true)
+              .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            ratioAndETA
+              .lineLimit(1)
+              .layoutPriority(1)
+          }
+          HStack(spacing: 10) {
+            rates
+              .lineLimit(1)
+          }
         }
       }
 
@@ -143,9 +153,17 @@ struct TransferRowView: View {
       .font(.caption.monospacedDigit())
       .foregroundStyle(row.ratio == nil ? .secondary : .primary)
 
-    Text(L10n.format("ETA %@", row.etaText))
+    eta
       .font(.caption.monospacedDigit())
       .foregroundStyle(row.etaSeconds == nil ? .secondary : .primary)
+  }
+
+  private var eta: Text {
+    if dynamicTypeSize.isAccessibilitySize {
+      return Text(L10n.format("ETA %@", row.etaText))
+    }
+    // Leave room for the value even in languages with a long ETA prefix.
+    return Text("\(Image(systemName: "timer")) \(row.etaText)")
   }
 
   private var statusColor: Color {

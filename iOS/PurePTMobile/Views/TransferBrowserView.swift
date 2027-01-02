@@ -137,16 +137,25 @@ struct TransferStatusBar: View {
   }
 
   private func statusPrefix(now: Date) -> some View {
-    HStack(spacing: 6) {
-      if browser.isRefreshing || browser.isSearchIndexing {
-        ProgressView()
-          .controlSize(.small)
-          .reportStatusBarFrame("refreshing")
-          .accessibilityLabel(
-            L10n.string(browser.isRefreshing ? "Refreshing transfers" : "Searching transfers")
-          )
-          .accessibilityIdentifier("transferStatus.refreshing")
-      }
+    let isBusy = browser.isRefreshing || browser.isSearchIndexing
+    return HStack(spacing: 6) {
+      // Reserve the spinner's intrinsic slot so toggling refresh never shifts adjacent badges
+      // or flips the status bar between inline and stacked layouts.
+      ProgressView()
+        .controlSize(.small)
+        .hidden()
+        .accessibilityHidden(true)
+        .overlay {
+          if isBusy {
+            ProgressView()
+              .controlSize(.small)
+              .reportStatusBarFrame("refreshing")
+              .accessibilityLabel(
+                L10n.string(browser.isRefreshing ? "Refreshing transfers" : "Searching transfers")
+              )
+              .accessibilityIdentifier("transferStatus.refreshing")
+          }
+        }
       freshnessBadge(now: now)
         .reportStatusBarFrame("freshness")
         .layoutPriority(1)
@@ -236,7 +245,7 @@ struct TransferStatusBar: View {
     case .fresh(let updatedAt):
       let relative = Formatters.compactRelativeDate(updatedAt.timeIntervalSince1970, now: now)
       Label(relative, systemImage: "checkmark.circle.fill")
-        .font(.caption2.weight(.medium))
+        .font(.caption2.monospacedDigit().weight(.medium))
         .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
         .accessibilityLabel(L10n.format("Live, updated %@", relative))
         .accessibilityIdentifier("transferStatus.freshness")

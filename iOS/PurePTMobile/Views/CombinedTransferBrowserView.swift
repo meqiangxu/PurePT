@@ -142,11 +142,18 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
       let summary = coordinator.aggregateSummary
       MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
         HStack(spacing: 6) {
-          if coordinator.isRefreshing {
-            ProgressView()
-              .controlSize(.small)
-              .accessibilityLabel(L10n.string("Refreshing transfers"))
-          }
+          // Reserve the spinner's intrinsic slot so toggling refresh never shifts online counts.
+          ProgressView()
+            .controlSize(.small)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay {
+              if coordinator.isRefreshing {
+                ProgressView()
+                  .controlSize(.small)
+                  .accessibilityLabel(L10n.string("Refreshing transfers"))
+              }
+            }
           Label(
             L10n.format(
               "%lld/%lld online",
@@ -156,7 +163,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
             systemImage: summary.offlineServerCount > 0
               ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
           )
-          .font(.caption2.weight(.semibold))
+          .font(.caption2.monospacedDigit().weight(.semibold))
           .foregroundStyle(
             summary.offlineServerCount > 0
               ? MobileTheme.warningForeground.color(for: colorScheme)
@@ -794,7 +801,7 @@ struct CombinedTransferStateCopy: Equatable {
 }
 
 /// Server-scoped row rendered inside the combined multi-server transfer list.
-private struct CombinedTransferRowView: View {
+struct CombinedTransferRowView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -853,21 +860,31 @@ private struct CombinedTransferRowView: View {
           .foregroundStyle(.secondary)
       }
 
-      HStack(spacing: 10) {
-        Text(row.stateLabel)
-          .font(.caption.weight(.medium))
-          .foregroundStyle(row.isServerStale ? .secondary : statusColor)
-        Text("↓ \(row.downloadRateText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.rateDownload > 0 && !row.isServerStale ? .primary : .secondary)
-        Text("↑ \(row.uploadRateText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.rateUpload > 0 && !row.isServerStale ? .primary : .secondary)
-        Spacer(minLength: 4)
-        Text(row.sizeText)
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(.secondary)
+      // Use fixed pairs so rate changes never decide how many lines to show.
+      VStack(alignment: .leading, spacing: 4) {
+        MobileAdaptiveStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 8) {
+          Text(row.stateLabel)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(row.isServerStale ? .secondary : statusColor)
+          if !dynamicTypeSize.isAccessibilitySize {
+            Spacer(minLength: 4)
+          }
+          Text(row.sizeText)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
+        }
+        MobileAdaptiveStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 10) {
+          Text("↓ \(row.downloadRateText)")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(row.rateDownload > 0 && !row.isServerStale ? .primary : .secondary)
+          Text("↑ \(row.uploadRateText)")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(row.rateUpload > 0 && !row.isServerStale ? .primary : .secondary)
+        }
       }
+      .lineLimit(1, reservesSpace: true)
+      .minimumScaleFactor(0.8)
 
       if row.hasError, let errorMessage = row.redactedErrorMessage {
         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
