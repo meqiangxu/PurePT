@@ -582,6 +582,7 @@ struct MobileShellView: View {
       List {
         mobileProSection
         autoRulesSection
+        externalAISection
         appearanceSection
         languageSection
         foundationSection
@@ -691,6 +692,39 @@ struct MobileShellView: View {
         L10n.string(
           "Configure rules to preview categories, labels, and directory presets before adding "
             + "transfers."
+        )
+      )
+    }
+  }
+
+  private var externalAISection: some View {
+    Section {
+      if model.hasProAccess {
+        NavigationLink {
+          ExternalAIProviderSettingsView(
+            hasProAccess: model.hasProAccess,
+            configStore: model.externalAIConfigStore,
+            credentialStore: model.externalAICredentialStore,
+            httpTransport: model.externalAIHTTPTransport,
+            onOpenProOptions: { navigation.presentProUpgrade() }
+          )
+        } label: {
+          Label(L10n.string("External AI Providers"), systemImage: "cpu")
+        }
+      } else {
+        Button {
+          navigation.presentProUpgrade()
+        } label: {
+          Label(L10n.string("External AI Providers (Pro)"), systemImage: "cpu")
+        }
+      }
+    } header: {
+      Text(L10n.string("Ask PurePT"))
+    } footer: {
+      Text(
+        L10n.string(
+          "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit "
+            + "approval before sharing minimized, redacted data."
         )
       )
     }

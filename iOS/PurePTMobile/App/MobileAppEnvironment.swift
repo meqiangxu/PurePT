@@ -1,5 +1,6 @@
 import Foundation
 import PurePTCore
+import PurePTFoundationModels
 
 /// Snapshot of `PurePTCore` bundled resources resolved inside the mobile app bundle.
 struct MobileCoreResourceStatus: Equatable, Sendable {
@@ -37,6 +38,9 @@ struct MobileAppEnvironment: Sendable {
   let proStoreClient: any MobileProStoreClient
   let sharedEntitlementMirror: MobileProEntitlementMirror
   let sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror
+  let externalAIConfigStore: AskPurePTExternalProviderConfigStore
+  let externalAICredentialStore: AskPurePTExternalProviderCredentialStore
+  let externalAIHTTPTransport: any AskPurePTExternalHTTPTransport
   let usesStubBackendByDefault: Bool
   let syncGlobalLanguageMode: Bool
 
@@ -50,6 +54,11 @@ struct MobileAppEnvironment: Sendable {
     proStoreClient: any MobileProStoreClient = StoreKitMobileProClient(),
     sharedEntitlementMirror: MobileProEntitlementMirror = .disabled,
     sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror = .disabled,
+    externalAIConfigStore: AskPurePTExternalProviderConfigStore =
+      AskPurePTExternalProviderConfigStore(),
+    externalAICredentialStore: AskPurePTExternalProviderCredentialStore =
+      AskPurePTExternalProviderCredentialStore(),
+    externalAIHTTPTransport: any AskPurePTExternalHTTPTransport = URLSessionExternalHTTPTransport(),
     usesStubBackendByDefault: Bool,
     syncGlobalLanguageMode: Bool = false
   ) {
@@ -61,6 +70,9 @@ struct MobileAppEnvironment: Sendable {
     self.proStoreClient = proStoreClient
     self.sharedEntitlementMirror = sharedEntitlementMirror
     self.sharedExtensionStateMirror = sharedExtensionStateMirror
+    self.externalAIConfigStore = externalAIConfigStore
+    self.externalAICredentialStore = externalAICredentialStore
+    self.externalAIHTTPTransport = externalAIHTTPTransport
     self.usesStubBackendByDefault = usesStubBackendByDefault
     self.syncGlobalLanguageMode = syncGlobalLanguageMode
   }
@@ -148,9 +160,22 @@ struct MobileAppEnvironment: Sendable {
       MobileCoreResourceStatus.checkLive,
     proStoreClient: any MobileProStoreClient = StubMobileProStoreClient(),
     sharedEntitlementMirror: MobileProEntitlementMirror = .disabled,
-    sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror = .disabled
+    sharedExtensionStateMirror: MobileShareExtensionSharedStateMirror = .disabled,
+    externalAIConfigStore: AskPurePTExternalProviderConfigStore? = nil,
+    externalAICredentialStore: AskPurePTExternalProviderCredentialStore? = nil,
+    externalAIHTTPTransport: any AskPurePTExternalHTTPTransport =
+      OfflineStubExternalHTTPTransport()
   ) -> MobileAppEnvironment {
-    MobileAppEnvironment(
+    let resolvedConfigStore =
+      externalAIConfigStore
+      ?? AskPurePTExternalProviderConfigStore(
+        userDefaults: UserDefaults(suiteName: "com.purept.ios.stub.\(UUID().uuidString)")
+          ?? .standard
+      )
+    let resolvedCredentialStore =
+      externalAICredentialStore
+      ?? AskPurePTExternalProviderCredentialStore(secretStore: InMemoryCredentialStore())
+    return MobileAppEnvironment(
       store: store,
       backendFactory: { profile in backend ?? StubTorrentBackend(profile: profile) },
       transportFactory: SingleServerProfileController.defaultTransport(for:),
@@ -159,6 +184,9 @@ struct MobileAppEnvironment: Sendable {
       proStoreClient: proStoreClient,
       sharedEntitlementMirror: sharedEntitlementMirror,
       sharedExtensionStateMirror: sharedExtensionStateMirror,
+      externalAIConfigStore: resolvedConfigStore,
+      externalAICredentialStore: resolvedCredentialStore,
+      externalAIHTTPTransport: externalAIHTTPTransport,
       usesStubBackendByDefault: true,
       syncGlobalLanguageMode: false
     )

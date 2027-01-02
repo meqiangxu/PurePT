@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PurePTCore
+import PurePTFoundationModels
 
 extension ServerProfile {
   var redactedDisplayName: String {
@@ -92,6 +93,21 @@ final class MobileShellModel {
   /// True when Mobile Pro features (multi-server switching and combined view) are unlocked.
   var hasProAccess: Bool {
     purchaseState.hasProAccess
+  }
+
+  /// Non-secret config store for opt-in external AI providers (kept separate from StoreKit).
+  var externalAIConfigStore: AskPurePTExternalProviderConfigStore {
+    environment.externalAIConfigStore
+  }
+
+  /// Keychain-backed credential store for opt-in external AI provider API keys.
+  var externalAICredentialStore: AskPurePTExternalProviderCredentialStore {
+    environment.externalAICredentialStore
+  }
+
+  /// HTTP transport used for synthetic external provider connection tests.
+  var externalAIHTTPTransport: any AskPurePTExternalHTTPTransport {
+    environment.externalAIHTTPTransport
   }
 
   private(set) var resourceStatus: MobileCoreResourceStatus

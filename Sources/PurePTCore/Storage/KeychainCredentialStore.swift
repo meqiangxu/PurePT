@@ -156,6 +156,8 @@ public struct KeychainCredentialStore: CredentialStoring, PushSecretStoring {
   public static let rssFeedURLService = "com.purept.app.rss-feed-urls"
   /// Keychain service identifier for push webhook secrets.
   public static let pushWebhookService = "com.purept.app.push-credentials"
+  /// Keychain service identifier for opt-in external AI provider API keys.
+  public static let externalAIProviderService = "com.purept.app.external-ai-credentials"
   /// Shared Keychain Access Group suffix for Developer ID signed PurePT binaries.
   public static let sharedAccessGroupSuffix = "com.purept.shared"
   /// Info.plist key advertising a configured Keychain Access Group suffix.

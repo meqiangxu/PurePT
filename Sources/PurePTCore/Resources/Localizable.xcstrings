@@ -3895,6 +3895,116 @@
         }
       }
     },
+    "Allow Opt-In External Provider" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Opt-In External Provider"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir proveedor externo opcional"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许可选的外部提供商"
+          }
+        }
+      }
+    },
+    "API Key (Keychain Only)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API Key (Keychain Only)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API (solo Llavero)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥（仅钥匙串）"
+          }
+        }
+      }
+    },
+    "API key removed from Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API key removed from Keychain."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API eliminada del Llavero."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥已从钥匙串删除。"
+          }
+        }
+      }
+    },
+    "API key replaced in Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API key replaced in Keychain."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API reemplazada en el Llavero."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥已在钥匙串中替换。"
+          }
+        }
+      }
+    },
+    "API key saved in Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API key saved in Keychain."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API guardada en el Llavero."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥已保存到钥匙串。"
+          }
+        }
+      }
+    },
     "API Path" : {
       "localizations" : {
         "en" : {
@@ -6601,6 +6711,28 @@
         }
       }
     },
+    "Ask PurePT" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask PurePT"
+          }
+        }
+      }
+    },
     "Assign / Edit Labels..." : {
       "localizations" : {
         "en" : {
@@ -8317,6 +8449,28 @@
         }
       }
     },
+    "Cancel Test" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Test"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar prueba"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消测试"
+          }
+        }
+      }
+    },
     "Cannot add unpaused until PT Safe Mode is verified. Connect and verify the daemon, or enable Add in paused state." : {
       "localizations" : {
         "en" : {
@@ -8845,6 +8999,512 @@
         }
       }
     },
+    "Configuring opt-in Ollama or OpenAI-compatible providers on iOS requires PurePT Mobile Pro. Provider keys and choices are stored separately from StoreKit." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configuring opt-in Ollama or OpenAI-compatible providers on iOS requires PurePT Mobile Pro. Provider keys and choices are stored separately from StoreKit."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configurar proveedores opcionales de Ollama o compatibles con OpenAI en iOS requiere PurePT Mobile Pro. Las claves y elecciones del proveedor se almacenan por separado de StoreKit."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 iOS 上配置可选的 Ollama 或 OpenAI 兼容提供商需要 PurePT Mobile Pro。提供商密钥与选择独立于 StoreKit 存储。"
+          }
+        }
+      }
+    },
+    "Connected to %@ (%@) in %lld ms using synthetic input only." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected to %@ (%@) in %lld ms using synthetic input only."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado a %@ (%@) en %lld ms usando solo entrada sintética."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已仅使用合成输入连接到 %@（%@），耗时 %lld ms。"
+          }
+        }
+      }
+    },
+    "Connection Test" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection Test"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prueba de conexión"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接测试"
+          }
+        }
+      }
+    },
+    "Data Minimization & Approval" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data Minimization & Approval"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimización de datos y aprobación"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据最小化与批准"
+          }
+        }
+      }
+    },
+    "Destination & Model" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Destination & Model"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Destino y modelo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标与模型"
+          }
+        }
+      }
+    },
+    "Disables external AI sharing, clears the configured endpoint, and deletes stored provider API keys from Keychain." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disables external AI sharing, clears the configured endpoint, and deletes stored provider API keys from Keychain."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactiva el uso compartido con IA externa, borra el endpoint configurado y elimina las claves API del proveedor almacenadas en el Llavero."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "禁用外部 AI 共享、清除已配置的端点，并从钥匙串中删除已保存的提供商 API 密钥。"
+          }
+        }
+      }
+    },
+    "Disconnect & Remove Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect & Remove Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar y eliminar clave"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开并删除密钥"
+          }
+        }
+      }
+    },
+    "Disconnect External Provider?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect External Provider?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desconectar proveedor externo?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开外部提供商？"
+          }
+        }
+      }
+    },
+    "Disconnect Provider" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect Provider"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar proveedor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开提供商"
+          }
+        }
+      }
+    },
+    "Do not embed credentials or query parameters in the endpoint URL." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do not embed credentials or query parameters in the endpoint URL."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No incluyas credenciales ni parámetros de consulta en la URL del endpoint."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不要在端点 URL 中嵌入凭据或查询参数。"
+          }
+        }
+      }
+    },
+    "Endpoint URL" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endpoint URL"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL del endpoint"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端点 URL"
+          }
+        }
+      }
+    },
+    "Enter a valid endpoint URL before saving an API key." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a valid endpoint URL before saving an API key."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce una URL de endpoint válida antes de guardar una clave API."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存 API 密钥前请先输入有效的端点 URL。"
+          }
+        }
+      }
+    },
+    "Enter API key (stored in Keychain)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter API key (stored in Keychain)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce la clave API (guardada en Llavero)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入 API 密钥（保存在钥匙串中）"
+          }
+        }
+      }
+    },
+    "Enter new API key to replace" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter new API key to replace"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce la nueva clave API para reemplazar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入新的 API 密钥以替换"
+          }
+        }
+      }
+    },
+    "Every external request requires reviewing a minimized, redacted preview and approving it explicitly. Raw task names, infohashes, server addresses, tracker details, and RPC secrets are never included." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every external request requires reviewing a minimized, redacted preview and approving it explicitly. Raw task names, infohashes, server addresses, tracker details, and RPC secrets are never included."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cada solicitud externa requiere revisar una vista previa minimizada y censurada y aprobarla explícitamente. Nunca se incluyen nombres de tareas sin procesar, infohashes, direcciones de servidor, detalles de tracker ni secretos RPC."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每次外部请求都需要先查看最小化且脱敏的预览并明确批准。绝不包含原始任务名称、infohash、服务器地址、Tracker 详情或 RPC 密钥。"
+          }
+        }
+      }
+    },
+    "External AI Providers" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "External AI Providers"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedores de IA externos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部 AI 提供商"
+          }
+        }
+      }
+    },
+    "External AI Providers (Pro)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "External AI Providers (Pro)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedores de IA externos (Pro)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部 AI 提供商（Pro）"
+          }
+        }
+      }
+    },
+    "External Processing" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "External Processing"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Procesamiento externo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部处理"
+          }
+        }
+      }
+    },
+    "Keychain API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keychain API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clave API en Llavero"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "钥匙串 API 密钥"
+          }
+        }
+      }
+    },
+    "Model Name" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model Name"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre del modelo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型名称"
+          }
+        }
+      }
+    },
+    "Not Set" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not Set"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No configurada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未设置"
+          }
+        }
+      }
+    },
+    "Off by default. Local failures never automatically route to an external provider." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off by default. Local failures never automatically route to an external provider."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactivado por defecto. Los fallos locales nunca se envían automáticamente a un proveedor externo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认关闭。本地失败绝不会自动路由到外部提供商。"
+          }
+        }
+      }
+    },
+    "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit approval before sharing minimized, redacted data." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit approval before sharing minimized, redacted data."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los modelos opcionales de Ollama o compatibles con OpenAI están desactivados por defecto y requieren aprobación explícita antes de compartir datos minimizados y censurados."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选的 Ollama 或 OpenAI 兼容模型默认关闭，在共享最小化且脱敏的数据前需要明确批准。"
+          }
+        }
+      }
+    },
     "Preset \"%@\" is missing on %@." : {
       "localizations" : {
         "en" : {
@@ -8863,6 +9523,160 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“%@”在 %@ 上不存在。"
+          }
+        }
+      }
+    },
+    "Provider disconnected and stored keys removed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provider disconnected and stored keys removed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proveedor desconectado y claves almacenadas eliminadas."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供商已断开连接，已保存的密钥已删除。"
+          }
+        }
+      }
+    },
+    "Provider Format" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provider Format"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formato del proveedor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供商格式"
+          }
+        }
+      }
+    },
+    "PurePT Mobile Pro Required" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT Mobile Pro Required"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se requiere PurePT Mobile Pro"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要 PurePT Mobile Pro"
+          }
+        }
+      }
+    },
+    "PurePT sends requests only to this explicit endpoint and never silently substitutes another address." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT sends requests only to this explicit endpoint and never silently substitutes another address."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT envía solicitudes solo a este endpoint explícito y nunca sustituye silenciosamente otra dirección."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PurePT 仅向此明确指定的端点发送请求，绝不会静默替换为其他地址。"
+          }
+        }
+      }
+    },
+    "Remove API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar clave API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除 API 密钥"
+          }
+        }
+      }
+    },
+    "Replace API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reemplazar clave API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换 API 密钥"
+          }
+        }
+      }
+    },
+    "Save API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save API Key"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar clave API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存 API 密钥"
           }
         }
       }
@@ -43979,6 +44793,28 @@
         }
       }
     },
+    "Stored" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardada"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存"
+          }
+        }
+      }
+    },
     "Stored Keychain password will be cleared when you save." : {
       "localizations" : {
         "en" : {
@@ -44041,6 +44877,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安全保存在 macOS 钥匙串中"
+          }
+        }
+      }
+    },
+    "Stored strictly in Keychain. API keys are excluded from prompts, logs, diagnostics, and configuration sync." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored strictly in Keychain. API keys are excluded from prompts, logs, diagnostics, and configuration sync."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Almacenada estrictamente en el Llavero. Las claves API se excluyen de prompts, registros, diagnósticos y sincronización de configuración."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "严格保存在钥匙串中。API 密钥不会出现在提示词、日志、诊断信息或配置同步中。"
           }
         }
       }
@@ -45057,6 +45915,28 @@
         }
       }
     },
+    "Test Connection (Synthetic Input)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Test Connection (Synthetic Input)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probar conexión (entrada sintética)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试连接（合成输入）"
+          }
+        }
+      }
+    },
     "Test Port" : {
       "localizations" : {
         "en" : {
@@ -45119,6 +45999,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "测试入站监听端口可达性"
+          }
+        }
+      }
+    },
+    "Testing connection with synthetic input..." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Testing connection with synthetic input..."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probando conexión con entrada sintética..."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在使用合成输入测试连接..."
           }
         }
       }
@@ -76915,442 +77817,442 @@
         }
       }
     },
-    "%lld additional file(s) omitted.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld additional file(s) omitted."
+    "%lld additional file(s) omitted." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld additional file(s) omitted."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld archivo(s) adicional(es) omitido(s)."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld archivo(s) adicional(es) omitido(s)."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已省略另外 %lld 个文件。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已省略另外 %lld 个文件。"
           }
         }
       }
     },
-    "%lld additional tracker host(s) omitted.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld additional tracker host(s) omitted."
+    "%lld additional tracker host(s) omitted." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld additional tracker host(s) omitted."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld host(s) de tracker adicional(es) omitido(s)."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld host(s) de tracker adicional(es) omitido(s)."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已省略另外 %lld 个 Tracker 主机。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已省略另外 %lld 个 Tracker 主机。"
           }
         }
       }
     },
-    "%lld padding file(s)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld padding file(s)"
+    "%lld padding file(s)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld padding file(s)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld archivo(s) de relleno"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld archivo(s) de relleno"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 个填充文件"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个填充文件"
           }
         }
       }
     },
-    "Format": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Format"
+    "Format" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Format"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Formato"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formato"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "格式"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "格式"
           }
         }
       }
     },
-    "Hybrid (v1+v2)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hybrid (v1+v2)"
+    "Hybrid (v1+v2)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hybrid (v1+v2)"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Híbrido (v1+v2)"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Híbrido (v1+v2)"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "混合 (v1+v2)"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "混合 (v1+v2)"
           }
         }
       }
     },
-    "Malformed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Malformed"
+    "Malformed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Malformed"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mal formado"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mal formado"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "格式错误"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "格式错误"
           }
         }
       }
     },
-    "No files listed.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No files listed."
+    "No files listed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No files listed."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No hay archivos listados."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay archivos listados."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未列出文件。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未列出文件。"
           }
         }
       }
     },
-    "None specified": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "None specified"
+    "None specified" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None specified"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ninguno especificado"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguno especificado"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未指定"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未指定"
           }
         }
       }
     },
-    "Not specified": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not specified"
+    "Not specified" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not specified"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No especificado"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No especificado"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未指定"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未指定"
           }
         }
       }
     },
-    "Payload Size": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Payload Size"
+    "Payload Size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Payload Size"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tamaño útil"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño útil"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有效载荷大小"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有效载荷大小"
           }
         }
       }
     },
-    "Some deeply nested folders were collapsed.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some deeply nested folders were collapsed."
+    "Some deeply nested folders were collapsed." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some deeply nested folders were collapsed."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Algunas carpetas muy anidadas se contrajeron."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algunas carpetas muy anidadas se contrajeron."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部分过深的嵌套文件夹已折叠。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分过深的嵌套文件夹已折叠。"
           }
         }
       }
     },
-    "The .torrent file could not be found.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The .torrent file could not be found."
+    "The .torrent file could not be found." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The .torrent file could not be found."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo encontrar el archivo .torrent."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo encontrar el archivo .torrent."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找不到该 .torrent 文件。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到该 .torrent 文件。"
           }
         }
       }
     },
-    "This .torrent file exceeds the Quick Look limit of %@.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This .torrent file exceeds the Quick Look limit of %@."
+    "This .torrent file exceeds the Quick Look limit of %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This .torrent file exceeds the Quick Look limit of %@."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este archivo .torrent supera el límite de Vista rápida de %@."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este archivo .torrent supera el límite de Vista rápida de %@."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 .torrent 文件超过快速查看的 %@ 上限。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 .torrent 文件超过快速查看的 %@ 上限。"
           }
         }
       }
     },
-    "This .torrent file uses a missing or unsupported file layout.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This .torrent file uses a missing or unsupported file layout."
+    "This .torrent file uses a missing or unsupported file layout." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This .torrent file uses a missing or unsupported file layout."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este archivo .torrent usa un diseño de archivos faltante o no compatible."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este archivo .torrent usa un diseño de archivos faltante o no compatible."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 .torrent 文件的文件结构缺失或不受支持。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 .torrent 文件的文件结构缺失或不受支持。"
           }
         }
       }
     },
-    "Too Large": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Too Large"
+    "Too Large" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too Large"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Demasiado grande"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demasiado grande"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件过大"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件过大"
           }
         }
       }
     },
-    "Torrent Preview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Torrent Preview"
+    "Torrent Preview" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torrent Preview"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vista previa del torrent"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vista previa del torrent"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "种子预览"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "种子预览"
           }
         }
       }
     },
-    "v1": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "v1"
+    "v1" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "v1"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "v1"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "v1"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "v1"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "v1"
           }
         }
       }
     },
-    "v2": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "v2"
+    "v2" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "v2"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "v2"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "v2"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "v2"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "v2"
           }
         }
       }
     },
-    "padding": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "padding"
+    "padding" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "padding"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "relleno"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "relleno"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "填充"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填充"
           }
         }
       }
     },
-    "truncated": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "truncated"
+    "truncated" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "truncated"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "truncado"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "truncado"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已截断"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已截断"
           }
         }
       }
