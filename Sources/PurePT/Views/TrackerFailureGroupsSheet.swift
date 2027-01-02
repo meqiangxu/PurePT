@@ -421,14 +421,21 @@ struct TrackerFailureGroupsSheet: View {
           appState.fleetBridge.activeTrackerCleanupPreview = nil
         }
         Spacer()
-        let selectedCount = preview.items.filter {
-          $0.canRemoveTaskOnly && !retainedTaskIDs.contains($0.id)
-        }.count
+        let selectedTaskIDs = Set(
+          preview.items.compactMap { item -> TrackerCleanupRemovalItem.ID? in
+            guard item.canRemoveTaskOnly, !retainedTaskIDs.contains(item.id) else {
+              return nil
+            }
+            return item.id
+          }
+        )
+        let selectedCount = selectedTaskIDs.count
         Button(L10n.format("Remove %lld Task(s) Only", Int64(selectedCount))) {
           Task { @MainActor in
             await appState.executeTrackerCleanupTaskOnlyRemoval(
               preview: preview,
               retainedTaskIDs: retainedTaskIDs,
+              confirmedTaskIDs: selectedTaskIDs,
               archiveWasCancelled: false
             )
           }
