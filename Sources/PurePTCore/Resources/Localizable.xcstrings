@@ -59753,6 +59753,50 @@
         }
       }
     },
+    "Partially reverted labels on %lld torrent(s); check labels: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partially reverted labels on %lld torrent(s); check labels: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Etiquetas revertidas parcialmente en %lld torrent(s); revisa las etiquetas: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已部分还原 %lld 个种子的标签；请检查标签：%@"
+          }
+        }
+      }
+    },
+    "Partially reverted labels on %lld torrent(s); check Operation History.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partially reverted labels on %lld torrent(s); check Operation History."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Etiquetas revertidas parcialmente en %lld torrent(s); revisa el historial de operaciones."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已部分还原 %lld 个种子的标签；请检查操作历史。"
+          }
+        }
+      }
+    },
     "Reverted labels on %lld torrent(s); some items did not complete": {
       "localizations": {
         "en": {
