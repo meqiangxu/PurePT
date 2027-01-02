@@ -72558,6 +72558,402 @@
           }
         }
       }
+    },
+    "The task archive container is invalid: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The task archive container is invalid: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El contenedor del archivo de tareas no es válido: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务归档容器无效：%@"
+          }
+        }
+      }
+    },
+    "This task archive uses schema version %lld, which this version of PurePT cannot open." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task archive uses schema version %lld, which this version of PurePT cannot open."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este archivo de tareas usa la versión de esquema %lld, que esta versión de PurePT no puede abrir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此任务归档使用架构版本 %lld，当前版本的 PurePT 无法打开。"
+          }
+        }
+      }
+    },
+    "Task archive validation failed: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task archive validation failed: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La validación del archivo de tareas falló: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务归档校验失败：%@"
+          }
+        }
+      }
+    },
+    "Cannot replace the last verified task archive with an incomplete capture: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot replace the last verified task archive with an incomplete capture: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede reemplazar el último archivo de tareas verificado con una captura incompleta: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法用不完整的捕获替换上次已验证的任务归档：%@"
+          }
+        }
+      }
+    },
+    "Confirm that recovered .torrent files may contain plaintext tracker credentials." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm that recovered .torrent files may contain plaintext tracker credentials."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirma que los archivos .torrent recuperados pueden contener credenciales de rastreador en texto plano."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认恢复的 .torrent 文件可能包含明文 tracker 凭证。"
+          }
+        }
+      }
+    },
+    "Cannot recover .torrent files into a watch folder: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot recover .torrent files into a watch folder: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pueden recuperar archivos .torrent en una carpeta vigilada: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将 .torrent 文件恢复到监控文件夹：%@"
+          }
+        }
+      }
+    },
+    "A file named \"%@\" already exists in the recovery folder." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A file named \"%@\" already exists in the recovery folder."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya existe un archivo llamado \"%@\" en la carpeta de recuperación."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复文件夹中已存在名为“%@”的文件。"
+          }
+        }
+      }
+    },
+    "The chosen recovery folder is unavailable: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The chosen recovery folder is unavailable: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La carpeta de recuperación seleccionada no está disponible: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选的恢复文件夹不可用：%@"
+          }
+        }
+      }
+    },
+    "Task archive storage operation failed: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task archive storage operation failed: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La operación de almacenamiento del archivo de tareas falló: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务归档存储操作失败：%@"
+          }
+        }
+      }
+    },
+    "The source server changed before metadata capture finished. Retry the capture." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source server changed before metadata capture finished. Retry the capture."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor de origen cambió antes de finalizar la captura de metadatos. Vuelve a intentarlo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元数据捕获完成前源服务器已变更，请重试捕获。"
+          }
+        }
+      }
+    },
+    "Torrent identifier is not a canonical infohash." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Torrent identifier is not a canonical infohash."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El identificador del torrent no es un infohash canónico."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "种子标识符不是规范的 infohash。"
+          }
+        }
+      }
+    },
+    "Backend returned an empty torrent export." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend returned an empty torrent export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El backend devolvió una exportación de torrent vacía."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后端返回了空的种子导出内容。"
+          }
+        }
+      }
+    },
+    "qBittorrent denied permission to export this torrent file." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent denied permission to export this torrent file."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent denegó el permiso para exportar este archivo torrent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent 拒绝了导出此种子文件的权限。"
+          }
+        }
+      }
+    },
+    "qBittorrent could not find the original torrent file." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent could not find the original torrent file."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent no pudo encontrar el archivo torrent original."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent 未找到原始种子文件。"
+          }
+        }
+      }
+    },
+    "qBittorrent reported a conflict exporting metadata: %@" : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent reported a conflict exporting metadata: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent informó un conflicto al exportar metadatos: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent 导出元数据时报告冲突：%@"
+          }
+        }
+      }
+    },
+    "This qBittorrent version does not support torrent export." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This qBittorrent version does not support torrent export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta versión de qBittorrent no admite la exportación de torrents."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 qBittorrent 版本不支持导出种子文件。"
+          }
+        }
+      }
+    },
+    "qBittorrent torrent export failed (%@)." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent torrent export failed (%@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falló la exportación del torrent en qBittorrent (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "qBittorrent 导出种子失败（%@）。"
+          }
+        }
+      }
+    },
+    "This backend does not support direct torrent export." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This backend does not support direct torrent export."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este backend no admite la exportación directa de torrents."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此后端不支持直接导出种子文件。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
