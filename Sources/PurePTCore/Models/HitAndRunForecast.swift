@@ -512,15 +512,18 @@ public enum HitAndRunForecastPlanner {
     )
     let isPaused = torrent.status.isPaused
     let isActivelySeeding = torrent.status == .seed
+    let hasUnavailableSnapshot =
+      input.hasUnavailableSnapshot
+      || hasMissingRequiredTelemetry(torrent: torrent, evaluation: evaluation)
 
     var reasons: [HitAndRunForecastUncertaintyReason] = []
-    if input.hasUnavailableSnapshot {
+    if hasUnavailableSnapshot {
       reasons.append(.unavailableSnapshot)
     }
     if isStale {
       reasons.append(.staleTelemetry)
     }
-    if !input.hasUnavailableSnapshot {
+    if !hasUnavailableSnapshot {
       if evaluation.status == .pendingCompletion {
         reasons.append(.incompleteDownload)
       } else if isPaused {
@@ -537,7 +540,7 @@ public enum HitAndRunForecastPlanner {
     let conditionMode = evaluation.appliedRule?.conditionMode ?? .either
 
     var canProjectDuration = false
-    if !input.hasUnavailableSnapshot && evaluation.status == .protected {
+    if !hasUnavailableSnapshot && evaluation.status == .protected {
       if !hasDuration && hasRatio {
         reasons.append(.ratioOnlyTarget)
       } else if hasDuration && hasRatio {
@@ -560,7 +563,7 @@ public enum HitAndRunForecastPlanner {
 
     let projectedDate: Date?
     let bucket: HitAndRunForecastBucket
-    if canProjectDuration && isActivelySeeding && !isStale && !input.hasUnavailableSnapshot {
+    if canProjectDuration && isActivelySeeding && !isStale && !hasUnavailableSnapshot {
       let remaining = max(0, evaluation.remainingSeedSeconds)
       let candidateDate = now.addingTimeInterval(Double(remaining))
       projectedDate = candidateDate
@@ -613,6 +616,22 @@ public enum HitAndRunForecastPlanner {
       isActivelySeeding: isActivelySeeding,
       uncertaintyReasons: reasons
     )
+  }
+
+  private static func hasMissingRequiredTelemetry(
+    torrent: Torrent,
+    evaluation: HitAndRunEvaluation
+  ) -> Bool {
+    guard evaluation.status == .protected else {
+      return false
+    }
+    if evaluation.requiredSeedSeconds != nil && !torrent.telemetry.seedingTime {
+      return true
+    }
+    if evaluation.requiredRatio != nil && !torrent.telemetry.ratio {
+      return true
+    }
+    return false
   }
 
   private static func isSnapshotStale(
