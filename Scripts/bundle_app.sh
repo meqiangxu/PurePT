@@ -18,6 +18,7 @@
 #   --host-provision-profile <p>   Host app Developer ID provisioning profile
 #   --widget-provision-profile <p> Widget Developer ID provisioning profile
 #   --embed-widget-extension       Build and embed PurePTWidgetExtension.appex
+#   --embed-quicklook-extension    Build and embed Quick Look preview .appex
 #   --output <path>                Output .app path
 #   --require-appintents           Fail if appintentsmetadataprocessor missing
 #   --sparkle-framework <path>     Sparkle.framework or .xcframework path
@@ -81,6 +82,7 @@ Options:
   --host-provision-profile <p>   Host app Developer ID provisioning profile
   --widget-provision-profile <p> Widget Developer ID provisioning profile
   --embed-widget-extension       Build and embed PurePTWidgetExtension.appex
+  --embed-quicklook-extension    Build and embed Quick Look preview .appex
   --output <path>                Output .app bundle path
   --require-appintents           Fail if appintentsmetadataprocessor missing
   --sparkle-framework <path>     Sparkle.framework or .xcframework path
@@ -880,6 +882,138 @@ bundle_widget_extension() {
         -c "Add :PurePTAppGroupIdentifier string ${app_group}" \
         "${appex_plist}"
     fi
+  fi
+
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "${appex_plist}" >/dev/null
+  fi
+
+  bundle_localizations "${appex_res}"
+}
+
+compile_swiftc_quicklook_arch() {
+  local target_arch="$1"
+  local sdk_path="$2"
+  local output_bin="$3"
+
+  local jobs
+  jobs="$(resolve_swiftc_threads)"
+  local opt_flag
+  opt_flag="$(resolve_widget_swift_opt)" || return $?
+
+  local core_dir="${BUILD_DIR}/purept-core-appex-${target_arch}"
+  if [[ "${opt_flag}" == "-Onone" ]]; then
+    core_dir="${BUILD_DIR}/purept-core-appex-onone-${target_arch}"
+  fi
+  local core_lib="${core_dir}/libPurePTCore.a"
+  local core_mod="${core_dir}/PurePTCore.swiftmodule"
+  local core_fp_file="${core_dir}/.purept-core.fingerprint"
+  local expected_fp=""
+  local cached_fp=""
+  local needs_core_build=1
+  if expected_fp="$(
+    compute_widget_core_fingerprint \
+      "${target_arch}" "${sdk_path}" "${opt_flag}"
+  )"; then
+    if [[ -s "${core_lib}" && ( -s "${core_mod}" || -d "${core_mod}" ) \
+      && -f "${core_fp_file}" ]]; then
+      cached_fp="$(cat "${core_fp_file}" 2>/dev/null || true)"
+      if [[ "${cached_fp}" == "${expected_fp}" ]]; then
+        needs_core_build=0
+      fi
+    fi
+  fi
+  if [[ "${needs_core_build}" -eq 1 ]]; then
+    compile_swiftc_core_arch "${target_arch}" "${sdk_path}" 1 || return 1
+  fi
+
+  local entry_swift
+  entry_swift="${PROJECT_DIR}/Extensions/QuickLook/"
+  entry_swift+="TorrentPreviewProvider.swift"
+
+  swiftc \
+    "${opt_flag}" \
+    -num-threads "${jobs}" \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -application-extension \
+    -parse-as-library \
+    -I "${core_dir}" \
+    -framework QuickLookUI \
+    -framework UniformTypeIdentifiers \
+    -Xlinker -dead_strip \
+    -Xlinker -e \
+    -Xlinker _NSExtensionMain \
+    -module-name PurePTQuickLookExtension \
+    "${entry_swift}" \
+    "${core_lib}" \
+    -o "${output_bin}"
+}
+
+bundle_quicklook_extension() {
+  local plugins_dir="$1"
+  local arch="$2"
+  local version="$3"
+  local build_number="$4"
+
+  local appex_dir="${plugins_dir}/PurePTQuickLookExtension.appex"
+  local appex_exec="${appex_dir}/Contents/MacOS/PurePTQuickLookExtension"
+  local appex_res="${appex_dir}/Contents/Resources"
+  local appex_plist="${appex_dir}/Contents/Info.plist"
+  local template_plist="${PROJECT_DIR}/Extensions/QuickLook/Info.plist"
+  local ql_entitlements
+  ql_entitlements="${PROJECT_DIR}/Extensions/QuickLook/"
+  ql_entitlements+="PurePTQuickLook.entitlements"
+
+  if [[ ! -f "${template_plist}" ]]; then
+    err "Quick Look Info.plist template not found: ${template_plist}"
+    return 1
+  fi
+  if [[ ! -f "${ql_entitlements}" ]]; then
+    err "Quick Look entitlements not found: ${ql_entitlements}"
+    return 1
+  fi
+
+  echo "==> Building PurePTQuickLookExtension.appex [${arch}]..."
+  ensure_compatible_sdk
+  local sdk_path="${RESOLVED_SDK_PATH}"
+
+  local ql_build_dir="${BUILD_DIR}/quicklook"
+  mkdir -p "${ql_build_dir}" "$(dirname "${appex_exec}")" "${appex_res}"
+
+  if [[ "${arch}" == "universal" ]]; then
+    local arm64_bin="${ql_build_dir}/PurePTQuickLookExtension-arm64"
+    local x86_bin="${ql_build_dir}/PurePTQuickLookExtension-x86_64"
+    compile_swiftc_quicklook_arch "arm64" "${sdk_path}" "${arm64_bin}"
+    compile_swiftc_quicklook_arch "x86_64" "${sdk_path}" "${x86_bin}"
+    lipo -create "${arm64_bin}" "${x86_bin}" -output "${appex_exec}"
+  else
+    compile_swiftc_quicklook_arch "${arch}" "${sdk_path}" "${appex_exec}"
+  fi
+
+  chmod 755 "${appex_exec}"
+  sanitize_binary_rpaths "${appex_exec}" 0
+
+  awk '
+    {
+      gsub(/\$\(EXECUTABLE_NAME\)/, "PurePTQuickLookExtension")
+      gsub(/\$\(PRODUCT_MODULE_NAME\)/, "PurePTQuickLookExtension")
+      print
+    }
+  ' "${template_plist}" >"${appex_plist}"
+
+  if grep -Fq '$(' "${appex_plist}"; then
+    err "Unresolved Xcode variable in Quick Look Info.plist: ${appex_plist}"
+    rm -f "${appex_plist}"
+    return 1
+  fi
+
+  if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
+    /usr/libexec/PlistBuddy \
+      -c "Set :CFBundleShortVersionString ${version}" "${appex_plist}"
+    /usr/libexec/PlistBuddy \
+      -c "Set :CFBundleVersion ${build_number}" "${appex_plist}"
   fi
 
   if command -v plutil >/dev/null 2>&1; then
@@ -2210,9 +2344,18 @@ sign_app_bundle() {
   fi
 
   local item
+  local ql_entitlements
+  ql_entitlements="${PROJECT_DIR}/Extensions/QuickLook/"
+  ql_entitlements+="PurePTQuickLook.entitlements"
   while IFS= read -r item; do
     [[ -n "${item}" ]] || continue
-    if [[ "${item}" == *.appex && -n "${widget_entitlements}" ]]; then
+    if [[ "${item}" == *"/PurePTQuickLookExtension.appex" ]]; then
+      if [[ ! -f "${ql_entitlements}" ]]; then
+        err "Quick Look entitlements not found: ${ql_entitlements}"
+        return 1
+      fi
+      codesign_item "${item}" "${sign_identity}" "${ql_entitlements}"
+    elif [[ "${item}" == *.appex && -n "${widget_entitlements}" ]]; then
       codesign_item "${item}" "${sign_identity}" "${widget_entitlements}"
     else
       codesign_item "${item}" "${sign_identity}"
@@ -2238,6 +2381,7 @@ main() (
   local host_profile="${PUREPT_HOST_PROVISION_PROFILE:-}"
   local widget_profile="${PUREPT_WIDGET_PROVISION_PROFILE:-}"
   local embed_widget="${PUREPT_EMBED_WIDGET_EXTENSION:-0}"
+  local embed_quicklook="${PUREPT_EMBED_QUICKLOOK_EXTENSION:-0}"
   local require_appintents="${PUREPT_REQUIRE_APPINTENTS:-0}"
   local sparkle_framework="${PUREPT_SPARKLE_FRAMEWORK:-}"
   local sparkle_feed_url=""
@@ -2313,6 +2457,10 @@ main() (
         ;;
       --embed-widget-extension)
         embed_widget=1
+        shift
+        ;;
+      --embed-quicklook-extension)
+        embed_quicklook=1
         shift
         ;;
       --output)
@@ -2559,6 +2707,13 @@ main() (
     embed_provision_profile \
       "${widget_profile}" \
       "${output_app}/Contents/PlugIns/PurePTWidgetExtension.appex/Contents"
+  fi
+  if [[ "${embed_quicklook}" -eq 1 ]]; then
+    bundle_quicklook_extension \
+      "${output_app}/Contents/PlugIns" \
+      "${arch}" \
+      "${version}" \
+      "${build_number}"
   fi
   embed_provision_profile "${host_profile}" "${output_app}/Contents"
 

@@ -10,6 +10,7 @@ let package = Package(
   ],
   products: [
     .library(name: "PurePTCore", targets: ["PurePTCore"]),
+    .library(name: "PurePTFoundationModels", targets: ["PurePTFoundationModels"]),
     .library(name: "PurePTWidget", targets: ["PurePTWidget"]),
     .executable(name: "PurePT", targets: ["PurePT"]),
     .executable(name: "purept-mcp", targets: ["purept-mcp"]),
@@ -29,6 +30,11 @@ let package = Package(
       ]
     ),
     .target(
+      name: "PurePTFoundationModels",
+      dependencies: ["PurePTCore"],
+      path: "Sources/PurePTFoundationModels"
+    ),
+    .target(
       name: "PurePTWidget",
       dependencies: ["PurePTCore"],
       path: "Sources/PurePTWidget"
@@ -37,6 +43,7 @@ let package = Package(
       name: "PurePT",
       dependencies: [
         "PurePTCore",
+        "PurePTFoundationModels",
         .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
       ],
       path: "Sources/PurePT"
@@ -58,7 +65,7 @@ let package = Package(
     ),
     .testTarget(
       name: "PurePTTests",
-      dependencies: ["PurePT", "PurePTCore", "PurePTWidget"],
+      dependencies: ["PurePT", "PurePTCore", "PurePTFoundationModels", "PurePTWidget"],
       path: "Tests/PurePTTests"
     ),
     .testTarget(

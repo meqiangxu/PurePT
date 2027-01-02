@@ -54,6 +54,11 @@ public struct TorrentFileMetadata: Hashable, Sendable {
   public let trackerHosts: [String]
   /// Whether the `private` info flag is set to `1`.
   public let isPrivate: Bool
+  /// Declared `private` info flag (`true` for `1`, `false` for `0`, `nil` when missing or
+  /// unsupported).
+  public let privateFlag: Bool?
+  /// Declared BitTorrent `meta version` integer when present in the `info` dictionary.
+  public let metaVersion: Int?
   /// Raw `.torrent` file byte count.
   public let torrentFileBytes: Int64
   /// Base64-encoded raw `.torrent` file contents ready for RPC submission.
@@ -102,7 +107,9 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     hybridInfoHashV2: String? = nil,
     hasKnownFileLayout: Bool = true,
     filePathsIncludeRoot: Bool = false,
-    trackerHosts: [String] = []
+    trackerHosts: [String] = [],
+    privateFlag: Bool? = nil,
+    metaVersion: Int? = nil
   ) {
     self.sourceURL = sourceURL
     self.name = name
@@ -113,6 +120,8 @@ public struct TorrentFileMetadata: Hashable, Sendable {
     self.trackerHost = trackerHost
     self.trackerHosts = trackerHosts
     self.isPrivate = isPrivate
+    self.privateFlag = privateFlag
+    self.metaVersion = metaVersion
     self.torrentFileBytes = torrentFileBytes
     self.metainfoBase64 = metainfoBase64
     self.pieceLength = pieceLength
@@ -159,10 +168,11 @@ public enum TorrentFileParser {
     }
   }
 
-  /// Reads and parses a `.torrent` file at `url`, enforcing `maxBytes`.
+  /// Reads and parses a `.torrent` file at `url`, enforcing `maxBytes` and `maxDepth`.
   public static func parse(
     url: URL,
     maxBytes: Int = maxTorrentFileBytes,
+    maxDepth: Int = maxBencodeDepth,
     requirePayload: Bool = false
   ) throws -> TorrentFileMetadata {
     let safeMaxBytes = max(0, maxBytes)
@@ -194,7 +204,12 @@ public enum TorrentFileParser {
     }
 
     return try parse(
-      data: data, sourceURL: url, maxBytes: safeMaxBytes, requirePayload: requirePayload)
+      data: data,
+      sourceURL: url,
+      maxBytes: safeMaxBytes,
+      maxDepth: maxDepth,
+      requirePayload: requirePayload
+    )
   }
 
   /// Parses raw `.torrent` bencode data while enforcing size and nesting limits.
@@ -263,7 +278,15 @@ public enum TorrentFileParser {
       ?? nonEmptyString(info["name"]?.stringValue)
       ?? fallbackName
 
-    let isPrivate = (info["private"]?.intValue ?? 0) == 1
+    let rawPrivate = info["private"]?.intValue
+    let isPrivate = rawPrivate == 1
+    let privateFlag: Bool?
+    switch rawPrivate {
+    case 1: privateFlag = true
+    case 0: privateFlag = false
+    default: privateFlag = nil
+    }
+    let metaVersion = info["meta version"]?.intValue.flatMap { Int(exactly: $0) }
     let pieceLength = info["piece length"]?.intValue
     let pieceCount: Int
     if case .bytes(let piecesData) = info["pieces"] {
@@ -303,11 +326,12 @@ public enum TorrentFileParser {
       parsedFiles = [
         TorrentParsedFile(index: 0, pathComponents: [name], length: safeLength)
       ]
-      hasKnownFileLayout = true
+      hasKnownFileLayout = singleLength >= 0
       filePathsIncludeRoot = false
     } else if case .list(let files) = info["files"] {
       var sum: Int64 = 0
       var extracted: [TorrentParsedFile] = []
+      var hasInvalidFileLength = false
       extracted.reserveCapacity(files.count)
       for (idx, item) in files.enumerated() {
         guard case .dictionary(let fileDict) = item else {
@@ -321,7 +345,11 @@ public enum TorrentFileParser {
             path.allSatisfy({ nonEmptyString($0.stringValue).map(isValidPathComponent) == true })
           else { throw ParseError.invalidBencode }
         }
-        let safeLength = max(0, fileDict["length"]?.intValue ?? 0)
+        let rawLength = fileDict["length"]?.intValue
+        if rawLength == nil || (rawLength ?? -1) < 0 {
+          hasInvalidFileLength = true
+        }
+        let safeLength = max(0, rawLength ?? 0)
         let attr = fileDict["attr"]?.stringValue ?? ""
         let isPadding = attr.contains("p")
         sum = sum.saturatingAdding(safeLength)
@@ -337,7 +365,7 @@ public enum TorrentFileParser {
       }
       totalSize = sum
       parsedFiles = extracted
-      hasKnownFileLayout = !extracted.isEmpty
+      hasKnownFileLayout = !extracted.isEmpty && !hasInvalidFileLength
       filePathsIncludeRoot = false
     } else if info["meta version"]?.intValue == 2, let fileTreeValue = info["file tree"] {
       let v2Result = try extractV2FileTree(from: fileTreeValue, validating: requirePayload)
@@ -381,7 +409,9 @@ public enum TorrentFileParser {
       filePathsIncludeRoot: filePathsIncludeRoot,
       trackerHosts: announceCandidates.map(TrackerHitAndRunOverride.normalizeHost).filter {
         !$0.isEmpty
-      }
+      },
+      privateFlag: privateFlag,
+      metaVersion: metaVersion
     )
   }
 
