@@ -186,20 +186,92 @@ struct MobileAskPurePTSuggestion: Identifiable, Equatable, Hashable, Sendable {
   let isSingleServerOnly: Bool
 }
 
+/// Provenance describing how an Ask PurePT result card's explanation was produced.
+enum MobileAskPurePTProvenance: Equatable, Sendable {
+  /// Verified local facts only without any model-generated explanation.
+  case localFallback
+  /// Verified local facts paired with an on-device Foundation Model explanation.
+  case onDevice(modelName: String)
+  /// Verified local facts paired with an approved opt-in external provider explanation.
+  case externalProvider(providerID: String, modelName: String)
+
+  /// True when an external AI provider contributed the explanation.
+  var isExternal: Bool {
+    if case .externalProvider = self { return true }
+    return false
+  }
+
+  /// Localized short badge describing result provenance.
+  var badgeTitle: String {
+    switch self {
+    case .localFallback:
+      return L10n.string("Local Facts")
+    case .onDevice:
+      return L10n.string("On-Device")
+    case .externalProvider(let providerID, let modelName):
+      let providerLabel =
+        AskPurePTExternalProviderKind(rawValue: providerID)?.displayName ?? providerID
+      return modelName.isEmpty
+        ? providerLabel
+        : L10n.format("%@ · %@", providerLabel, modelName)
+    }
+  }
+
+  /// Localized heading shown above the explanation block.
+  var explanationHeading: String {
+    switch self {
+    case .localFallback:
+      return L10n.string("Local Summary")
+    case .onDevice:
+      return L10n.string("On-Device Summary")
+    case .externalProvider(let providerID, let modelName):
+      let providerLabel =
+        AskPurePTExternalProviderKind(rawValue: providerID)?.displayName ?? providerID
+      return L10n.format("External AI Summary (%@ · %@)", providerLabel, modelName)
+    }
+  }
+
+  /// SF Symbol corresponding to this provenance source.
+  var symbolName: String {
+    switch self {
+    case .localFallback: return "checkmark.shield"
+    case .onDevice: return "cpu"
+    case .externalProvider: return "network"
+    }
+  }
+
+  /// Maps a core session response source to UI provenance.
+  static func from(source: AskPurePTResponseSource) -> MobileAskPurePTProvenance {
+    switch source {
+    case .fallbackStructured:
+      return .localFallback
+    case .localModel(let modelName):
+      return .onDevice(modelName: modelName)
+    case .externalProvider(let providerID, let modelName):
+      return .externalProvider(providerID: providerID, modelName: modelName)
+    }
+  }
+}
+
 /// Read-only Ask PurePT result card displaying scope, units, time, and evidence quality.
 struct MobileAskPurePTResultCard: Identifiable, Equatable, Sendable {
   let id: UUID
   let kind: MobileAskPurePTCardKind
   let title: String
-  let summary: String
+  var summary: String
   let serverScopeLabel: String
   let unitsLabel: String
-  let observedAt: Date
-  let evidenceQuality: MobileAskPurePTEvidenceQuality
-  let limitationNote: String?
-  let facts: [AskPurePTFactItem]
-  let explanation: String?
-  let reviewAction: MobileAskPurePTCardAction?
+  var observedAt: Date
+  var evidenceQuality: MobileAskPurePTEvidenceQuality
+  var limitationNote: String?
+  var facts: [AskPurePTFactItem]
+  var explanation: String?
+  var provenance: MobileAskPurePTProvenance = .localFallback
+  var externalShareRequest: AskPurePTQueryRequest?
+  var externalShareQuestion: String?
+  var externalShareFollowUps: [String] = []
+  var externalProviderNote: String?
+  var reviewAction: MobileAskPurePTCardAction?
   let followUpSuggestions: [MobileAskPurePTSuggestion]
   let isReadOnly: Bool
   var isInvalidated: Bool
@@ -224,7 +296,11 @@ struct MobileAskPurePTResultCard: Identifiable, Equatable, Sendable {
       L10n.format("Units: %@", unitsLabel),
       L10n.format("Observed: %@", formattedObservedAt),
       L10n.format("Evidence: %@", evidenceQuality.title),
+      L10n.format("Source: %@", provenance.badgeTitle),
     ]
+    if let externalProviderNote, !externalProviderNote.isEmpty {
+      parts.append(externalProviderNote)
+    }
     if let limitationNote, !limitationNote.isEmpty {
       parts.append(limitationNote)
     }
@@ -272,18 +348,55 @@ final class MobileAskPurePTController {
   private(set) var actionErrorMessage: String?
   /// True when the user currently holds verified Mobile Pro access via StoreKit.
   private(set) var hasProAccess: Bool
+  /// Pending minimized external share awaiting explicit user approval.
+  private(set) var pendingExternalShare: AskPurePTPendingExternalShare?
+  /// Identifier of the card linked to `pendingExternalShare`.
+  private(set) var pendingExternalShareCardID: UUID?
+  /// True while preparing a redacted external share preview.
+  private(set) var isPreparingExternalShare: Bool = false
+  /// True while transmitting a user-approved external share request.
+  private(set) var isSendingExternalShare: Bool = false
+  /// Redacted error banner shown when an external share fails while preserving local results.
+  private(set) var externalShareErrorMessage: String?
 
   private let store: PurePTStore
   private let backendFactory: @Sendable (ServerProfile) -> any TorrentBackend
   private let model: any AskPurePTLocalModelProtocol
+  private let externalConfigStore: AskPurePTExternalProviderConfigStore
+  private let externalCredentialStore: AskPurePTExternalProviderCredentialStore
+  private let externalHTTPTransport: any AskPurePTExternalHTTPTransport
+  private let externalSharingGate: ExternalSharingGate
   private let nowProvider: @Sendable () -> Date
   private let references = AskPurePTReferenceRegistry()
   private var session: AskPurePTLocalSession?
+  private var externalCoordinator: AskPurePTExternalProviderCoordinator?
+  private var externalCoordinatorScope: AskPurePTConversationScope?
   private var activeRequestID: UInt64 = 0
   private var activeTask: Task<Void, Never>?
+  private var activeExternalRequestID: UInt64 = 0
+  private var activeExternalTask: Task<Void, Never>?
   private var cachedScopeServerIDs: Set<UUID> = []
   private var cachedConnectionFingerprint: String = ""
   private var cachedTaskTargetByRef: [String: ScopedTorrentID] = [:]
+
+  /// Thread-safe gate allowing dynamic rechecks of Pro access and opt-in status.
+  private final class ExternalSharingGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hasProAccess: Bool
+
+    init(hasProAccess: Bool) {
+      self.hasProAccess = hasProAccess
+    }
+
+    func setProAccess(_ value: Bool) {
+      lock.withLock { hasProAccess = value }
+    }
+
+    func isAllowed(configStore: AskPurePTExternalProviderConfigStore) -> Bool {
+      let proUnlocked = lock.withLock { hasProAccess }
+      return proUnlocked && configStore.loadConfiguration().isEnabled
+    }
+  }
 
   /// Creates a local Ask PurePT controller gated strictly by StoreKit Mobile Pro access.
   init(
@@ -291,16 +404,47 @@ final class MobileAskPurePTController {
     backendFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend,
     hasProAccess: Bool,
     model: any AskPurePTLocalModelProtocol = AppleFoundationModelsAdapterFactory.makeDefault(),
+    externalConfigStore: AskPurePTExternalProviderConfigStore =
+      AskPurePTExternalProviderConfigStore(),
+    externalCredentialStore: AskPurePTExternalProviderCredentialStore =
+      AskPurePTExternalProviderCredentialStore(),
+    externalHTTPTransport: any AskPurePTExternalHTTPTransport = URLSessionExternalHTTPTransport(),
     nowProvider: @escaping @Sendable () -> Date = Date.init
   ) {
     self.store = store
     self.backendFactory = backendFactory
     self.hasProAccess = hasProAccess
     self.model = model
+    self.externalConfigStore = externalConfigStore
+    self.externalCredentialStore = externalCredentialStore
+    self.externalHTTPTransport = externalHTTPTransport
+    self.externalSharingGate = ExternalSharingGate(hasProAccess: hasProAccess)
     self.nowProvider = nowProvider
     self.modelAvailability = model.availability
     self.activeScopeLabel = L10n.string("No Server")
     updateFallbackNoticeForAvailability()
+  }
+
+  /// True when Pro is unlocked and an opt-in external provider is enabled with a valid target.
+  var isExternalProviderConfigured: Bool {
+    guard hasProAccess else { return false }
+    let config = externalConfigStore.loadConfiguration()
+    guard config.isEnabled else { return false }
+    guard (try? config.destination()) != nil else { return false }
+    return (try? config.validatedModelName()) != nil
+  }
+
+  /// Returns true when the given card can initiate a user-approved external provider review.
+  func canRequestExternalSummary(for card: MobileAskPurePTResultCard) -> Bool {
+    guard isExternalProviderConfigured,
+      !card.isInvalidated,
+      !card.provenance.isExternal,
+      card.externalShareRequest != nil,
+      card.externalShareQuestion != nil
+    else {
+      return false
+    }
+    return true
   }
 
   /// True when the on-device model is unavailable and standard search fallback is active.
@@ -312,9 +456,13 @@ final class MobileAskPurePTController {
   func handleEntitlementChange(hasProAccess: Bool) {
     let wasUnlocked = self.hasProAccess
     self.hasProAccess = hasProAccess
+    externalSharingGate.setProAccess(hasProAccess)
     if wasUnlocked && !hasProAccess {
       cancelInFlight()
+      clearPendingExternalShareState()
       session = nil
+      externalCoordinator = nil
+      externalCoordinatorScope = nil
       invalidateResults(
         reason: L10n.string(
           "Ask PurePT results were cleared because PurePT Mobile Pro access was revoked."
@@ -323,6 +471,7 @@ final class MobileAskPurePTController {
       isPresented = false
       inputText = ""
       actionErrorMessage = nil
+      externalShareErrorMessage = nil
     }
   }
 
@@ -369,7 +518,11 @@ final class MobileAskPurePTController {
 
     guard scopeChanged else { return }
     cancelInFlight()
+    clearPendingExternalShareState()
     session = nil
+    externalCoordinator = nil
+    externalCoordinatorScope = nil
+    externalShareErrorMessage = nil
     cachedTaskTargetByRef.removeAll()
     if !cards.isEmpty {
       invalidateResults(
@@ -382,6 +535,7 @@ final class MobileAskPurePTController {
 
   /// Marks all displayed result cards as invalidated and clears follow-up state.
   func invalidateResults(reason: String) {
+    clearPendingExternalShareState()
     invalidationNotice = reason
     cachedTaskTargetByRef.removeAll()
     for index in cards.indices {
@@ -412,10 +566,12 @@ final class MobileAskPurePTController {
   /// Clears all cards, conversation turns, and invalidation banners.
   func clearSession() {
     cancelInFlight()
+    clearPendingExternalShareState()
     cards.removeAll()
     conversationTurns.removeAll()
     invalidationNotice = nil
     actionErrorMessage = nil
+    externalShareErrorMessage = nil
     cachedTaskTargetByRef.removeAll()
     inputText = ""
     if let session {
@@ -613,10 +769,24 @@ final class MobileAskPurePTController {
       await activeSession.setLocalModelEnabled(self.modelAvailability.isAvailable)
       let locale = L10n.currentLocale
       let response = await activeSession.ask(trimmed, locale: locale)
+      let followUpContext = await activeSession.currentFollowUpContext()
+      let currentScope = currentConversationScope()
       guard self.activeRequestID == requestID, !Task.isCancelled, self.hasProAccess else {
         return
       }
-      let card = await self.buildCard(from: response, question: trimmed)
+      let shareContext =
+        (followUpContext?.scope.matches(currentScope) == true
+          && response.authoritativeResult != nil
+          && response.source != .fallbackStructured(reason: .cancelled)
+          && response.unsupportedReason == nil
+          && response.clarificationPrompt == nil)
+        ? followUpContext
+        : nil
+      let card = await self.buildCard(
+        from: response,
+        question: trimmed,
+        shareContext: shareContext
+      )
       // Re-check after awaiting `references.resolveTask(...)` so revocation, scope changes,
       // clearSession(), or newer requests cannot be overwritten by a stale card.
       guard self.activeRequestID == requestID, !Task.isCancelled, self.hasProAccess else {
@@ -662,6 +832,275 @@ final class MobileAskPurePTController {
     activeTask?.cancel()
     activeTask = nil
     isRunning = false
+  }
+
+  /// Prepares a minimized, redacted preview for explicit user approval without network calls.
+  func prepareExternalShare(for cardID: UUID) async {
+    guard !isSendingExternalShare else { return }
+    guard hasProAccess else {
+      externalShareErrorMessage = L10n.string(
+        "External AI provider summaries require PurePT Mobile Pro."
+      )
+      return
+    }
+    guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+    let card = cards[cardIndex]
+    guard !card.isInvalidated,
+      let request = card.externalShareRequest,
+      let question = card.externalShareQuestion
+    else {
+      return
+    }
+
+    let configuration = externalConfigStore.loadConfiguration()
+    guard configuration.isEnabled else {
+      let message = L10n.string("Opt-in external provider is disabled in Settings.")
+      externalShareErrorMessage = message
+      updateExternalNote(message, for: cardID)
+      return
+    }
+
+    clearPendingExternalShareState()
+    externalShareErrorMessage = nil
+    activeExternalRequestID &+= 1
+    let requestID = activeExternalRequestID
+    isPreparingExternalShare = true
+    let followUps = card.externalShareFollowUps
+    let scope = currentConversationScope()
+    let locale = L10n.currentLocale
+    let coordinator = ensureExternalCoordinator(for: scope)
+
+    let task = Task { [weak self] in
+      guard let self else { return }
+      do {
+        let pending = try await coordinator.prepareExternalShare(
+          request: request,
+          question: question,
+          followUps: followUps,
+          scope: scope,
+          configuration: configuration,
+          locale: locale
+        )
+        guard self.activeExternalRequestID == requestID, !Task.isCancelled, self.hasProAccess
+        else {
+          return
+        }
+        guard self.cards.contains(where: { $0.id == cardID && !$0.isInvalidated }) else {
+          self.isPreparingExternalShare = false
+          return
+        }
+        self.pendingExternalShare = pending
+        self.pendingExternalShareCardID = cardID
+        self.isPreparingExternalShare = false
+      } catch {
+        guard self.activeExternalRequestID == requestID, !Task.isCancelled, self.hasProAccess
+        else {
+          return
+        }
+        let message = AskPurePTTextSanitizer.sanitizeLogText(error.localizedDescription)
+        let notice = L10n.format(
+          "Could not prepare external preview (%@). Local results were preserved.",
+          message
+        )
+        self.externalShareErrorMessage = notice
+        self.updateExternalNote(notice, for: cardID)
+        self.isPreparingExternalShare = false
+      }
+    }
+    activeExternalTask = task
+    await task.value
+  }
+
+  /// Sends the currently previewed payload after explicit approval and updates card provenance.
+  func approvePendingExternalShare() async {
+    guard !isSendingExternalShare else { return }
+    guard hasProAccess,
+      let pending = pendingExternalShare,
+      let cardID = pendingExternalShareCardID
+    else {
+      clearPendingExternalShareState()
+      return
+    }
+    guard cards.contains(where: { $0.id == cardID && !$0.isInvalidated }) else {
+      clearPendingExternalShareState()
+      return
+    }
+
+    let currentConfiguration = externalConfigStore.loadConfiguration()
+    let coordinator = ensureExternalCoordinator(for: pending.scope)
+    activeExternalRequestID &+= 1
+    let requestID = activeExternalRequestID
+    isSendingExternalShare = true
+    externalShareErrorMessage = nil
+    let locale = L10n.currentLocale
+
+    let task = Task { [weak self] in
+      guard let self else { return }
+      let outcome = await coordinator.approveAndSend(
+        pending: pending,
+        currentConfiguration: currentConfiguration,
+        locale: locale
+      )
+      guard self.activeExternalRequestID == requestID, !Task.isCancelled, self.hasProAccess
+      else {
+        return
+      }
+      switch outcome {
+      case .succeeded(let response):
+        let trimmedExplanation =
+          response.generatedExplanation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedExplanation.isEmpty else {
+          self.clearPendingExternalShareState()
+          let notice = L10n.string(
+            "External AI returned an empty summary. Local results were preserved."
+          )
+          self.externalShareErrorMessage = notice
+          self.updateExternalNote(notice, for: cardID)
+          return
+        }
+        guard let card = self.cards.first(where: { $0.id == cardID && !$0.isInvalidated }) else {
+          self.clearPendingExternalShareState()
+          return
+        }
+        let updatedQuestion = card.externalShareQuestion ?? ""
+        let updatedAction = await self.makeReviewAction(
+          for: card.kind,
+          response: response,
+          question: updatedQuestion
+        )
+        guard self.activeExternalRequestID == requestID, !Task.isCancelled, self.hasProAccess
+        else {
+          return
+        }
+        self.clearPendingExternalShareState()
+        self.applyExternalResponse(
+          response,
+          explanation: trimmedExplanation,
+          reviewAction: updatedAction,
+          to: cardID
+        )
+      case .declined:
+        self.clearPendingExternalShareState()
+      case .failed(let error, _):
+        self.clearPendingExternalShareState()
+        let reason = AskPurePTTextSanitizer.sanitizeLogText(error.localizedDescription)
+        let notice = L10n.format(
+          "External AI request failed (%@). Local results were preserved.",
+          reason
+        )
+        self.externalShareErrorMessage = notice
+        self.updateExternalNote(notice, for: cardID)
+      }
+    }
+    activeExternalTask = task
+    await task.value
+  }
+
+  /// Declines the pending external share and keeps local results with zero network requests.
+  func declinePendingExternalShare() {
+    let pending = pendingExternalShare
+    clearPendingExternalShareState()
+    externalShareErrorMessage = nil
+    if let pending, let coordinator = externalCoordinator {
+      Task {
+        _ = await coordinator.declineShare(pending: pending)
+      }
+    }
+  }
+
+  private func clearPendingExternalShareState() {
+    activeExternalRequestID &+= 1
+    activeExternalTask?.cancel()
+    activeExternalTask = nil
+    pendingExternalShare = nil
+    pendingExternalShareCardID = nil
+    isPreparingExternalShare = false
+    isSendingExternalShare = false
+  }
+
+  private func applyExternalResponse(
+    _ response: AskPurePTSessionResponse,
+    explanation: String,
+    reviewAction: MobileAskPurePTCardAction,
+    to cardID: UUID
+  ) {
+    let provenance = MobileAskPurePTProvenance.from(source: response.source)
+    let evidence = MobileAskPurePTEvidenceQuality.from(coverage: response.coverage)
+    if let index = cards.firstIndex(where: { $0.id == cardID }) {
+      let kind = cards[index].kind
+      let summary = makeSummaryText(for: kind, response: response)
+      let limitation = makeLimitationNote(for: kind, response: response)
+      cards[index].summary = summary
+      cards[index].observedAt = response.observedAt ?? cards[index].observedAt
+      cards[index].evidenceQuality = evidence
+      cards[index].limitationNote = limitation
+      cards[index].facts = response.authoritativeFacts
+      cards[index].explanation = explanation
+      cards[index].provenance = provenance
+      cards[index].reviewAction = reviewAction
+      cards[index].externalProviderNote = nil
+    }
+    if let turnIndex = conversationTurns.firstIndex(where: { $0.card.id == cardID }) {
+      let kind = conversationTurns[turnIndex].card.kind
+      let summary = makeSummaryText(for: kind, response: response)
+      let limitation = makeLimitationNote(for: kind, response: response)
+      conversationTurns[turnIndex].card.summary = summary
+      conversationTurns[turnIndex].card.observedAt =
+        response.observedAt ?? conversationTurns[turnIndex].card.observedAt
+      conversationTurns[turnIndex].card.evidenceQuality = evidence
+      conversationTurns[turnIndex].card.limitationNote = limitation
+      conversationTurns[turnIndex].card.facts = response.authoritativeFacts
+      conversationTurns[turnIndex].card.explanation = explanation
+      conversationTurns[turnIndex].card.provenance = provenance
+      conversationTurns[turnIndex].card.reviewAction = reviewAction
+      conversationTurns[turnIndex].card.externalProviderNote = nil
+    }
+  }
+
+  private func updateExternalNote(_ note: String, for cardID: UUID) {
+    if let index = cards.firstIndex(where: { $0.id == cardID }) {
+      cards[index].externalProviderNote = note
+    }
+    if let turnIndex = conversationTurns.firstIndex(where: { $0.card.id == cardID }) {
+      conversationTurns[turnIndex].card.externalProviderNote = note
+    }
+  }
+
+  private func ensureExternalCoordinator(
+    for scope: AskPurePTConversationScope
+  ) -> AskPurePTExternalProviderCoordinator {
+    if let externalCoordinator, externalCoordinatorScope?.matches(scope) == true {
+      return externalCoordinator
+    }
+    let queryService = AskPurePTQueryService(
+      store: store,
+      backendFactory: backendFactory,
+      authorizedServerIDs: scope.authorizedServerIDs,
+      nowProvider: nowProvider
+    )
+    let configStore = externalConfigStore
+    let gate = externalSharingGate
+    let authPolicy = AskPurePTAuthorizationPolicy(
+      approvedServerIDs: { scope.authorizedServerIDs },
+      externalSharingAllowed: { gate.isAllowed(configStore: configStore) }
+    )
+    let dispatcher = AskPurePTGuardedDispatcher(
+      queryService: queryService,
+      store: store,
+      authorization: authPolicy,
+      references: references,
+      nowProvider: nowProvider
+    )
+    let coordinator = AskPurePTExternalProviderCoordinator(
+      dispatcher: dispatcher,
+      credentialStore: externalCredentialStore,
+      configStore: externalConfigStore,
+      httpTransport: externalHTTPTransport,
+      nowProvider: nowProvider
+    )
+    externalCoordinator = coordinator
+    externalCoordinatorScope = scope
+    return coordinator
   }
 
   // MARK: - Private Helpers
@@ -759,7 +1198,8 @@ final class MobileAskPurePTController {
 
   private func buildCard(
     from response: AskPurePTSessionResponse,
-    question: String
+    question: String,
+    shareContext: AskPurePTFollowUpContext? = nil
   ) async -> MobileAskPurePTResultCard {
     let observedAt = response.observedAt ?? nowProvider()
     let evidence = MobileAskPurePTEvidenceQuality.from(coverage: response.coverage)
@@ -829,6 +1269,11 @@ final class MobileAskPurePTController {
       limitationNote: limitation,
       facts: response.authoritativeFacts,
       explanation: response.generatedExplanation,
+      provenance: MobileAskPurePTProvenance.from(source: response.source),
+      externalShareRequest: shareContext?.previousRequest,
+      externalShareQuestion: shareContext?.previousQuestion,
+      externalShareFollowUps: [],
+      externalProviderNote: nil,
       reviewAction: action,
       followUpSuggestions: followUpSuggestions(for: kind),
       isReadOnly: true,

@@ -220,15 +220,21 @@ public enum ServerEndpointSetupHelper: Sendable {
     }
 
     let suggestedEngine = suggestEngine(path: rawPath, port: port)
-    let hasExplicitPath = !rawPath.isEmpty || (rawQuery != nil && !(rawQuery?.isEmpty ?? true))
+    let hasQuery = rawQuery.map { !$0.isEmpty } ?? false
+    let hasExplicitPath = !rawPath.isEmpty || hasQuery
     let effectivePath: String
     if rawPath.isEmpty {
-      effectivePath = suggestedEngine?.defaultRPCPath ?? "/"
+      effectivePath = suggestedEngine?.defaultRPCPath ?? (hasQuery ? "" : "/")
     } else {
       effectivePath = rawPath
     }
 
-    var combinedPath = effectivePath.hasPrefix("/") ? effectivePath : "/\(effectivePath)"
+    var combinedPath: String
+    if effectivePath.isEmpty {
+      combinedPath = ""
+    } else {
+      combinedPath = effectivePath.hasPrefix("/") ? effectivePath : "/\(effectivePath)"
+    }
     if let rawQuery, !rawQuery.isEmpty {
       combinedPath += "?\(rawQuery)"
     }

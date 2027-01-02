@@ -41,6 +41,41 @@ struct MobileAskPurePTView: View {
     .onAppear {
       controller.refreshModelAvailability()
     }
+    .sheet(
+      isPresented: externalReviewSheetBinding,
+      onDismiss: {
+        if controller.pendingExternalShare != nil {
+          controller.declinePendingExternalShare()
+        }
+      },
+      content: {
+        if let pending = controller.pendingExternalShare {
+          MobileExternalShareReviewSheet(
+            pending: pending,
+            isSending: controller.isSendingExternalShare,
+            onApprove: {
+              Task {
+                await controller.approvePendingExternalShare()
+              }
+            },
+            onDecline: {
+              controller.declinePendingExternalShare()
+            }
+          )
+        }
+      }
+    )
+  }
+
+  private var externalReviewSheetBinding: Binding<Bool> {
+    Binding(
+      get: { controller.pendingExternalShare != nil },
+      set: { isPresented in
+        if !isPresented && controller.pendingExternalShare != nil {
+          controller.declinePendingExternalShare()
+        }
+      }
+    )
   }
 
   private var unlockedContent: some View {
@@ -56,6 +91,9 @@ struct MobileAskPurePTView: View {
           }
           if let actionError = controller.actionErrorMessage {
             invalidationBanner(notice: actionError)
+          }
+          if let externalError = controller.externalShareErrorMessage {
+            invalidationBanner(notice: externalError)
           }
           suggestedQuestionsSection
           if controller.isRunning {
@@ -74,6 +112,9 @@ struct MobileAskPurePTView: View {
             ForEach(controller.cards) { card in
               MobileAskPurePTResultCardView(
                 card: card,
+                canRequestExternalSummary: controller.canRequestExternalSummary(for: card),
+                isExternalRequestBusy:
+                  controller.isPreparingExternalShare || controller.isSendingExternalShare,
                 onTapAction: {
                   if let action = controller.resolveAction(for: card) {
                     onPerformAction(action)
@@ -82,6 +123,11 @@ struct MobileAskPurePTView: View {
                 onTapFollowUp: { suggestion in
                   Task {
                     await controller.submitSuggestion(suggestion)
+                  }
+                },
+                onTapRequestExternalSummary: {
+                  Task {
+                    await controller.prepareExternalShare(for: card.id)
                   }
                 }
               )
@@ -301,8 +347,11 @@ struct MobileAskPurePTResultCardView: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   let card: MobileAskPurePTResultCard
+  var canRequestExternalSummary: Bool = false
+  var isExternalRequestBusy: Bool = false
   let onTapAction: () -> Void
   let onTapFollowUp: (MobileAskPurePTSuggestion) -> Void
+  var onTapRequestExternalSummary: (() -> Void)?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -320,13 +369,28 @@ struct MobileAskPurePTResultCardView: View {
 
       if let explanation = card.explanation, !explanation.isEmpty {
         VStack(alignment: .leading, spacing: 2) {
-          Text(L10n.string("On-Device Summary"))
+          Label(card.provenance.explanationHeading, systemImage: card.provenance.symbolName)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(
+              card.provenance.isExternal
+                ? MobileTheme.infoForeground.color(for: colorScheme)
+                : .secondary
+            )
           Text(explanation)
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+
+      if let externalNote = card.externalProviderNote, !externalNote.isEmpty {
+        Label {
+          Text(externalNote)
+            .font(.caption2)
+            .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+          Image(systemName: "exclamationmark.triangle")
+            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
         }
       }
 
@@ -350,6 +414,34 @@ struct MobileAskPurePTResultCardView: View {
           Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
             .foregroundStyle(MobileTheme.dangerForeground.color(for: colorScheme))
         }
+      }
+
+      if canRequestExternalSummary, let onTapRequestExternalSummary, !card.isInvalidated {
+        Button {
+          onTapRequestExternalSummary()
+        } label: {
+          if isExternalRequestBusy {
+            HStack(spacing: 6) {
+              ProgressView()
+                .controlSize(.small)
+              Text(L10n.string("Preparing Preview…"))
+            }
+            .font(.caption.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .center)
+          } else {
+            Label(
+              L10n.string("Review & Share with External AI…"),
+              systemImage: "network"
+            )
+            .font(.caption.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .center)
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isExternalRequestBusy)
+        .accessibilityHint(
+          L10n.string("Prepares a redacted payload preview for explicit approval before sending.")
+        )
       }
 
       if let action = card.reviewAction, !card.isInvalidated {
@@ -418,6 +510,11 @@ struct MobileAskPurePTResultCardView: View {
         label: L10n.string("Observed"),
         value: card.formattedObservedAt,
         systemImage: "clock"
+      )
+      metadataRow(
+        label: L10n.string("Source"),
+        value: card.provenance.badgeTitle,
+        systemImage: card.provenance.symbolName
       )
     }
     .font(.caption2)
