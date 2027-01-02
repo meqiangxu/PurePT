@@ -281,10 +281,18 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     }
 
     let trimmedPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedPath.isEmpty || trimmedPath == "/"
-      || trimmedPath == previousEngine.defaultRPCPath
-    {
-      basePath = newEngine.defaultRPCPath
+    let pathPart: String
+    let querySuffix: String
+    if let queryIndex = trimmedPath.firstIndex(of: "?") {
+      pathPart = String(trimmedPath[..<queryIndex])
+      let rawQuery = trimmedPath[trimmedPath.index(after: queryIndex)...]
+      querySuffix = rawQuery.isEmpty ? "" : "?\(rawQuery)"
+    } else {
+      pathPart = trimmedPath
+      querySuffix = ""
+    }
+    if pathPart.isEmpty || pathPart == "/" || pathPart == previousEngine.defaultRPCPath {
+      basePath = newEngine.defaultRPCPath + querySuffix
     }
   }
 
