@@ -23,15 +23,37 @@ private actor AskPurePTSnapshotCachingBackend: TorrentBackend {
   nonisolated var capabilities: BackendCapabilities { wrapped.capabilities }
 
   private let wrapped: any TorrentBackend
+  private let currentTurnProvider: @Sendable () -> UInt64
   private var profile: ServerProfile
+  private var cachedTurnGeneration: UInt64?
   private var cachedSession: Result<SessionConfig, any Error>?
   private var cachedStats: Result<SessionStats, any Error>?
   private var cachedAllTorrents: Result<[Torrent], any Error>?
 
-  init(profile: ServerProfile, wrapped: any TorrentBackend) {
+  init(
+    profile: ServerProfile,
+    wrapped: any TorrentBackend,
+    currentTurnProvider: @escaping @Sendable () -> UInt64
+  ) {
     self.profile = profile
     self.wrapped = wrapped
     self.engineKind = wrapped.engineKind
+    self.currentTurnProvider = currentTurnProvider
+  }
+
+  private func syncTurnCache() -> UInt64 {
+    let current = currentTurnProvider()
+    if cachedTurnGeneration != current {
+      cachedTurnGeneration = current
+      cachedSession = nil
+      cachedStats = nil
+      cachedAllTorrents = nil
+    }
+    return current
+  }
+
+  private func isCurrentTurn(_ turn: UInt64) -> Bool {
+    currentTurnProvider() == turn
   }
 
   var currentProfile: ServerProfile {
@@ -61,25 +83,39 @@ private actor AskPurePTSnapshotCachingBackend: TorrentBackend {
   }
 
   func getSession() async throws -> SessionConfig {
+    let requestTurn = syncTurnCache()
     if let cachedSession { return try cachedSession.get() }
     do {
       let value = try await wrapped.getSession()
-      cachedSession = .success(value)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedSession = .success(value)
+      }
       return value
     } catch {
-      cachedSession = .failure(error)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedSession = .failure(error)
+      }
       throw error
     }
   }
 
   func getSession(timeout: TimeInterval) async throws -> SessionConfig {
+    let requestTurn = syncTurnCache()
     if let cachedSession { return try cachedSession.get() }
     do {
       let value = try await wrapped.getSession(timeout: timeout)
-      cachedSession = .success(value)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedSession = .success(value)
+      }
       return value
     } catch {
-      cachedSession = .failure(error)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedSession = .failure(error)
+      }
       throw error
     }
   }
@@ -97,25 +133,39 @@ private actor AskPurePTSnapshotCachingBackend: TorrentBackend {
   }
 
   func getSessionStats() async throws -> SessionStats {
+    let requestTurn = syncTurnCache()
     if let cachedStats { return try cachedStats.get() }
     do {
       let value = try await wrapped.getSessionStats()
-      cachedStats = .success(value)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedStats = .success(value)
+      }
       return value
     } catch {
-      cachedStats = .failure(error)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedStats = .failure(error)
+      }
       throw error
     }
   }
 
   func getSessionStats(timeout: TimeInterval) async throws -> SessionStats {
+    let requestTurn = syncTurnCache()
     if let cachedStats { return try cachedStats.get() }
     do {
       let value = try await wrapped.getSessionStats(timeout: timeout)
-      cachedStats = .success(value)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedStats = .success(value)
+      }
       return value
     } catch {
-      cachedStats = .failure(error)
+      if isCurrentTurn(requestTurn) {
+        cachedTurnGeneration = requestTurn
+        cachedStats = .failure(error)
+      }
       throw error
     }
   }
@@ -148,6 +198,7 @@ private actor AskPurePTSnapshotCachingBackend: TorrentBackend {
     includePieces: Bool
   ) async throws -> [Torrent] {
     if ids == nil && !includeFiles && !includePeers && !includePieces {
+      let requestTurn = syncTurnCache()
       if let cachedAllTorrents { return try cachedAllTorrents.get() }
       do {
         let value = try await wrapped.getTorrents(
@@ -157,10 +208,16 @@ private actor AskPurePTSnapshotCachingBackend: TorrentBackend {
           includePeers: false,
           includePieces: false
         )
-        cachedAllTorrents = .success(value)
+        if isCurrentTurn(requestTurn) {
+          cachedTurnGeneration = requestTurn
+          cachedAllTorrents = .success(value)
+        }
         return value
       } catch {
-        cachedAllTorrents = .failure(error)
+        if isCurrentTurn(requestTurn) {
+          cachedTurnGeneration = requestTurn
+          cachedAllTorrents = .failure(error)
+        }
         throw error
       }
     }
@@ -309,32 +366,30 @@ private actor AskPurePTSnapshotCachingBackend: TorrentBackend {
   }
 }
 
-/// Manages one session-scoped backend cache so a turn performs at most one read per server.
+/// Tracks the active turn generation so cached backend snapshots expire between turns.
 private final class AskPurePTPerTurnBackendPool: @unchecked Sendable {
   private let lock = NSLock()
   private let baseFactory: @Sendable (ServerProfile) -> any TorrentBackend
-  private var cachedByProfileID: [UUID: AskPurePTSnapshotCachingBackend] = [:]
+  private var turnGeneration: UInt64 = 0
 
   init(baseFactory: @escaping @Sendable (ServerProfile) -> any TorrentBackend) {
     self.baseFactory = baseFactory
   }
 
   func backend(for profile: ServerProfile) -> any TorrentBackend {
-    lock.withLock {
-      if let existing = cachedByProfileID[profile.id] {
-        return existing
-      }
-      let wrapped = AskPurePTSnapshotCachingBackend(
-        profile: profile,
-        wrapped: baseFactory(profile)
-      )
-      cachedByProfileID[profile.id] = wrapped
-      return wrapped
-    }
+    AskPurePTSnapshotCachingBackend(
+      profile: profile,
+      wrapped: baseFactory(profile),
+      currentTurnProvider: { self.currentTurn() }
+    )
   }
 
   func reset() {
-    lock.withLock { cachedByProfileID.removeAll() }
+    lock.withLock { turnGeneration &+= 1 }
+  }
+
+  private func currentTurn() -> UInt64 {
+    lock.withLock { turnGeneration }
   }
 }
 
