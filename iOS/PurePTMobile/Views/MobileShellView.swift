@@ -603,6 +603,9 @@ struct MobileShellView: View {
           systemImage: "sparkles"
         )
       }
+      .disabled(
+        model.isSideBySideAskBlocked(layoutMode: askLayoutMode, owner: inspectorOwner)
+      )
       Divider()
       Button {
         handleAddServerTap()
@@ -626,15 +629,11 @@ struct MobileShellView: View {
   }
 
   private func openAskPurePTEntry() {
-    if model.hasProAccess {
-      if askLayoutMode == .sideBySide {
-        closeInspectedTask(in: layoutMode)
-      }
-      navigation.selectSection(.transfers)
-      model.askController.isPresented = true
-    } else {
-      navigation.presentProUpgrade()
-    }
+    model.openAskPurePT(
+      askLayoutMode: askLayoutMode,
+      navigation: navigation,
+      owner: inspectorOwner
+    )
   }
 
   private func handleAskPurePTAction(_ action: MobileAskPurePTCardAction) {
@@ -798,6 +797,9 @@ struct MobileShellView: View {
           systemImage: "sparkles"
         )
       }
+      .disabled(
+        model.isSideBySideAskBlocked(layoutMode: askLayoutMode, owner: inspectorOwner)
+      )
       if model.hasProAccess {
         NavigationLink {
           ExternalAIProviderSettingsView(
