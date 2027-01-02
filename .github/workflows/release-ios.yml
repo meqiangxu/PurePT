@@ -367,6 +367,8 @@ jobs:
 
           host_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${host_profile_plist}")"
           share_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${share_profile_plist}")"
+          host_profile_name="$(/usr/libexec/PlistBuddy -c 'Print :Name' "${host_profile_plist}")"
+          share_profile_name="$(/usr/libexec/PlistBuddy -c 'Print :Name' "${share_profile_plist}")"
           team_id="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "${host_profile_plist}")"
           share_team_id="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "${share_profile_plist}")"
 
@@ -390,6 +392,9 @@ jobs:
           cp "${share_profile_tmp}" "${profiles_dir}/${share_uuid}.mobileprovision"
           installed_profiles+=("${profiles_dir}/${share_uuid}.mobileprovision")
 
+          echo "Using host profile '${host_profile_name}' (${host_uuid}) for ${host_bundle_id}."
+          echo "Using share profile '${share_profile_name}' (${share_uuid}) for ${share_bundle_id}."
+
           # Build signed archive using the installed distribution cert and profiles.
           xcodebuild \
             -project iOS/PurePTMobile.xcodeproj \
@@ -402,7 +407,8 @@ jobs:
             DEVELOPMENT_TEAM="${team_id}" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
+            PUREPT_IOS_HOST_PROVISIONING_PROFILE_SPECIFIER="${host_profile_name}" \
+            PUREPT_IOS_SHARE_EXT_PROVISIONING_PROFILE_SPECIFIER="${share_profile_name}" \
             archive
 
           # Verify host app and Share Extension share matching App Group & Keychain groups.
