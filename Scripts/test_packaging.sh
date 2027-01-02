@@ -3666,6 +3666,14 @@ with open(dest, "w", encoding="utf-8") as fh:
         upload["run"].include?("codesign -d --entitlements") &&
         upload["run"].include?("xcrun altool") &&
         upload["run"].include?("trap cleanup EXIT")
+    raise "upload step must bind per-target provisioning profiles" unless
+      !upload["run"].include?("PROVISIONING_PROFILE_SPECIFIER=\"\"") &&
+        upload["run"].include?(
+          "PUREPT_IOS_HOST_PROVISIONING_PROFILE_SPECIFIER="
+        ) &&
+        upload["run"].include?(
+          "PUREPT_IOS_SHARE_EXT_PROVISIONING_PROFILE_SPECIFIER="
+        )
     pub = steps.find { |s| s["name"].to_s.include?("Publish GitHub Release") }
     raise "publish step missing --latest=false" unless
       pub && pub["run"].include?("--latest=false")
