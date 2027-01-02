@@ -247,7 +247,10 @@ final class MobileShellModel {
     self.askController = MobileAskPurePTController(
       store: environment.store,
       backendFactory: environment.backendFactory,
-      hasProAccess: self.proEntitlement.snapshot.purchaseState.hasProAccess
+      hasProAccess: self.proEntitlement.snapshot.purchaseState.hasProAccess,
+      externalConfigStore: environment.externalAIConfigStore,
+      externalCredentialStore: environment.externalAICredentialStore,
+      externalHTTPTransport: environment.externalAIHTTPTransport
     )
     self.autoCategoryRules = Self.sortedRules(environment.store.loadMobileAutoCategoryRules())
     self.appVersion = Self.resolveAppVersion()
