@@ -645,6 +645,12 @@ struct TransferBrowserView<ScopeMenu: View>: View {
         Button(L10n.string("Add Server"), action: onAddServer)
           .mobilePrimaryProminentButton()
       }
+      .background(
+        MobileSetupPromptProbeView(
+          heading: L10n.string("No Server Configured"),
+          actionTitle: L10n.string("Add Server")
+        )
+      )
 
     case .configurationUnavailable(let message):
       ContentUnavailableView {

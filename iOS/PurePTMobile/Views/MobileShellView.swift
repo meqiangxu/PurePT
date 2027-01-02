@@ -369,6 +369,12 @@ struct MobileShellView: View {
             }
             .mobilePrimaryProminentButton()
           }
+          .background(
+            MobileSetupPromptProbeView(
+              heading: L10n.string("No Server Configured"),
+              actionTitle: L10n.string("Add Server")
+            )
+          )
         } else {
           // Transfer column already renders the setup prompt; keep the detail pane clear so
           // portrait overlay and side-by-side iPad layouts do not show a clipped duplicate.
@@ -1269,5 +1275,37 @@ private struct SplitViewDisplayModeObserver: UIViewControllerRepresentable {
         callback?(isDetailOnly)
       }
     }
+  }
+}
+
+final class MobileSetupPromptProbeUIView: UIView {
+  var heading: String
+  var actionTitle: String
+
+  init(heading: String, actionTitle: String) {
+    self.heading = heading
+    self.actionTitle = actionTitle
+    super.init(frame: .zero)
+    isUserInteractionEnabled = false
+    accessibilityElementsHidden = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+}
+
+struct MobileSetupPromptProbeView: UIViewRepresentable {
+  let heading: String
+  let actionTitle: String
+
+  func makeUIView(context: Context) -> MobileSetupPromptProbeUIView {
+    MobileSetupPromptProbeUIView(heading: heading, actionTitle: actionTitle)
+  }
+
+  func updateUIView(_ uiView: MobileSetupPromptProbeUIView, context: Context) {
+    uiView.heading = heading
+    uiView.actionTitle = actionTitle
   }
 }

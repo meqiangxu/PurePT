@@ -55,71 +55,23 @@ struct Issue635PadSetupPromptTests {
   }
 
   @MainActor
-  private static func viewMatchesTarget(_ view: UIView, target: String) -> Bool {
-    if view.accessibilityLabel == target {
-      return true
-    }
-    if let label = view as? UILabel, label.text == target {
-      return true
-    }
-    if let button = view as? UIButton {
-      if button.currentTitle == target || button.configuration?.title == target {
-        return true
-      }
-    }
-    return false
-  }
-
-  @MainActor
-  private static func countMatchingLabels(
-    in root: UIView,
-    matching target: String
-  ) -> Int {
-    var count = 0
-    var visited = Set<ObjectIdentifier>()
-
-    func visitChildren(of object: NSObject) {
-      if let elements = object.accessibilityElements {
-        for element in elements {
-          visit(element as AnyObject)
-        }
+  private static func findSetupPromptProbes(
+    in root: UIView
+  ) -> [MobileSetupPromptProbeUIView] {
+    var probes: [MobileSetupPromptProbeUIView] = []
+    func visit(_ view: UIView) {
+      if view.isHidden || view.alpha <= 0.01 {
         return
       }
-      let elementCount = object.accessibilityElementCount()
-      if elementCount != NSNotFound && elementCount > 0 {
-        for index in 0..<elementCount {
-          if let child = object.accessibilityElement(at: index) {
-            visit(child as AnyObject)
-          }
-        }
+      if let probe = view as? MobileSetupPromptProbeUIView {
+        probes.append(probe)
+      }
+      for subview in view.subviews {
+        visit(subview)
       }
     }
-
-    func visit(_ object: AnyObject) {
-      let identifier = ObjectIdentifier(object)
-      guard visited.insert(identifier).inserted else { return }
-
-      if let view = object as? UIView {
-        if view.isHidden || view.alpha <= 0.01 {
-          return
-        }
-        if viewMatchesTarget(view, target: target) {
-          count += 1
-        }
-        visitChildren(of: view)
-        for subview in view.subviews {
-          visit(subview)
-        }
-      } else if let element = object as? NSObject {
-        if element.accessibilityLabel == target {
-          count += 1
-        }
-        visitChildren(of: element)
-      }
-    }
-
     visit(root)
-    return count
+    return probes
   }
 
   @MainActor
@@ -256,32 +208,27 @@ struct Issue635PadSetupPromptTests {
 
             if layout.visibility == .detailOnly {
               #expect(splitVC.displayMode == .secondaryOnly)
+              let secondaryProbes = Self.findSetupPromptProbes(in: secondaryVC.view)
               #expect(
-                Self.countMatchingLabels(in: secondaryVC.view, matching: heading) >= 1,
-                "Expected setup heading in detail column for \(layout.name) (\(language))"
+                secondaryProbes.count == 1,
+                "Expected 1 setup prompt in detail column for \(layout.name) (\(language))"
               )
-              #expect(
-                Self.countMatchingLabels(in: secondaryVC.view, matching: actionTitle) >= 1,
-                "Expected Add Server action in detail column for \(layout.name) (\(language))"
-              )
+              #expect(secondaryProbes.first?.heading == heading)
+              #expect(secondaryProbes.first?.actionTitle == actionTitle)
             } else {
               let supplementaryVC = try #require(splitVC.viewController(for: .supplementary))
               #expect(supplementaryVisible)
+              let supplementaryProbes = Self.findSetupPromptProbes(in: supplementaryVC.view)
+              let secondaryProbes = Self.findSetupPromptProbes(in: secondaryVC.view)
               #expect(
-                Self.countMatchingLabels(in: supplementaryVC.view, matching: heading) >= 1,
-                "Expected setup heading in transfer column for \(layout.name) (\(language))"
+                supplementaryProbes.count == 1,
+                "Expected 1 setup prompt in transfer column for \(layout.name) (\(language))"
               )
+              #expect(supplementaryProbes.first?.heading == heading)
+              #expect(supplementaryProbes.first?.actionTitle == actionTitle)
               #expect(
-                Self.countMatchingLabels(in: supplementaryVC.view, matching: actionTitle) >= 1,
-                "Expected Add Server action in transfer column for \(layout.name) (\(language))"
-              )
-              #expect(
-                Self.countMatchingLabels(in: secondaryVC.view, matching: heading) == 0,
-                "Unexpected duplicate heading in detail column for \(layout.name) (\(language))"
-              )
-              #expect(
-                Self.countMatchingLabels(in: secondaryVC.view, matching: actionTitle) == 0,
-                "Unexpected duplicate button in detail column for \(layout.name) (\(language))"
+                secondaryProbes.isEmpty,
+                "Duplicate setup prompt in detail column for \(layout.name) (\(language))"
               )
             }
           }
