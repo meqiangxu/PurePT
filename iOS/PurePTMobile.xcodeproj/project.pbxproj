@@ -18,6 +18,7 @@
 		A10000040000000000000009 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000005 /* PurePTCore */; };
 		A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000014 /* ConnectionDiagnosisCard.swift */; };
 		A10000040000000000000011 /* ServerEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000015 /* ServerEditorSheet.swift */; };
+		A10000040000000000000044 /* ServerConnectionImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000044 /* ServerConnectionImportSheet.swift */; };
 		A10000040000000000000012 /* TransferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000016 /* TransferBrowserView.swift */; };
 		A10000040000000000000013 /* TransferRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000017 /* TransferRowView.swift */; };
 		A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000018 /* PTSafeModeStatusCard.swift */; };
@@ -111,6 +112,7 @@
 		A10000030000000000000012 /* PurePTMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePTMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000014 /* ConnectionDiagnosisCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDiagnosisCard.swift; sourceTree = "<group>"; };
 		A10000030000000000000015 /* ServerEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerEditorSheet.swift; sourceTree = "<group>"; };
+		A10000030000000000000044 /* ServerConnectionImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConnectionImportSheet.swift; sourceTree = "<group>"; };
 		A10000030000000000000016 /* TransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferBrowserView.swift; sourceTree = "<group>"; };
 		A10000030000000000000017 /* TransferRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRowView.swift; sourceTree = "<group>"; };
 		A10000030000000000000018 /* PTSafeModeStatusCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTSafeModeStatusCard.swift; sourceTree = "<group>"; };
@@ -299,6 +301,7 @@
 				A10000030000000000000019 /* SafetySettingsView.swift */,
 				A10000030000000000000037 /* ServerDirectoryPresetsView.swift */,
 				A10000030000000000000015 /* ServerEditorSheet.swift */,
+				A10000030000000000000044 /* ServerConnectionImportSheet.swift */,
 				A10000030000000000000020 /* TaskDetailView.swift */,
 				A10000030000000000000016 /* TransferBrowserView.swift */,
 				A10000030000000000000017 /* TransferRowView.swift */,
@@ -492,6 +495,7 @@
 				A10000040000000000000006 /* MobileShellView.swift in Sources */,
 				A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */,
 				A10000040000000000000011 /* ServerEditorSheet.swift in Sources */,
+				A10000040000000000000044 /* ServerConnectionImportSheet.swift in Sources */,
 				A10000040000000000000012 /* TransferBrowserView.swift in Sources */,
 				A10000040000000000000013 /* TransferRowView.swift in Sources */,
 				A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */,

@@ -116,6 +116,11 @@ struct ServerEditorSheet: View {
   @FocusState private var focusedField: Field?
 
   @State private var draft: ServerEndpointDraft
+  @State private var pastedURLText = ""
+  @State private var quickSetupMessage: String?
+  @State private var quickSetupIsWarning = false
+  @State private var quickSetupFromHostField = false
+  @State private var showImportSheet = false
   @State private var isTesting = false
   @State private var isSaving = false
   @State private var feedbackGeneration: UInt64 = 0
@@ -143,6 +148,9 @@ struct ServerEditorSheet: View {
   var body: some View {
     NavigationStack {
       Form {
+        if !isEditingExisting {
+          quickSetupSection
+        }
         engineSection
         endpointSection
         authenticationSection
@@ -169,6 +177,28 @@ struct ServerEditorSheet: View {
       }
     }
     .interactiveDismissDisabled(isSaving)
+    .sheet(isPresented: $showImportSheet) {
+      ServerConnectionImportSheet(
+        existingProfiles: model.savedServers.map(\.profile),
+        onSelectCandidate: { candidate in
+          ServerEndpointSetupHelper.applyConnectionCandidate(candidate, to: &draft)
+          clearFeedback()
+          quickSetupIsWarning = false
+          quickSetupFromHostField = false
+          quickSetupMessage = L10n.format(
+            "Imported \"%@\". Enter password below if required.",
+            candidate.name
+          )
+        }
+      )
+    }
+  }
+
+  private var isEditingExisting: Bool {
+    if case .edit = presentation {
+      return true
+    }
+    return false
   }
 
   private var isBusy: Bool {
@@ -180,6 +210,84 @@ struct ServerEditorSheet: View {
       return draft.hasStoredPassword
     }
     return false
+  }
+
+  private var quickSetupSection: some View {
+    Section {
+      HStack(spacing: 8) {
+        TextField(
+          L10n.string("https://host:port/path"),
+          text: $pastedURLText
+        )
+        .keyboardType(.URL)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .onChange(of: pastedURLText) { _, newValue in
+          if !newValue.isEmpty {
+            quickSetupMessage = nil
+          }
+        }
+        .onSubmit {
+          applyPastedURL(pastedURLText, clearInputAfterApply: true)
+        }
+
+        Button(L10n.string("Apply")) {
+          applyPastedURL(pastedURLText, clearInputAfterApply: true)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(pastedURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(ServerEndpointPreset.allCases) { preset in
+            Button(preset.title) {
+              ServerEndpointSetupHelper.applyPreset(preset, to: &draft)
+              clearFeedback()
+              quickSetupIsWarning = false
+              quickSetupFromHostField = false
+              quickSetupMessage = L10n.format("Applied preset: %@", preset.title)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+
+          Button {
+            showImportSheet = true
+          } label: {
+            Label(L10n.string("Import from Mac"), systemImage: "square.and.arrow.down")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+      }
+
+      if !quickSetupFromHostField, let quickSetupMessage {
+        Label(
+          quickSetupMessage,
+          systemImage: quickSetupIsWarning
+            ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(
+          quickSetupIsWarning
+            ? MobileTheme.warningForeground.color(for: colorScheme)
+            : MobileTheme.successForeground.color(for: colorScheme)
+        )
+        .fixedSize(horizontal: false, vertical: true)
+      }
+    } header: {
+      Text(L10n.string("Quick Setup"))
+    } footer: {
+      Text(
+        L10n.string(
+          "Paste a full server URL to auto-fill host, port, path, HTTPS, and engine. "
+            + "Embedded passwords are always removed."
+        )
+      )
+    }
   }
 
   private var engineSection: some View {
@@ -208,32 +316,62 @@ struct ServerEditorSheet: View {
         .textInputAutocapitalization(.words)
         .autocorrectionDisabled()
 
-      TextField(L10n.string("Host, LAN IP, Tailscale, or Domain"), text: $draft.host)
-        .focused($focusedField, equals: .host)
-        .keyboardType(.URL)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .onChange(of: draft.host) { _, _ in
-          draft.ingestPastedURLIfNeeded()
-          clearFeedback()
-        }
+      TextField(
+        L10n.string("Host, LAN IP, Tailscale, or Domain"),
+        text: Binding(
+          get: { draft.host },
+          set: { newValue in
+            guard newValue != draft.host else { return }
+            draft.host = newValue
+            if newValue.contains("://") {
+              applyPastedURL(newValue, clearInputAfterApply: false, fromHostField: true)
+            } else {
+              clearFeedback()
+              quickSetupMessage = nil
+              quickSetupFromHostField = false
+            }
+          }
+        )
+      )
+      .focused($focusedField, equals: .host)
+      .keyboardType(.URL)
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+
+      if isEditingExisting || quickSetupFromHostField, let quickSetupMessage {
+        Label(
+          quickSetupMessage,
+          systemImage: quickSetupIsWarning
+            ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(
+          quickSetupIsWarning
+            ? MobileTheme.warningForeground.color(for: colorScheme)
+            : MobileTheme.successForeground.color(for: colorScheme)
+        )
+        .fixedSize(horizontal: false, vertical: true)
+      }
 
       MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center) {
         Text(L10n.string("Port"))
         if !dynamicTypeSize.isAccessibilitySize {
           Spacer()
         }
-        TextField(L10n.string("Port"), text: $draft.portText)
-          .keyboardType(.numberPad)
-          .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
-          .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100)
-          .onChange(of: draft.portText) { _, _ in
-            clearFeedback()
-          }
+        TextField(
+          ServerEndpointSetupHelper.portPlaceholder(for: draft.engine),
+          text: $draft.portText
+        )
+        .keyboardType(.numberPad)
+        .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100)
+        .onChange(of: draft.portText) { _, _ in
+          clearFeedback()
+        }
       }
 
       TextField(
-        draft.engine == .transmission ? "/transmission/rpc" : L10n.string("/api/v2 or /qbit"),
+        ServerEndpointSetupHelper.pathPlaceholder(for: draft.engine),
         text: $draft.basePath
       )
       .textInputAutocapitalization(.never)
@@ -432,6 +570,41 @@ struct ServerEditorSheet: View {
       return MobileTheme.warningForeground.color(for: colorScheme)
     case .unavailable:
       return .secondary
+    }
+  }
+
+  private func applyPastedURL(
+    _ rawURL: String,
+    clearInputAfterApply: Bool,
+    fromHostField: Bool = false
+  ) {
+    let result = ServerEndpointSetupHelper.parseURL(rawURL)
+    clearFeedback()
+    quickSetupFromHostField = fromHostField
+    switch result {
+    case .success(let parsed):
+      ServerEndpointSetupHelper.applyParsedURL(parsed, to: &draft)
+      if clearInputAfterApply {
+        pastedURLText = ""
+      }
+      if parsed.hadStrippedCredentials {
+        quickSetupIsWarning = true
+        quickSetupMessage = L10n.string(
+          "URL applied. Embedded credentials were removed — enter your password below."
+        )
+      } else if let suggested = parsed.suggestedEngine {
+        quickSetupIsWarning = false
+        quickSetupMessage = L10n.format(
+          "URL applied. Engine set to %@.",
+          suggested.displayName
+        )
+      } else {
+        quickSetupIsWarning = false
+        quickSetupMessage = L10n.string("URL applied. Confirm the selected engine type.")
+      }
+    case .failure(let error):
+      quickSetupIsWarning = true
+      quickSetupMessage = error.errorDescription
     }
   }
 
