@@ -180,6 +180,14 @@ final class MobileShellNavigationState {
     columnVisibility == .detailOnly || columnVisibility == .automatic
   }
 
+  /// Whether the detail column should render the no-server setup prompt and Add Server action.
+  func shouldShowDetailSetupPrompt(isDetailOnlyVisible: Bool?) -> Bool {
+    if let isDetailOnlyVisible {
+      return isDetailOnlyVisible
+    }
+    return columnVisibility == .detailOnly || columnVisibility == .automatic
+  }
+
   private(set) var isPaywallPresented: Bool = false
   private(set) var paywallTriggerFeature: MobileProFeature?
 
