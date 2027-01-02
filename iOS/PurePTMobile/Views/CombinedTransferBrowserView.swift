@@ -757,7 +757,7 @@ struct CombinedTransferStateCopy: Equatable {
 }
 
 /// Server-scoped row rendered inside the combined multi-server transfer list.
-private struct CombinedTransferRowView: View {
+struct CombinedTransferRowView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -816,25 +816,31 @@ private struct CombinedTransferRowView: View {
           .foregroundStyle(.secondary)
       }
 
-      HStack(spacing: 10) {
-        Text(row.stateLabel)
-          .font(.caption.weight(.medium))
-          .foregroundStyle(row.isServerStale ? .secondary : statusColor)
-          .lineLimit(1)
-        Text("↓ \(row.downloadRateText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.rateDownload > 0 && !row.isServerStale ? .primary : .secondary)
-          .lineLimit(1)
-        Text("↑ \(row.uploadRateText)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(row.rateUpload > 0 && !row.isServerStale ? .primary : .secondary)
-          .lineLimit(1)
-        Spacer(minLength: 4)
-        Text(row.sizeText)
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
+      // Use fixed pairs so rate changes never decide how many lines to show.
+      VStack(alignment: .leading, spacing: 4) {
+        MobileAdaptiveStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 8) {
+          Text(row.stateLabel)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(row.isServerStale ? .secondary : statusColor)
+          if !dynamicTypeSize.isAccessibilitySize {
+            Spacer(minLength: 4)
+          }
+          Text(row.sizeText)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
+        }
+        MobileAdaptiveStack(spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 10) {
+          Text("↓ \(row.downloadRateText)")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(row.rateDownload > 0 && !row.isServerStale ? .primary : .secondary)
+          Text("↑ \(row.uploadRateText)")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(row.rateUpload > 0 && !row.isServerStale ? .primary : .secondary)
+        }
       }
+      .lineLimit(1, reservesSpace: true)
+      .minimumScaleFactor(0.8)
 
       if row.hasError, let errorMessage = row.redactedErrorMessage {
         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
