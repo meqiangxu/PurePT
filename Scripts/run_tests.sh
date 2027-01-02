@@ -294,7 +294,7 @@ build_fallback_test_runner() {
 
   local -a link_flags=(-lPurePTCore)
   if [[ "${link_app_module}" == "1" ]]; then
-    link_flags=(-lPurePT -lPurePTWidget -lPurePTCore)
+    link_flags=(-lPurePT -lPurePTFoundationModels -lPurePTWidget -lPurePTCore)
   fi
 
   local -a sparkle_flags=()
@@ -388,6 +388,31 @@ SWIFT
       -name '*.swift' ! -name 'PurePTApp.swift' | sort
   )
 
+  local -a fm_sources=()
+  while IFS= read -r file; do
+    fm_sources+=("${file}")
+  done < <(
+    find "${PROJECT_DIR}/Sources/PurePTFoundationModels" -name '*.swift' | sort
+  )
+
+  swiftc \
+    -target "${host_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -enable-testing \
+    -parse-as-library \
+    -emit-module \
+    -emit-library \
+    -module-name PurePTFoundationModels \
+    -I "${VERIFY_DIR}" \
+    -L "${VERIFY_DIR}" \
+    -lPurePTCore \
+    -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
+    -Xlinker -install_name -Xlinker @rpath/libPurePTFoundationModels.dylib \
+    -emit-module-path "${VERIFY_DIR}/PurePTFoundationModels.swiftmodule" \
+    "${fm_sources[@]}" \
+    -o "${VERIFY_DIR}/libPurePTFoundationModels.dylib"
+
   local sparkle_fw_dir=""
   sparkle_fw_dir="$(resolve_sparkle_framework_dir || true)"
   local -a sparkle_lib_flags=()
@@ -410,6 +435,7 @@ SWIFT
     -module-name PurePT \
     -I "${VERIFY_DIR}" \
     -L "${VERIFY_DIR}" \
+    -lPurePTFoundationModels \
     -lPurePTCore \
     -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
     ${sparkle_lib_flags[@]+"${sparkle_lib_flags[@]}"} \
@@ -434,6 +460,7 @@ SWIFT
     -module-name PurePTWidget \
     -I "${VERIFY_DIR}" \
     -L "${VERIFY_DIR}" \
+    -lPurePTFoundationModels \
     -lPurePTCore \
     -Xlinker -rpath -Xlinker "${VERIFY_DIR}" \
     -Xlinker -install_name -Xlinker @rpath/libPurePTWidget.dylib \
