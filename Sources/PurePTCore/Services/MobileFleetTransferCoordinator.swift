@@ -148,6 +148,8 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
   public let name: String
   /// Current lifecycle status.
   public let status: TorrentStatus
+  /// True when the daemon provided a recognized status rather than a fallback.
+  public let hasStatusEvidence: Bool
   /// Localized status label.
   public let stateLabel: String
   /// SF Symbol name representing status or error state.
@@ -228,15 +230,22 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
         : L10n.string("Untitled Torrent", locale: locale)
     }
     self.status = summary.status
+    self.hasStatusEvidence = summary.hasStatusEvidence
     self.hasError = summary.hasError
     self.redactedErrorMessage = summary.redactedErrorMessage
-    if let previous, previous.status == summary.status {
+    if let previous,
+      previous.status == summary.status,
+      previous.hasStatusEvidence == summary.hasStatusEvidence
+    {
       self.stateLabel = previous.stateLabel
     } else {
-      self.stateLabel = summary.status.label(locale: locale)
+      self.stateLabel =
+        summary.hasStatusEvidence ? summary.status.label(locale: locale) : "—"
     }
     self.stateSymbolName =
-      summary.hasError ? "exclamationmark.triangle.fill" : summary.status.symbolName
+      summary.hasError
+      ? "exclamationmark.triangle.fill"
+      : (summary.hasStatusEvidence ? summary.status.symbolName : "questionmark.circle")
     self.progress = summary.percentDone
     if let previous, previous.progress == summary.percentDone {
       self.progressText = previous.progressText
@@ -282,6 +291,7 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
       torrentID: torrentID,
       name: name,
       status: status,
+      hasStatusEvidence: hasStatusEvidence,
       stateLabel: stateLabel,
       stateSymbolName: stateSymbolName,
       progress: progress,
@@ -309,6 +319,7 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     torrentID: TorrentID,
     name: String,
     status: TorrentStatus,
+    hasStatusEvidence: Bool,
     stateLabel: String,
     stateSymbolName: String,
     progress: Double,
@@ -333,6 +344,7 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     self.torrentID = torrentID
     self.name = name
     self.status = status
+    self.hasStatusEvidence = hasStatusEvidence
     self.stateLabel = stateLabel
     self.stateSymbolName = stateSymbolName
     self.progress = progress
@@ -1942,6 +1954,7 @@ private actor CombinedTransferProjector {
           }
           let filterMask: UInt8
           if previousEntry.summary.status == summary.status
+            && previousEntry.summary.hasStatusEvidence == summary.hasStatusEvidence
             && previousEntry.summary.isActive == summary.isActive
             && previousEntry.summary.hasError == summary.hasError
           {

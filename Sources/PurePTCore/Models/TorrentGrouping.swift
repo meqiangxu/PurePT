@@ -91,13 +91,13 @@ public enum TorrentFilter: String, CaseIterable, Identifiable, Hashable, Sendabl
     case .active:
       return summary.isActive
     case .downloading:
-      return summary.status.isDownloadingGroup
+      return summary.hasStatusEvidence && summary.status.isDownloadingGroup
     case .seeding:
-      return summary.status.isSeedingGroup
+      return summary.hasStatusEvidence && summary.status.isSeedingGroup
     case .hitAndRun:
       return false
     case .paused:
-      return summary.status.isPaused
+      return summary.hasStatusEvidence && summary.status.isPaused
     case .errors:
       return summary.hasError
     }
