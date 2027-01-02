@@ -70,6 +70,7 @@ final class FleetBrowserCoordinator {
   @ObservationIgnored private var lastEvaluatedQuery: String = ""
   @ObservationIgnored private var lastEvaluatedFilter: FleetBrowserFilter?
   @ObservationIgnored private var pendingFilter: FleetBrowserFilter?
+  @ObservationIgnored private var pendingBuildRatePatches: [FleetRowID: FleetBrowserRatePatch] = [:]
   @ObservationIgnored private var isSortOrderFrozen: Bool = false
   @ObservationIgnored private var needsPendingResort: Bool = false
 
@@ -110,6 +111,7 @@ final class FleetBrowserCoordinator {
     currentFilter: (() -> FleetBrowserFilter)? = nil,
     isCurrent: () -> Bool = { true },
     onBuiltActiveSummaries: (([FleetTorrentSummary], UInt64, UInt64, UUID) -> Void)? = nil,
+    consumePendingRatePatches: (() -> [FleetBrowserRatePatch])? = nil,
     onCommitted: (() -> Void)? = nil,
     runner: BuildRunner? = nil,
     filterRunner: FilterRunner? = nil
@@ -119,6 +121,7 @@ final class FleetBrowserCoordinator {
     let buildGen = latestBuildGeneration
     let initialFilterGen = latestFilterGeneration
     pendingFilter = nil
+    pendingBuildRatePatches.removeAll(keepingCapacity: true)
     let input = makeInput()
     isLoading = true
 
@@ -164,6 +167,7 @@ final class FleetBrowserCoordinator {
       if buildGen == latestBuildGeneration {
         isLoading = false
         pendingFilter = nil
+        pendingBuildRatePatches.removeAll(keepingCapacity: true)
       }
       return
     }
@@ -171,62 +175,135 @@ final class FleetBrowserCoordinator {
     guard let result else {
       isLoading = false
       pendingFilter = nil
+      pendingBuildRatePatches.removeAll(keepingCapacity: true)
       return
     }
 
+    var finalDataset = result.dataset
     var finalRows = result.rows
     var appliedFilter = filter
     var observedFilterGen = initialFilterGen
     var attempts = 0
     var lastFailedFilter: FleetBrowserFilter?
     var deferredRefilter: FleetBrowserFilter?
+    var appliedAnyRatePatch = false
+    var needsRateReconcile = false
     let locale = Locale(identifier: input.localeIdentifier)
 
-    // Reconcile any filter change that occurred while the build ran (including edits made before
-    // the initial dataset existed, when refilter tasks return early without bumping generations).
+    // Reconcile any filter changes and rate patches that arrived while the build ran (including
+    // edits made before the initial dataset existed).
     while true {
+      if let extraPatches = consumePendingRatePatches?(), !extraPatches.isEmpty {
+        bufferPendingBuildRatePatches(extraPatches)
+      }
+      if !pendingBuildRatePatches.isEmpty {
+        let pendingPatches = drainPendingBuildRatePatches()
+        let patchResult = finalDataset.applyRatePatchesWithActivity(pendingPatches)
+        if !patchResult.changedIDs.isEmpty {
+          appliedAnyRatePatch = true
+          let membershipChanged =
+            appliedFilter.activity == .active
+            && (patchResult.anyBecameActive || patchResult.anyBecameInactive)
+          if membershipChanged || appliedFilter.sortColumn.isLiveVolatile {
+            needsRateReconcile = true
+          } else {
+            finalRows = Self.refreshingRows(finalRows, from: finalDataset)
+          }
+        }
+      }
+
       let candidateFilter = currentFilter?() ?? pendingFilter
       let filterGenChanged = latestFilterGeneration != observedFilterGen
       let filterChanged = candidateFilter.map { $0 != appliedFilter } ?? false
-      guard filterGenChanged || filterChanged else {
+      guard filterGenChanged || filterChanged || needsRateReconcile else {
         break
       }
       observedFilterGen = latestFilterGeneration
-      guard let nextFilter = candidateFilter, nextFilter != appliedFilter else {
+      let nextFilter: FleetBrowserFilter
+      if let candidateFilter, candidateFilter != appliedFilter {
+        nextFilter = candidateFilter
+      } else if needsRateReconcile {
+        nextFilter = appliedFilter
+      } else {
         continue
       }
-      if nextFilter == lastFailedFilter {
+      if nextFilter == lastFailedFilter && !needsRateReconcile {
         break
       }
       if attempts >= Self.maxRebuildRefilterAttempts {
+        if needsRateReconcile && finalDataset.rows.count <= Self.syncResortRowThreshold {
+          let recomputed = FleetBrowserEngine.filterAndSort(
+            dataset: finalDataset,
+            filter: nextFilter,
+            locale: locale
+          )
+          guard !Task.isCancelled, buildGen == latestBuildGeneration, isCurrent() else {
+            if buildGen == latestBuildGeneration {
+              isLoading = false
+              pendingFilter = nil
+              pendingBuildRatePatches.removeAll(keepingCapacity: true)
+            }
+            return
+          }
+          if let recomputed {
+            finalRows = recomputed
+            appliedFilter = nextFilter
+            needsRateReconcile = false
+            lastFailedFilter = nil
+            continue
+          }
+        }
         deferredRefilter = nextFilter
         break
       }
       attempts += 1
-      let recomputed = await Self.runFilter(
-        dataset: result.dataset,
-        filter: nextFilter,
-        locale: locale,
-        runner: filterRunner
-      )
+      let recomputed: [FleetBrowserRow]?
+      if filterRunner == nil && finalDataset.rows.count <= Self.syncResortRowThreshold
+        && needsRateReconcile && nextFilter == appliedFilter
+      {
+        recomputed = FleetBrowserEngine.filterAndSort(
+          dataset: finalDataset,
+          filter: nextFilter,
+          locale: locale
+        )
+      } else {
+        recomputed = await Self.runFilter(
+          dataset: finalDataset,
+          filter: nextFilter,
+          locale: locale,
+          runner: filterRunner
+        )
+      }
       guard !Task.isCancelled, buildGen == latestBuildGeneration, isCurrent() else {
         if buildGen == latestBuildGeneration {
           isLoading = false
           pendingFilter = nil
+          pendingBuildRatePatches.removeAll(keepingCapacity: true)
         }
         return
       }
       if let recomputed {
         finalRows = recomputed
         appliedFilter = nextFilter
+        needsRateReconcile = false
         lastFailedFilter = nil
       } else {
         lastFailedFilter = nextFilter
+        if needsRateReconcile {
+          finalRows = Self.refreshingRows(finalRows, from: finalDataset)
+          if appliedFilter.activity == .active {
+            finalRows.removeAll { !$0.summary.isActive }
+          }
+          deferredRefilter = appliedFilter
+          needsRateReconcile = false
+          break
+        }
       }
     }
 
     isLoading = false
     pendingFilter = nil
+    pendingBuildRatePatches.removeAll(keepingCapacity: true)
     if let builtSummaries = result.builtActiveSummaries {
       onBuiltActiveSummaries?(
         builtSummaries,
@@ -238,10 +315,14 @@ final class FleetBrowserCoordinator {
 
     let sortSpecChanged = hasSortSpecChanged(for: appliedFilter)
     let preserveFrozenOrder = lastDatasetKey != nil && isSortOrderFrozen && !sortSpecChanged
-    dataset = result.dataset
+    dataset = finalDataset
     committedDatasetVersion &+= 1
-    facets = result.dataset.facets
-    availabilityCounts = result.dataset.availabilityCounts
+    if appliedAnyRatePatch {
+      ratePatchCountForTesting += 1
+      rateDatasetVersion &+= 1
+    }
+    facets = finalDataset.facets
+    availabilityCounts = finalDataset.availabilityCounts
     lastEvaluatedFilter = appliedFilter
     lastEvaluatedQuery = appliedFilter.query
     lastDatasetKey = key
@@ -254,7 +335,7 @@ final class FleetBrowserCoordinator {
       setVisibleRows(finalRows)
     }
     buildCountForTesting += 1
-    applyPrunedSelection(against: result.dataset)
+    applyPrunedSelection(against: finalDataset)
     onCommitted?()
 
     if let deferredRefilter {
@@ -263,7 +344,7 @@ final class FleetBrowserCoordinator {
       let capturedRateVersion = rateDatasetVersion
       latestFilterGeneration &+= 1
       let capturedFilterGen = latestFilterGeneration
-      let capturedDataset = result.dataset
+      let capturedDataset = finalDataset
       Task { @MainActor [weak self] in
         guard let self else { return }
         let recomputed = await Self.runFilter(
@@ -411,6 +492,9 @@ final class FleetBrowserCoordinator {
     freezeSortOrder: Bool
   ) {
     guard !patches.isEmpty else { return }
+    if isLoading {
+      bufferPendingBuildRatePatches(patches)
+    }
     let result = dataset.applyRatePatchesWithActivity(patches)
     let changedIDs = result.changedIDs
     guard !changedIDs.isEmpty else { return }
@@ -573,6 +657,38 @@ final class FleetBrowserCoordinator {
         preserveIfFrozen: self.isSortOrderFrozen || (frozenAtStart && self.needsPendingResort)
       )
     }
+  }
+
+  private func bufferPendingBuildRatePatches(_ patches: [FleetBrowserRatePatch]) {
+    for patch in patches {
+      if let existing = pendingBuildRatePatches[patch.rowID] {
+        pendingBuildRatePatches[patch.rowID] = Self.mergingRatePatch(
+          existing: existing,
+          incoming: patch
+        )
+      } else {
+        pendingBuildRatePatches[patch.rowID] = patch
+      }
+    }
+  }
+
+  private func drainPendingBuildRatePatches() -> [FleetBrowserRatePatch] {
+    let drained = Array(pendingBuildRatePatches.values)
+    pendingBuildRatePatches.removeAll(keepingCapacity: true)
+    return drained
+  }
+
+  private static func mergingRatePatch(
+    existing: FleetBrowserRatePatch,
+    incoming: FleetBrowserRatePatch
+  ) -> FleetBrowserRatePatch {
+    FleetBrowserRatePatch(
+      rowID: incoming.rowID,
+      rateDownload: incoming.rateDownload,
+      rateUpload: incoming.rateUpload,
+      percentDone: incoming.percentDone ?? existing.percentDone,
+      peersConnected: incoming.peersConnected ?? existing.peersConnected
+    )
   }
 
   private func hasSortSpecChanged(for filter: FleetBrowserFilter) -> Bool {
