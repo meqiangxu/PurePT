@@ -47,6 +47,13 @@ final class FleetBridgeStore {
 
   @ObservationIgnored let fleetMonitor: FleetMonitor
   @ObservationIgnored var trackerFailureTracker: TrackerFailureTracker = TrackerFailureTracker()
+  @ObservationIgnored var trackerFailureEvidenceDirty: Bool = true
+  @ObservationIgnored var lastTrackerFailureProfileID: UUID?
+  @ObservationIgnored var lastTrackerFailureProfileName: String?
+  @ObservationIgnored var lastTrackerFailureConnectionEpoch: Int?
+  @ObservationIgnored var lastTrackerFailureLocale: String?
+  @ObservationIgnored var lastSkippedTrackerFailureObservedAt: Date?
+  @ObservationIgnored var trackerFailureRebuildCountForTesting: Int = 0
   @ObservationIgnored var fleetControlTask: Task<Void, Never>?
   @ObservationIgnored var fleetBatchExecutionTask: Task<FleetBatchExecutionResult, Never>?
   @ObservationIgnored var fleetBatchPrepareGeneration: UInt64 = 0
