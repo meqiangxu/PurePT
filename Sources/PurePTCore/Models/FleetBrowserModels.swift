@@ -812,7 +812,7 @@ public struct FleetBrowserRow: Identifiable, Equatable, Sendable {
     rateDownload: Int64,
     rateUpload: Int64,
     percentDone: Double? = nil,
-    peersConnected: Int? = nil
+    peersConnected: Int?? = nil
   ) -> FleetBrowserRow {
     FleetBrowserRow(
       id: id,
@@ -844,8 +844,8 @@ public struct FleetBrowserRatePatch: Sendable {
   public let rateUpload: Int64
   /// Optional updated completion fraction.
   public let percentDone: Double?
-  /// Optional updated peer count.
-  public let peersConnected: Int?
+  /// Optional peer-count update where `.none` keeps the current value and `.some(nil)` clears it.
+  public let peersConnected: Int??
 
   /// Creates a `FleetBrowserRatePatch`.
   public init(
@@ -853,7 +853,7 @@ public struct FleetBrowserRatePatch: Sendable {
     rateDownload: Int64,
     rateUpload: Int64,
     percentDone: Double? = nil,
-    peersConnected: Int? = nil
+    peersConnected: Int?? = nil
   ) {
     self.rowID = rowID
     self.rateDownload = rateDownload

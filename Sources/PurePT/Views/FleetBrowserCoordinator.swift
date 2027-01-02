@@ -682,12 +682,18 @@ final class FleetBrowserCoordinator {
     existing: FleetBrowserRatePatch,
     incoming: FleetBrowserRatePatch
   ) -> FleetBrowserRatePatch {
-    FleetBrowserRatePatch(
+    let mergedPeersConnected: Int?? =
+      if let incomingPeers = incoming.peersConnected {
+        .some(incomingPeers)
+      } else {
+        existing.peersConnected
+      }
+    return FleetBrowserRatePatch(
       rowID: incoming.rowID,
       rateDownload: incoming.rateDownload,
       rateUpload: incoming.rateUpload,
       percentDone: incoming.percentDone ?? existing.percentDone,
-      peersConnected: incoming.peersConnected ?? existing.peersConnected
+      peersConnected: mergedPeersConnected
     )
   }
 
