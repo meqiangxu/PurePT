@@ -464,6 +464,7 @@ struct Issue576CombinedListPerformanceTests {
         #expect(coordinator.lastProjectionSortedServersForTesting == 0)
         #expect(coordinator.lastProjectionReusedEntriesForTesting == 3_999)
         #expect(coordinator.lastProjectionBuiltEntriesForTesting == 1)
+        #expect(Self.isSortedByDisplayOrder(coordinator.visibleRows))
       }
 
       // Type rapidly while the poll request is in flight.
@@ -504,6 +505,7 @@ struct Issue576CombinedListPerformanceTests {
     #expect(coordinator.lastProjectionSortedServersForTesting == 0)
     #expect(coordinator.lastProjectionReusedEntriesForTesting == 4_000 - changedRows)
     #expect(coordinator.lastProjectionBuiltEntriesForTesting == changedRows)
+    #expect(Self.isSortedByDisplayOrder(coordinator.visibleRows))
   }
 
   @Test("Older projection cannot overwrite newer search text, rates, or server scope")

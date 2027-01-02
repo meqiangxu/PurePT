@@ -311,27 +311,19 @@ public final class MobileShareExtensionCoordinator {
   /// Retries validation, PT Safe Mode check, and preview loading against the selected server.
   public func retryPrepare() async {
     guard !isSubmitting, !submitInFlight, !isCompleted,
-      phase == .ready, let currentServerID = selectedServer?.id, reusablePrepared != nil
+      phase == .ready, let currentServerID = selectedServer?.id, let prepared = reusablePrepared
     else {
       return
     }
     let edits: SavedRetryEdits?
     if case .preview(let preview) = importCoordinator?.state {
-      let captured = SavedRetryEdits(
-        serverID: currentServerID,
-        submissionKey: preview.prepared.submissionKey,
-        destinationDir: preview.destinationDir,
-        isDestinationOverridden: preview.isDestinationOverridden,
-        startImmediately: preview.startImmediately,
-        fileSelection: preview.prepared.supportsFileSelection ? preview.fileSelection : nil,
-        selectedCategory: preview.selectedCategory,
-        isCategoryOverridden: preview.isCategoryOverridden,
-        selectedLabels: preview.selectedLabels,
-        isLabelsOverridden: preview.isLabelsOverridden
-      )
+      let captured = Self.makeSavedRetryEdits(from: preview, serverID: currentServerID)
       pendingRetryEdits = captured
       edits = captured
-    } else if let pendingRetryEdits, pendingRetryEdits.serverID == currentServerID {
+    } else if let pendingRetryEdits,
+      pendingRetryEdits.serverID == currentServerID,
+      pendingRetryEdits.submissionKey == prepared.submissionKey
+    {
       edits = pendingRetryEdits
     } else {
       pendingRetryEdits = nil
@@ -372,6 +364,7 @@ public final class MobileShareExtensionCoordinator {
       coordinator.state == .preview(confirmed)
     else { return nil }
 
+    pendingRetryEdits = Self.makeSavedRetryEdits(from: confirmed, serverID: server.id)
     let outcome = await coordinator.submit(profile: server.profile)
     guard let outcome else { return nil }
     switch outcome {
@@ -380,7 +373,7 @@ public final class MobileShareExtensionCoordinator {
       pendingRetryEdits = nil
       tempFilesBox.cleanupAll()
     case .cancelled:
-      break
+      pendingRetryEdits = nil
     }
     return outcome
   }
@@ -620,16 +613,36 @@ public final class MobileShareExtensionCoordinator {
     else {
       return
     }
-    if let matchingEdits, matchingEdits.submissionKey == freshPreview.prepared.submissionKey {
-      applyRetryEdits(
-        matchingEdits,
-        to: coordinator,
-        freshPreview: freshPreview,
-        profile: server.profile,
-        invalidDestinationToRestore: invalidDestinationToRestore
-      )
+    if let matchingEdits {
+      if matchingEdits.submissionKey == freshPreview.prepared.submissionKey {
+        applyRetryEdits(
+          matchingEdits,
+          to: coordinator,
+          freshPreview: freshPreview,
+          profile: server.profile,
+          invalidDestinationToRestore: invalidDestinationToRestore
+        )
+      }
       pendingRetryEdits = nil
     }
+  }
+
+  private static func makeSavedRetryEdits(
+    from preview: MobileImportPreview,
+    serverID: UUID
+  ) -> SavedRetryEdits {
+    SavedRetryEdits(
+      serverID: serverID,
+      submissionKey: preview.prepared.submissionKey,
+      destinationDir: preview.destinationDir,
+      isDestinationOverridden: preview.isDestinationOverridden,
+      startImmediately: preview.startImmediately,
+      fileSelection: preview.prepared.supportsFileSelection ? preview.fileSelection : nil,
+      selectedCategory: preview.selectedCategory,
+      isCategoryOverridden: preview.isCategoryOverridden,
+      selectedLabels: preview.selectedLabels,
+      isLabelsOverridden: preview.isLabelsOverridden
+    )
   }
 
   private func applyRetryEdits(

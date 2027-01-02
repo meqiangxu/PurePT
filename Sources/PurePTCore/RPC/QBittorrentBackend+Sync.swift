@@ -349,6 +349,97 @@ extension QBittorrentBackend {
     return FleetPollTelemetry(stats: stats, summaries: summaries)
   }
 
+  /// Fetches fleet telemetry and optionally inspects secondary trackers for error detection.
+  public func getFleetTelemetry(
+    timeout: TimeInterval,
+    inspectAllErrors: Bool
+  ) async throws -> FleetPollTelemetry {
+    guard inspectAllErrors else {
+      return try await getFleetTelemetry(timeout: timeout)
+    }
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    async let transferData = requestData(
+      endpoint: "transfer/info",
+      method: "GET",
+      timeout: timeout,
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+    async let infoData = requestData(
+      endpoint: "torrents/info",
+      method: "GET",
+      timeout: timeout,
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen
+    )
+
+    let rawTransfer = try await transferData
+    let rawInfo = try await infoData
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let transfer = try decodeJSON(QBittorrentTransferInfo.self, from: rawTransfer)
+    let patches = try decodeTorrentInfo(from: rawInfo)
+
+    var tempState = QBittorrentServerState()
+    tempState.dlInfoSpeed = max(0, transfer.dlInfoSpeed ?? 0)
+    tempState.upInfoSpeed = max(0, transfer.upInfoSpeed ?? 0)
+    tempState.dlInfoData = max(0, transfer.dlInfoData ?? 0)
+    tempState.upInfoData = max(0, transfer.upInfoData ?? 0)
+
+    let now = Date()
+    let snapshots = patches.map { patch in
+      let normalizedHash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      return QBittorrentTorrentSnapshot(hash: normalizedHash, patch: patch)
+    }
+    for snapshot in snapshots where !snapshot.hash.isEmpty {
+      guard let entry = cache.trackersByHash[snapshot.hash] else { continue }
+      let isExpired = now.timeIntervalSince(entry.fetchedAt) >= Self.trackerCacheTTL
+      let recoveredToWorkingTracker =
+        !snapshot.tracker.isEmpty
+        && !entry.trackers.contains {
+          $0.announce == snapshot.tracker && $0.lastAnnounceSucceeded
+        }
+      let announces = Set(entry.trackers.map { TrackerURLValidator.identityBytes($0.announce) })
+      let countMismatched =
+        snapshot.hasTrackersCount && announces.count != snapshot.trackersCount
+      if isExpired || entry.healthInvalidated || recoveredToWorkingTracker || countMismatched {
+        cache.trackersByHash.removeValue(forKey: snapshot.hash)
+      }
+    }
+    let (_, incomplete) = await probeTrackersForSnapshots(
+      snapshots,
+      now: now,
+      expectedEpoch: expectedEpoch,
+      expectedResetGen: expectedResetGen,
+      resolveTrackers: false,
+      inspectAllErrors: true
+    )
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let stats = tempState.toSessionStats(torrents: snapshots)
+    let summaries = snapshots.map { snapshot in
+      let isCompleteWithoutProbe =
+        snapshot.hasTrackersCount
+        && (snapshot.trackersCount == 0
+          || (snapshot.trackersCount == 1 && !snapshot.tracker.isEmpty))
+      let cachedTrackers =
+        isCompleteWithoutProbe
+        ? nil
+        : cache.trackersByHash[snapshot.hash]?.snapshotTrackers(forRules: false)
+      return FleetTorrentSummary(torrent: snapshot.toTorrent(cachedTrackers: cachedTrackers))
+    }
+    return FleetPollTelemetry(
+      stats: stats,
+      summaries: summaries,
+      hasIncompleteTrackerInspection: incomplete
+    )
+  }
+
   /// Checks whether qBittorrent reports `"connected"` in `transfer/info`.
   public func portTest() async throws -> Bool {
     let data = try await requestData(endpoint: "transfer/info", method: "GET")

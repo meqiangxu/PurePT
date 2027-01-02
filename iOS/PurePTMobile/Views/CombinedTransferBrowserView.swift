@@ -64,6 +64,9 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
             unsafeServersBanner
           }
           filterBar
+          if coordinator.hasIncompleteErrorInspection {
+            incompleteErrorInspectionBanner
+          }
         }
         .listRowInsets(EdgeInsets())
         .buttonStyle(.borderless)
@@ -308,6 +311,47 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
             Button(L10n.string("Retry")) {
               Task {
                 await coordinator.refreshServer(id: server.id, forceSessionFetch: true)
+              }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(server.isPolling)
+          }
+        }
+      }
+    }
+    .padding(10)
+    .background(
+      MobileTheme.warningSurface.color(for: colorScheme),
+      in: RoundedRectangle(cornerRadius: 10)
+    )
+    .padding(.horizontal)
+    .padding(.bottom, 8)
+  }
+
+  private var incompleteErrorInspectionBanner: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ForEach(coordinator.incompleteErrorInspectionServers) { server in
+        MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
+          VStack(alignment: .leading, spacing: 2) {
+            Label(
+              L10n.format("Tracker check incomplete on %@", server.profileName),
+              systemImage: "exclamationmark.triangle"
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+            Text(L10n.string("Some secondary tracker errors may not be shown."))
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if !dynamicTypeSize.isAccessibilitySize {
+            Spacer(minLength: 4)
+          }
+          if server.canPoll {
+            Button(L10n.string("Retry")) {
+              Task {
+                await coordinator.refreshServer(id: server.id, forceSessionFetch: false)
               }
             }
             .buttonStyle(.bordered)
