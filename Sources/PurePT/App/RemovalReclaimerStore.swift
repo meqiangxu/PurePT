@@ -12,13 +12,18 @@ final class RemovalReclaimerStore {
   var removalSafetyRevision: UInt64 = 0
   var payloadGroupingRevision: UInt64 = 0
   var reclaimInputsRevision: UInt64 = 0
+  var cachedReclaimReportRevision: UInt64 = 0
 
   @ObservationIgnored var cachedRemovalSafetyFingerprint:
     (revision: UInt64, fingerprint: RemovalSafetyKey.PayloadFingerprint)?
   @ObservationIgnored var removalSafetyFingerprintRecomputeCountForTesting: Int = 0
   @ObservationIgnored var activePayloadGrouping: PayloadGroupingTask?
   @ObservationIgnored var cachedPayloadGroups: CachedPayloadGroups?
-  @ObservationIgnored var cachedReclaimReport: CachedReclaimReport?
+  @ObservationIgnored var cachedReclaimReport: CachedReclaimReport? {
+    didSet {
+      cachedReclaimReportRevision &+= 1
+    }
+  }
   @ObservationIgnored var activeReclaimBuild: ActiveReclaimReportBuild?
   @ObservationIgnored var trackerRefresh:
     (epoch: Int, ids: Set<TorrentID>, task: Task<Bool, Never>)?
