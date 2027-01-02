@@ -1,0 +1,1150 @@
+import CryptoKit
+import Foundation
+
+/// Options bounding memory, item size, and concurrency during original metadata discovery.
+public struct TaskMetadataResolutionOptions: Sendable {
+  /// Maximum permitted byte size for a single candidate torrent file.
+  public let maxItemBytes: Int
+  /// Maximum aggregate bytes retained in memory across all discovered candidates.
+  public let maxTotalBytes: Int
+  /// Maximum concurrent backend export requests.
+  public let maxConcurrentReads: Int
+
+  /// Creates bounded discovery options.
+  public init(
+    maxItemBytes: Int = TorrentFileParser.maxTorrentFileBytes,
+    maxTotalBytes: Int = 256 * 1024 * 1024,
+    maxConcurrentReads: Int = 4
+  ) {
+    self.maxItemBytes = max(1, maxItemBytes)
+    self.maxTotalBytes = max(self.maxItemBytes, maxTotalBytes)
+    self.maxConcurrentReads = max(1, maxConcurrentReads)
+  }
+}
+
+/// Validated candidate torrent file held strictly in memory during resolution.
+public struct ValidatedTorrentCandidate: Equatable, Sendable {
+  /// Lowercase 40-character SHA-1 infohash when present.
+  public let infoHashV1: String?
+  /// Lowercase 64-character SHA-256 infohash when present.
+  public let infoHashV2: String?
+  /// SHA-256 hex digest of the raw original torrent bytes.
+  public let rawSHA256: String
+  /// Suggested basename for manual recovery; never trusted as a path.
+  public let suggestedFilename: String
+  /// Whether the BitTorrent private flag is set.
+  public let isPrivate: Bool
+  /// Normalized deduplicated tracker hosts extracted from announce tiers.
+  public let sanitizedTrackerHosts: [String]
+  /// SHA-256 hex fingerprint of sorted normalized announce URLs without storing plaintext URLs.
+  public let announceSetFingerprint: String?
+  /// Provenance describing where this candidate was read from.
+  public let provenance: TaskMetadataProvenance
+  /// Exact original torrent bytes preserved unmodified.
+  public let rawData: Data
+
+  /// Returns all canonical identities represented by this candidate.
+  public var canonicalIdentities: [String] {
+    var ids: [String] = []
+    if let v1 = infoHashV1 { ids.append(v1) }
+    if let v2 = infoHashV2 { ids.append(v2) }
+    return ids
+  }
+}
+
+/// Read-only single-pass index of validated original files discovered across metadata folders.
+public struct TaskMetadataFolderIndex: Sendable {
+  /// Validated candidates grouped by canonical v1 or v2 infohash.
+  public let candidatesByIdentity: [String: [ValidatedTorrentCandidate]]
+  /// Explicit metadata roots that were missing, unmounted, or unreadable.
+  public let unavailableRoots: [String]
+  /// Number of readable metadata roots scanned.
+  public let scannedRootCount: Int
+  /// Total number of duplicate byte-identical files collapsed during indexing.
+  public let duplicateFileCount: Int
+  /// Number of unreadable files encountered during scanning.
+  public let readFailureCount: Int
+  /// Number of corrupt or invalid torrent files skipped without hiding siblings.
+  public let corruptFileCount: Int
+  /// Number of resume-only records encountered without matching torrent metadata.
+  public let resumeOnlyCount: Int
+  /// Number of unrelated non-torrent files ignored.
+  public let unrelatedFileCount: Int
+  /// Number of distinct valid original files retained in memory.
+  public let uniqueValidCount: Int
+  /// True when at least one requested root was unavailable.
+  public var hasUnavailableCoverage: Bool {
+    !unavailableRoots.isEmpty
+  }
+
+  /// Creates an indexed folder scan snapshot.
+  public init(
+    candidatesByIdentity: [String: [ValidatedTorrentCandidate]],
+    unavailableRoots: [String],
+    scannedRootCount: Int,
+    duplicateFileCount: Int,
+    readFailureCount: Int,
+    corruptFileCount: Int,
+    resumeOnlyCount: Int,
+    unrelatedFileCount: Int,
+    uniqueValidCount: Int
+  ) {
+    self.candidatesByIdentity = candidatesByIdentity
+    self.unavailableRoots = unavailableRoots
+    self.scannedRootCount = scannedRootCount
+    self.duplicateFileCount = duplicateFileCount
+    self.readFailureCount = readFailureCount
+    self.corruptFileCount = corruptFileCount
+    self.resumeOnlyCount = resumeOnlyCount
+    self.unrelatedFileCount = unrelatedFileCount
+    self.uniqueValidCount = uniqueValidCount
+  }
+
+  /// Counts how many expected canonical task identities have at least one indexed candidate.
+  public func matchedCount(for expectedTaskIDs: [String]) -> Int {
+    expectedTaskIDs.reduce(0) { count, taskID in
+      let normalized = TorrentID.normalize(taskID)
+      let matches = candidatesByIdentity[normalized] ?? []
+      return count + (matches.isEmpty ? 0 : 1)
+    }
+  }
+}
+
+/// Thread-safe counter box used to record directory enumerator errors.
+private final class ErrorCounterBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = 0
+
+  func increment() {
+    lock.lock()
+    value += 1
+    lock.unlock()
+  }
+
+  func current() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+}
+
+/// Read-only scanner and validator for original torrent metadata files.
+public enum TaskMetadataFolderScanner: Sendable {
+  private static let resumeExtensions: Set<String> = ["fastresume", "resume"]
+
+  /// Scans explicit metadata folders in one read-only pass without modifying any files.
+  public static func scan(
+    metadataRoots: [URL],
+    options: TaskMetadataResolutionOptions = TaskMetadataResolutionOptions(),
+    fileManager: FileManager = .default
+  ) throws -> TaskMetadataFolderIndex {
+    var candidatesByIdentity: [String: [ValidatedTorrentCandidate]] = [:]
+    var seenDigests = Set<String>()
+    var unavailableRoots: [String] = []
+    var scannedRootCount = 0
+    var duplicateFileCount = 0
+    let errorCounter = ErrorCounterBox()
+    var corruptFileCount = 0
+    var resumeOnlyCount = 0
+    var unrelatedFileCount = 0
+    var uniqueValidCount = 0
+    var totalRetainedBytes = 0
+
+    for root in metadataRoots {
+      try Task.checkCancellation()
+      let standardized = root.standardizedFileURL
+      var isDirectory: ObjCBool = false
+      guard fileManager.fileExists(atPath: standardized.path, isDirectory: &isDirectory),
+        isDirectory.boolValue
+      else {
+        unavailableRoots.append(
+          SensitiveTextRedactor.redactSensitiveText(standardized.lastPathComponent)
+        )
+        continue
+      }
+      scannedRootCount += 1
+
+      guard
+        let enumerator = fileManager.enumerator(
+          at: standardized,
+          includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+          options: [.skipsHiddenFiles],
+          errorHandler: { _, _ in
+            errorCounter.increment()
+            return true
+          }
+        )
+      else {
+        unavailableRoots.append(
+          SensitiveTextRedactor.redactSensitiveText(standardized.lastPathComponent)
+        )
+        continue
+      }
+
+      while let nextObject = enumerator.nextObject() {
+        try Task.checkCancellation()
+        guard let fileURL = nextObject as? URL else { continue }
+        let ext = fileURL.pathExtension.lowercased()
+        let resourceValues: URLResourceValues
+        do {
+          resourceValues = try fileURL.resourceValues(
+            forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+          )
+        } catch {
+          errorCounter.increment()
+          continue
+        }
+        if resourceValues.isSymbolicLink == true {
+          continue
+        }
+        guard resourceValues.isRegularFile == true else { continue }
+
+        if resumeExtensions.contains(ext) {
+          resumeOnlyCount += 1
+          continue
+        }
+        guard ext == "torrent" else {
+          unrelatedFileCount += 1
+          continue
+        }
+
+        if let fileSize = resourceValues.fileSize, fileSize > options.maxItemBytes {
+          corruptFileCount += 1
+          continue
+        }
+
+        let data: Data
+        do {
+          let handle = try FileHandle(forReadingFrom: fileURL)
+          defer { try? handle.close() }
+          let readLimit = options.maxItemBytes < Int.max ? options.maxItemBytes + 1 : Int.max
+          data = try handle.read(upToCount: readLimit) ?? Data()
+        } catch {
+          errorCounter.increment()
+          continue
+        }
+
+        guard data.count <= options.maxItemBytes else {
+          corruptFileCount += 1
+          continue
+        }
+
+        guard
+          let candidate = try? TaskMetadataValidator.validateCandidate(
+            data: data,
+            suggestedFilename: fileURL.lastPathComponent,
+            provenance: .approvedMetadataFolder,
+            maxBytes: options.maxItemBytes
+          )
+        else {
+          corruptFileCount += 1
+          continue
+        }
+
+        if seenDigests.contains(candidate.rawSHA256) {
+          duplicateFileCount += 1
+          continue
+        }
+        guard totalRetainedBytes <= options.maxTotalBytes,
+          data.count <= options.maxTotalBytes - totalRetainedBytes
+        else {
+          throw TaskArchiveError.validationFailed(
+            "Total in-memory metadata size exceeded the configured safety limit."
+          )
+        }
+        seenDigests.insert(candidate.rawSHA256)
+        totalRetainedBytes += data.count
+        uniqueValidCount += 1
+
+        for identity in candidate.canonicalIdentities {
+          var list = candidatesByIdentity[identity] ?? []
+          if !list.contains(where: { $0.rawSHA256 == candidate.rawSHA256 }) {
+            list.append(candidate)
+            candidatesByIdentity[identity] = list
+          }
+        }
+      }
+    }
+
+    return TaskMetadataFolderIndex(
+      candidatesByIdentity: candidatesByIdentity,
+      unavailableRoots: unavailableRoots,
+      scannedRootCount: scannedRootCount,
+      duplicateFileCount: duplicateFileCount,
+      readFailureCount: errorCounter.current(),
+      corruptFileCount: corruptFileCount,
+      resumeOnlyCount: resumeOnlyCount,
+      unrelatedFileCount: unrelatedFileCount,
+      uniqueValidCount: uniqueValidCount
+    )
+  }
+}
+
+/// Pure validation helpers for torrent bencode bytes, infohashes, and tracker evidence.
+public enum TaskMetadataValidator: Sendable {
+  /// Validates raw torrent bytes and returns an in-memory candidate without mutating bytes.
+  public static func validateCandidate(
+    data: Data,
+    suggestedFilename: String,
+    provenance: TaskMetadataProvenance,
+    maxBytes: Int = TorrentFileParser.maxTorrentFileBytes
+  ) throws -> ValidatedTorrentCandidate {
+    guard !data.isEmpty, data.count <= maxBytes else {
+      throw TaskArchiveError.validationFailed("Candidate torrent file is empty or too large.")
+    }
+    guard data.first == UInt8(ascii: "d") else {
+      throw TaskArchiveError.validationFailed("Candidate bytes do not start with a bencode dict.")
+    }
+
+    // Strict single-pass structural check for EOF, ASCII-digit lengths, announce URLs,
+    // and BEP 52 piece layers before computing infohashes.
+    let announceURLs = try inspectRootAndExtractAnnounceURLs(from: data)
+
+    let metadata: TorrentFileMetadata
+    do {
+      metadata = try TorrentFileParser.parse(
+        data: data,
+        sourceURL: nil,
+        maxBytes: maxBytes,
+        requirePayload: true
+      )
+    } catch {
+      throw TaskArchiveError.validationFailed("Candidate is not a valid supported torrent file.")
+    }
+    guard metadata.hasKnownFileLayout else {
+      throw TaskArchiveError.validationFailed("Candidate has an unsupported torrent file layout.")
+    }
+
+    let infoHashV1: String?
+    let infoHashV2: String?
+    guard let primary = metadata.infoHash else {
+      throw TaskArchiveError.validationFailed("Candidate is missing a canonical infohash.")
+    }
+    let normalized = TorrentID.normalize(primary)
+    if normalized.count == 40 {
+      infoHashV1 = normalized
+      infoHashV2 = metadata.hybridInfoHashV2.map(TorrentID.normalize)
+    } else if normalized.count == 64 {
+      infoHashV1 = nil
+      infoHashV2 = normalized
+    } else {
+      throw TaskArchiveError.validationFailed("Candidate infohash length is unsupported.")
+    }
+
+    let fingerprint = computeAnnounceSetFingerprint(urls: announceURLs)
+    let safeName = sanitizeFilename(
+      suggestedFilename,
+      fallbackStem: infoHashV1 ?? infoHashV2 ?? "torrent"
+    )
+    return ValidatedTorrentCandidate(
+      infoHashV1: infoHashV1,
+      infoHashV2: infoHashV2,
+      rawSHA256: sha256Hex(data),
+      suggestedFilename: safeName,
+      isPrivate: metadata.isPrivate,
+      sanitizedTrackerHosts: Array(Set(metadata.trackerHosts.map { $0.lowercased() })).sorted(),
+      announceSetFingerprint: fingerprint,
+      provenance: provenance,
+      rawData: data
+    )
+  }
+
+  /// Computes a SHA-256 hex fingerprint over sorted normalized announce URLs.
+  public static func computeAnnounceSetFingerprint(urls: [String]) -> String? {
+    let normalized = Array(
+      Set(
+        urls.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+          .filter { !$0.isEmpty }
+      )
+    ).sorted()
+    guard !normalized.isEmpty else { return nil }
+    let joined = normalized.joined(separator: "\n")
+    return sha256Hex(Data(joined.utf8))
+  }
+
+  /// Extracts announce URLs strictly from raw bencode bytes without partial fallbacks.
+  public static func computeAnnounceSetFingerprint(fromRawTorrent data: Data) -> String? {
+    guard let urls = try? inspectRootAndExtractAnnounceURLs(from: data) else {
+      return nil
+    }
+    return computeAnnounceSetFingerprint(urls: urls)
+  }
+
+  /// Rejects HTML web pages, magnet URIs, and non-bencode responses from HTTP export endpoints.
+  public static func isAcceptableExportResponse(data: Data, contentType: String?) -> Bool {
+    guard !data.isEmpty, data.first == UInt8(ascii: "d") else {
+      return false
+    }
+    if let contentType = contentType?.lowercased() {
+      if contentType.contains("text/html")
+        || contentType.contains("application/xhtml")
+        || contentType.contains("application/json")
+      {
+        return false
+      }
+    }
+    if let prefix = String(data: data.prefix(64), encoding: .utf8)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    {
+      if prefix.hasPrefix("<!doctype")
+        || prefix.hasPrefix("<html")
+        || prefix.hasPrefix("magnet:?")
+      {
+        return false
+      }
+    }
+    return true
+  }
+
+  /// Sanitizes an untrusted filename and fallback stem into a safe basename.
+  public static func sanitizeFilename(_ raw: String, fallbackStem: String) -> String {
+    let safeStem = sanitizeBasenameComponent(fallbackStem, defaultValue: "torrent")
+    let stripped = raw.replacingOccurrences(of: "\\", with: "/")
+    let last = stripped.split(separator: "/").last.map(String.init) ?? ""
+    var cleaned =
+      last
+      .replacingOccurrences(of: "\0", with: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+      cleaned = "\(safeStem).torrent"
+    }
+    if !cleaned.lowercased().hasSuffix(".torrent") {
+      cleaned += ".torrent"
+    }
+    // Keep filenames comfortably below NAME_MAX (255 bytes).
+    if cleaned.utf8.count > 200 {
+      cleaned = "\(safeStem).torrent"
+    }
+    return cleaned
+  }
+
+  private static func sanitizeBasenameComponent(_ raw: String, defaultValue: String) -> String {
+    let stripped = raw.replacingOccurrences(of: "\\", with: "/")
+    let last = stripped.split(separator: "/").last.map(String.init) ?? ""
+    let filtered = String(
+      last.unicodeScalars.filter { scalar in
+        scalar.value != 0 && scalar != "/" && scalar != "\\"
+      }
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !filtered.isEmpty, filtered != ".", filtered != ".." else {
+      return defaultValue
+    }
+    var trimmed = ""
+    for character in filtered {
+      let next = trimmed + String(character)
+      if next.utf8.count > 64 {
+        break
+      }
+      trimmed = next
+    }
+    if trimmed.isEmpty || trimmed == "." || trimmed == ".." {
+      return defaultValue
+    }
+    return trimmed
+  }
+
+  /// Returns a lowercase SHA-256 hex digest of raw bytes.
+  public static func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// Validates root bencode framing, EOF, piece layers, and extracts all announce URLs.
+  private static func inspectRootAndExtractAnnounceURLs(from data: Data) throws -> [String] {
+    var cursor = data.startIndex
+    guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "d") else {
+      throw TaskArchiveError.validationFailed("Root torrent value must be a bencode dictionary.")
+    }
+    cursor += 1
+    var urls: [String] = []
+    var sawInfo = false
+
+    while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+      guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+        throw TaskArchiveError.validationFailed("Invalid bencode dictionary key.")
+      }
+      let key = decodeBencodeString(keyData)
+
+      if key == "announce" {
+        guard let valData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid announce URL entry.")
+        }
+        let value = decodeBencodeString(valData)
+        if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          urls.append(value)
+        }
+      } else if key == "announce-list" {
+        guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "l") else {
+          throw TaskArchiveError.validationFailed("Invalid announce-list container.")
+        }
+        cursor += 1
+        while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+          guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "l") else {
+            throw TaskArchiveError.validationFailed("Invalid announce-list tier.")
+          }
+          cursor += 1
+          while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+            guard let entryData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+              throw TaskArchiveError.validationFailed("Invalid announce-list URL entry.")
+            }
+            let entry = decodeBencodeString(entryData)
+            if !entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              urls.append(entry)
+            }
+          }
+          guard cursor < data.endIndex else {
+            throw TaskArchiveError.validationFailed("Unterminated announce-list tier.")
+          }
+          cursor += 1
+        }
+        guard cursor < data.endIndex else {
+          throw TaskArchiveError.validationFailed("Unterminated announce-list.")
+        }
+        cursor += 1
+      } else if key == "piece layers" {
+        try validatePieceLayers(in: data, cursor: &cursor)
+      } else if key == "info" {
+        sawInfo = true
+        try validateInfoFileTreeIfPresent(in: data, cursor: &cursor)
+      } else {
+        guard skipStrictBencodeValue(in: data, cursor: &cursor, depth: 1) else {
+          throw TaskArchiveError.validationFailed("Malformed bencode field in torrent.")
+        }
+      }
+    }
+
+    guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "e") else {
+      throw TaskArchiveError.validationFailed("Unterminated root torrent dictionary.")
+    }
+    cursor += 1
+    guard cursor == data.endIndex else {
+      throw TaskArchiveError.validationFailed("Unexpected trailing bytes after root dictionary.")
+    }
+    guard sawInfo else {
+      throw TaskArchiveError.validationFailed("Torrent file is missing required info dictionary.")
+    }
+    return urls
+  }
+
+  private static func validatePieceLayers(in data: Data, cursor: inout Data.Index) throws {
+    guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "d") else {
+      throw TaskArchiveError.validationFailed("BEP 52 piece layers must be a dictionary.")
+    }
+    cursor += 1
+    while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+      guard let rootKey = readStrictBencodeBytes(from: data, cursor: &cursor),
+        rootKey.count == 32,
+        let layerBytes = readStrictBencodeBytes(from: data, cursor: &cursor),
+        !layerBytes.isEmpty,
+        layerBytes.count.isMultiple(of: 32)
+      else {
+        throw TaskArchiveError.validationFailed("Invalid or unsupported BEP 52 piece layer entry.")
+      }
+    }
+    guard cursor < data.endIndex else {
+      throw TaskArchiveError.validationFailed("Unterminated BEP 52 piece layers dictionary.")
+    }
+    cursor += 1
+  }
+
+  /// Validates BEP 52 file tree whenever present inside a v2 or hybrid info dictionary.
+  private static func validateInfoFileTreeIfPresent(
+    in data: Data,
+    cursor: inout Data.Index
+  ) throws {
+    guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "d") else {
+      throw TaskArchiveError.validationFailed("Torrent info value must be a dictionary.")
+    }
+    cursor += 1
+    var metaVersion: Int64?
+    var fileTreeRange: Range<Data.Index>?
+    while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+      guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+        throw TaskArchiveError.validationFailed("Invalid key in info dictionary.")
+      }
+      let key = decodeBencodeString(keyData)
+      let valueStart = cursor
+      if key == "meta version" {
+        guard let value = readStrictBencodeInt(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid meta version integer.")
+        }
+        metaVersion = value
+      } else {
+        guard skipStrictBencodeValue(in: data, cursor: &cursor, depth: 2) else {
+          throw TaskArchiveError.validationFailed("Malformed value inside info dictionary.")
+        }
+        if key == "file tree" {
+          fileTreeRange = valueStart..<cursor
+        }
+      }
+    }
+    guard cursor < data.endIndex else {
+      throw TaskArchiveError.validationFailed("Unterminated info dictionary.")
+    }
+    cursor += 1
+    if metaVersion == 2, let range = fileTreeRange {
+      var treeCursor = range.lowerBound
+      try validateV2FileTreeNode(
+        in: data,
+        cursor: &treeCursor,
+        end: range.upperBound,
+        depth: 0
+      )
+      guard treeCursor == range.upperBound else {
+        throw TaskArchiveError.validationFailed("Trailing bytes in BEP 52 file tree.")
+      }
+    }
+  }
+
+  private static func validateV2FileTreeNode(
+    in data: Data,
+    cursor: inout Data.Index,
+    end: Data.Index,
+    depth: Int
+  ) throws {
+    guard depth < TorrentFileParser.maxBencodeDepth,
+      cursor < end,
+      data[cursor] == UInt8(ascii: "d")
+    else {
+      throw TaskArchiveError.validationFailed("Invalid BEP 52 file tree dictionary.")
+    }
+    cursor += 1
+    var entryCount = 0
+    var sawLeaf = false
+    while cursor < end && data[cursor] != UInt8(ascii: "e") {
+      guard let nameData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+        throw TaskArchiveError.validationFailed("Invalid BEP 52 file tree key.")
+      }
+      let name = decodeBencodeString(nameData)
+      entryCount += 1
+      if name.isEmpty {
+        sawLeaf = true
+        try validateV2FileLeaf(in: data, cursor: &cursor, end: end)
+      } else {
+        guard name != ".",
+          name != "..",
+          !name.contains("/"),
+          !name.contains("\0")
+        else {
+          throw TaskArchiveError.validationFailed("Invalid path component in BEP 52 file tree.")
+        }
+        try validateV2FileTreeNode(in: data, cursor: &cursor, end: end, depth: depth + 1)
+      }
+    }
+    guard cursor < end, entryCount > 0, !(sawLeaf && entryCount > 1) else {
+      throw TaskArchiveError.validationFailed("Invalid or empty BEP 52 file tree node.")
+    }
+    cursor += 1
+  }
+
+  private static func validateV2FileLeaf(
+    in data: Data,
+    cursor: inout Data.Index,
+    end: Data.Index
+  ) throws {
+    guard cursor < end, data[cursor] == UInt8(ascii: "d") else {
+      throw TaskArchiveError.validationFailed("BEP 52 file leaf must be a dictionary.")
+    }
+    cursor += 1
+    var length: Int64?
+    var piecesRootLength: Int?
+    var isPadding = false
+    while cursor < end && data[cursor] != UInt8(ascii: "e") {
+      guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+        throw TaskArchiveError.validationFailed("Invalid key in BEP 52 file leaf.")
+      }
+      let key = decodeBencodeString(keyData)
+      if key == "length" {
+        guard let value = readStrictBencodeInt(from: data, cursor: &cursor), value >= 0 else {
+          throw TaskArchiveError.validationFailed("Invalid length in BEP 52 file leaf.")
+        }
+        length = value
+      } else if key == "pieces root" {
+        guard let bytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid pieces root in BEP 52 file leaf.")
+        }
+        piecesRootLength = bytes.count
+      } else if key == "attr" {
+        guard let attrBytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid attr in BEP 52 file leaf.")
+        }
+        isPadding = decodeBencodeString(attrBytes).contains("p")
+      } else {
+        guard skipStrictBencodeValue(in: data, cursor: &cursor, depth: 2) else {
+          throw TaskArchiveError.validationFailed("Malformed value in BEP 52 file leaf.")
+        }
+      }
+    }
+    guard cursor < end, let fileLength = length else {
+      throw TaskArchiveError.validationFailed("BEP 52 file leaf missing required length.")
+    }
+    if fileLength > 0 && !isPadding && piecesRootLength != 32 {
+      throw TaskArchiveError.validationFailed("BEP 52 file leaf missing 32-byte pieces root.")
+    }
+    cursor += 1
+  }
+
+  private static func readStrictBencodeInt(from data: Data, cursor: inout Data.Index) -> Int64? {
+    guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "i") else { return nil }
+    cursor += 1
+    let start = cursor
+    while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+      cursor += 1
+    }
+    guard cursor < data.endIndex, cursor > start,
+      let str = String(data: data[start..<cursor], encoding: .ascii),
+      let value = Int64(str)
+    else {
+      return nil
+    }
+    cursor += 1
+    return value
+  }
+
+  private static func decodeBencodeString(_ data: Data) -> String {
+    String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+  }
+
+  private static func readStrictBencodeBytes(from data: Data, cursor: inout Data.Index) -> Data? {
+    let start = cursor
+    while cursor < data.endIndex && data[cursor] != UInt8(ascii: ":") {
+      cursor += 1
+    }
+    guard cursor < data.endIndex else { return nil }
+    let lenSlice = data[start..<cursor]
+    guard !lenSlice.isEmpty,
+      lenSlice.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+      let lenStr = String(data: lenSlice, encoding: .ascii),
+      let length = Int(lenStr),
+      length >= 0
+    else {
+      return nil
+    }
+    cursor += 1
+    guard length <= data.endIndex - cursor else { return nil }
+    let end = cursor + length
+    let slice = data[cursor..<end]
+    cursor = end
+    return slice
+  }
+
+  private static func skipStrictBencodeValue(
+    in data: Data,
+    cursor: inout Data.Index,
+    depth: Int
+  ) -> Bool {
+    guard depth < TorrentFileParser.maxBencodeDepth, cursor < data.endIndex else { return false }
+    switch data[cursor] {
+    case UInt8(ascii: "i"):
+      cursor += 1
+      let start = cursor
+      while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+        cursor += 1
+      }
+      guard cursor < data.endIndex, cursor > start,
+        let str = String(data: data[start..<cursor], encoding: .ascii),
+        Int64(str) != nil
+      else {
+        return false
+      }
+      cursor += 1
+      return true
+    case UInt8(ascii: "l"):
+      cursor += 1
+      while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+        if !skipStrictBencodeValue(in: data, cursor: &cursor, depth: depth + 1) {
+          return false
+        }
+      }
+      guard cursor < data.endIndex else { return false }
+      cursor += 1
+      return true
+    case UInt8(ascii: "d"):
+      cursor += 1
+      while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
+        guard readStrictBencodeBytes(from: data, cursor: &cursor) != nil,
+          skipStrictBencodeValue(in: data, cursor: &cursor, depth: depth + 1)
+        else {
+          return false
+        }
+      }
+      guard cursor < data.endIndex else { return false }
+      cursor += 1
+      return true
+    case UInt8(ascii: "0")...UInt8(ascii: "9"):
+      return readStrictBencodeBytes(from: data, cursor: &cursor) != nil
+    default:
+      return false
+    }
+  }
+}
+
+/// Output pairing a task resolution result with optional validated original bytes.
+public struct TaskResolvedEntry: Sendable {
+  /// Explicit resolution result for the task.
+  public let result: TaskOriginalResolutionResult
+  /// Validated candidate retained in memory only when status is validated.
+  public let candidate: ValidatedTorrentCandidate?
+
+  /// Creates a resolved task entry.
+  public init(result: TaskOriginalResolutionResult, candidate: ValidatedTorrentCandidate?) {
+    self.result = result
+    self.candidate = candidate
+  }
+}
+
+/// Read-only resolver matching selected tasks to validated original torrent files.
+public enum TaskMetadataResolver: Sendable {
+  /// Resolves one explicit outcome per task across optional backend export and folder index.
+  public static func resolve(
+    taskIDs: [TorrentID],
+    sourceEvidenceByTaskID: [String: TaskTrackerEvidence] = [:],
+    folderIndex: TaskMetadataFolderIndex? = nil,
+    explicitCandidatesByTaskID: [String: [ValidatedTorrentCandidate]] = [:],
+    backend: (any TorrentBackend)? = nil,
+    expectedProfileEpoch: UInt64? = nil,
+    options: TaskMetadataResolutionOptions = TaskMetadataResolutionOptions()
+  ) async throws -> [TaskResolvedEntry] {
+    // Normalize dictionary keys up front so uppercase hashes cannot bypass checks.
+    var normalizedEvidence: [String: TaskTrackerEvidence] = [:]
+    normalizedEvidence.reserveCapacity(sourceEvidenceByTaskID.count)
+    for (rawKey, value) in sourceEvidenceByTaskID {
+      let key = TorrentID.normalize(rawKey)
+      if let existing = normalizedEvidence[key], existing != value {
+        throw TaskArchiveError.validationFailed(
+          "Conflicting tracker evidence entries matched the same normalized task identity."
+        )
+      }
+      normalizedEvidence[key] = value
+    }
+
+    var normalizedExplicit: [String: [ValidatedTorrentCandidate]] = [:]
+    normalizedExplicit.reserveCapacity(explicitCandidatesByTaskID.count)
+    for (rawKey, list) in explicitCandidatesByTaskID {
+      let key = TorrentID.normalize(rawKey)
+      var merged = normalizedExplicit[key] ?? []
+      for item in list where !merged.contains(where: { $0.rawSHA256 == item.rawSHA256 }) {
+        merged.append(item)
+      }
+      normalizedExplicit[key] = merged
+    }
+
+    var entries: [TaskResolvedEntry] = []
+    entries.reserveCapacity(taskIDs.count)
+    var totalRetainedBytes = 0
+    var retainedDigests = Set<String>()
+
+    for taskID in taskIDs {
+      try Task.checkCancellation()
+      let key = taskID.rawValue
+
+      guard !taskID.isFallbackTransmissionID, taskID.isCanonicalInfoHash else {
+        entries.append(
+          TaskResolvedEntry(
+            result: TaskOriginalResolutionResult(
+              taskID: key,
+              status: .unresolvedIdentity,
+              confirmation: .rejected,
+              provenance: .unknown,
+              reason: "Task identifier is not a canonical v1 or v2 infohash.",
+              nextAction: "Refresh daemon metadata or supply a torrent with a canonical infohash."
+            ),
+            candidate: nil
+          )
+        )
+        continue
+      }
+
+      var candidates: [ValidatedTorrentCandidate] = []
+      var seenDigests = Set<String>()
+      var exportErrorResult: TaskOriginalResolutionResult?
+
+      func appendCandidate(_ candidate: ValidatedTorrentCandidate) throws {
+        guard seenDigests.insert(candidate.rawSHA256).inserted else { return }
+        if !retainedDigests.contains(candidate.rawSHA256) {
+          guard candidate.rawData.count <= options.maxItemBytes else {
+            throw TaskArchiveError.validationFailed(
+              "Candidate torrent file exceeded the maximum item size limit."
+            )
+          }
+          guard totalRetainedBytes <= options.maxTotalBytes,
+            candidate.rawData.count <= options.maxTotalBytes - totalRetainedBytes
+          else {
+            throw TaskArchiveError.validationFailed(
+              "Total in-memory metadata size exceeded the configured safety limit."
+            )
+          }
+          retainedDigests.insert(candidate.rawSHA256)
+          totalRetainedBytes += candidate.rawData.count
+        }
+        candidates.append(candidate)
+      }
+
+      if let explicit = normalizedExplicit[key] {
+        for candidate in explicit {
+          try appendCandidate(candidate)
+        }
+      }
+
+      if let indexed = folderIndex?.candidatesByIdentity[key] {
+        for candidate in indexed {
+          try appendCandidate(candidate)
+        }
+      }
+
+      if candidates.isEmpty, let backend {
+        let exportOutcome = try await backend.exportTorrentFile(
+          id: taskID,
+          timeout: 15,
+          expectedEpoch: expectedProfileEpoch
+        )
+        switch exportOutcome {
+        case .exported(let data, let contentType):
+          if !TaskMetadataValidator.isAcceptableExportResponse(
+            data: data,
+            contentType: contentType
+          ) {
+            exportErrorResult = TaskOriginalResolutionResult(
+              taskID: key,
+              status: .unsupportedFormat,
+              confirmation: .rejected,
+              provenance: .qbittorrentExport,
+              reason: "Backend returned non-torrent content instead of bencode metadata.",
+              nextAction: "Supply a validated original .torrent file manually."
+            )
+          } else {
+            let candidate: ValidatedTorrentCandidate?
+            do {
+              candidate = try TaskMetadataValidator.validateCandidate(
+                data: data,
+                suggestedFilename: "\(key).torrent",
+                provenance: .qbittorrentExport,
+                maxBytes: options.maxItemBytes
+              )
+            } catch {
+              candidate = nil
+              exportErrorResult = TaskOriginalResolutionResult(
+                taskID: key,
+                status: .unsupportedFormat,
+                confirmation: .rejected,
+                provenance: .qbittorrentExport,
+                reason: error.localizedDescription,
+                nextAction: "Supply a validated original .torrent file manually."
+              )
+            }
+            if let candidate {
+              try appendCandidate(candidate)
+            }
+          }
+        case .unsupported(let reason):
+          exportErrorResult = TaskOriginalResolutionResult(
+            taskID: key,
+            status: .unavailableSource,
+            confirmation: .rejected,
+            provenance: .qbittorrentExport,
+            reason: reason,
+            nextAction: "Select an approved local metadata folder or original .torrent file."
+          )
+        case .denied(let reason):
+          exportErrorResult = TaskOriginalResolutionResult(
+            taskID: key,
+            status: .unavailableSource,
+            confirmation: .rejected,
+            provenance: .qbittorrentExport,
+            reason: reason,
+            nextAction: "Verify backend permissions or supply an approved metadata folder."
+          )
+        case .missing(let reason):
+          exportErrorResult = TaskOriginalResolutionResult(
+            taskID: key,
+            status: .needsOriginalFile,
+            confirmation: .rejected,
+            provenance: .qbittorrentExport,
+            reason: reason,
+            nextAction: "Locate and validate the original .torrent file from backup storage."
+          )
+        case .conflict(let reason):
+          exportErrorResult = TaskOriginalResolutionResult(
+            taskID: key,
+            status: .conflict,
+            confirmation: .rejected,
+            provenance: .qbittorrentExport,
+            reason: reason,
+            nextAction: "Review the task identity and provide a trusted original .torrent file."
+          )
+        case .unavailable(let reason):
+          exportErrorResult = TaskOriginalResolutionResult(
+            taskID: key,
+            status: .unavailableSource,
+            confirmation: .rejected,
+            provenance: .qbittorrentExport,
+            reason: reason,
+            nextAction: "Reconnect to the source daemon or scan an offline metadata folder."
+          )
+        }
+      }
+
+      if candidates.isEmpty {
+        if let exportErrorResult {
+          entries.append(TaskResolvedEntry(result: exportErrorResult, candidate: nil))
+        } else if folderIndex?.hasUnavailableCoverage == true,
+          (folderIndex?.scannedRootCount ?? 0) == 0
+        {
+          entries.append(
+            TaskResolvedEntry(
+              result: TaskOriginalResolutionResult(
+                taskID: key,
+                status: .unavailableSource,
+                confirmation: .rejected,
+                provenance: .approvedMetadataFolder,
+                reason: "All configured metadata folders are unavailable or unmounted.",
+                nextAction: "Mount the metadata folder and run discovery again."
+              ),
+              candidate: nil
+            )
+          )
+        } else {
+          entries.append(
+            TaskResolvedEntry(
+              result: TaskOriginalResolutionResult(
+                taskID: key,
+                status: .needsOriginalFile,
+                confirmation: .rejected,
+                provenance: .unknown,
+                reason: "No matching validated original .torrent file was found.",
+                nextAction: "Provide the original .torrent file from backup storage."
+              ),
+              candidate: nil
+            )
+          )
+        }
+        continue
+      }
+
+      // Confirm identity match for every candidate.
+      let matchingCandidates = candidates.filter { $0.canonicalIdentities.contains(key) }
+      guard !matchingCandidates.isEmpty else {
+        entries.append(
+          TaskResolvedEntry(
+            result: TaskOriginalResolutionResult(
+              taskID: key,
+              status: .unresolvedIdentity,
+              confirmation: .rejected,
+              provenance: candidates[0].provenance,
+              reason: "Candidate infohash does not match the requested canonical task identity.",
+              nextAction: "Supply an original .torrent file matching the expected infohash."
+            ),
+            candidate: nil
+          )
+        )
+        continue
+      }
+
+      // Multiple distinct candidate variants must be retained for review, never auto-picked.
+      if matchingCandidates.count > 1 {
+        let digests = matchingCandidates.map(\.rawSHA256).sorted()
+        let hosts = Array(
+          Set(matchingCandidates.flatMap(\.sanitizedTrackerHosts))
+        ).sorted()
+        entries.append(
+          TaskResolvedEntry(
+            result: TaskOriginalResolutionResult(
+              taskID: key,
+              status: .conflict,
+              confirmation: .rejected,
+              provenance: matchingCandidates[0].provenance,
+              reason: "Multiple conflicting .torrent variants matched the same infohash.",
+              nextAction: "Inspect sanitized hosts and supply the trusted original file.",
+              infoHashV1: matchingCandidates[0].infoHashV1,
+              infoHashV2: matchingCandidates[0].infoHashV2,
+              sanitizedTrackerHosts: hosts,
+              conflictVariantDigests: digests
+            ),
+            candidate: nil
+          )
+        )
+        continue
+      }
+
+      let candidate = matchingCandidates[0]
+      if let evidence = normalizedEvidence[key] {
+        if let mismatchReason = trackerMismatchReason(candidate: candidate, evidence: evidence) {
+          entries.append(
+            TaskResolvedEntry(
+              result: TaskOriginalResolutionResult(
+                taskID: key,
+                status: .trackerMismatch,
+                confirmation: .rejected,
+                provenance: candidate.provenance,
+                reason: mismatchReason,
+                nextAction: "Supply a trusted replacement .torrent matching current tracker state.",
+                infoHashV1: candidate.infoHashV1,
+                infoHashV2: candidate.infoHashV2,
+                sanitizedTrackerHosts: candidate.sanitizedTrackerHosts
+              ),
+              candidate: nil
+            )
+          )
+          continue
+        }
+        entries.append(
+          TaskResolvedEntry(
+            result: TaskOriginalResolutionResult(
+              taskID: key,
+              status: .validated,
+              confirmation: .independentlyConfirmed,
+              provenance: candidate.provenance,
+              reason: "Original file matched identity and trusted tracker evidence.",
+              nextAction: "Ready to embed inside the encrypted task archive.",
+              infoHashV1: candidate.infoHashV1,
+              infoHashV2: candidate.infoHashV2,
+              sanitizedTrackerHosts: candidate.sanitizedTrackerHosts,
+              originalSHA256: candidate.rawSHA256
+            ),
+            candidate: candidate
+          )
+        )
+      } else {
+        entries.append(
+          TaskResolvedEntry(
+            result: TaskOriginalResolutionResult(
+              taskID: key,
+              status: .validated,
+              confirmation: .structurallyValid,
+              provenance: candidate.provenance,
+              reason: "Original file is structurally valid; no live source confirmed trackers.",
+              nextAction: "Confirm tracker hosts independently before migrating or restoring.",
+              infoHashV1: candidate.infoHashV1,
+              infoHashV2: candidate.infoHashV2,
+              sanitizedTrackerHosts: candidate.sanitizedTrackerHosts,
+              originalSHA256: candidate.rawSHA256
+            ),
+            candidate: candidate
+          )
+        )
+      }
+    }
+
+    return entries
+  }
+
+  private static func trackerMismatchReason(
+    candidate: ValidatedTorrentCandidate,
+    evidence: TaskTrackerEvidence
+  ) -> String? {
+    if let expectedPrivate = evidence.isPrivate, candidate.isPrivate != expectedPrivate {
+      return "Candidate private flag does not match current source evidence."
+    }
+    if !evidence.sanitizedHosts.isEmpty
+      && candidate.sanitizedTrackerHosts != evidence.sanitizedHosts
+    {
+      return "Candidate tracker hosts do not match current source evidence."
+    }
+    if let expectedFingerprint = evidence.announceSetFingerprint,
+      candidate.announceSetFingerprint != expectedFingerprint
+    {
+      return "Candidate announce configuration differs from current source evidence."
+    }
+    return nil
+  }
+}
