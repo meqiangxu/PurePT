@@ -383,7 +383,9 @@ public enum BatchOperationReconciler: Sendable {
     let itemPreviews: [BatchLabelUndoItemPreview] = record.items.map { item in
       let revertLabels = item.labelDelta?.priorLabels ?? []
       let currentLabels =
-        liveTorrentsByID?[item.torrentID].map { TorrentLabelUtility.normalizeList($0.labels) }
+        liveTorrentsByID?[item.torrentID].flatMap { torrent in
+          torrent.hasLabelsEvidence ? TorrentLabelUtility.normalizeList(torrent.labels) : nil
+        }
         ?? []
       let reason = labelUndoBlockReason(
         record: record,
@@ -463,6 +465,9 @@ public enum BatchOperationReconciler: Sendable {
     guard liveTorrent.stableIdentityKey == item.torrentIdentityKey else {
       return .torrentIdentityChanged
     }
+    guard liveTorrent.hasLabelsEvidence else {
+      return .inventoryUnavailable
+    }
     let current = TorrentLabelUtility.normalizeList(liveTorrent.labels)
     let expected = TorrentLabelUtility.normalizeList(delta.targetLabels)
     guard current == expected else {
@@ -489,6 +494,9 @@ public enum BatchOperationReconciler: Sendable {
         live.stableIdentityKey == item.torrentIdentityKey
       else {
         return (.unavailable, .unknown, .missingItem)
+      }
+      guard live.hasLabelsEvidence else {
+        return (.unavailable, item.status, item.failureCategory)
       }
       let current = TorrentLabelUtility.normalizeList(live.labels)
       let target = TorrentLabelUtility.normalizeList(delta.targetLabels)

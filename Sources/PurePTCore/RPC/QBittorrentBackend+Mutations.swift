@@ -982,6 +982,7 @@ extension QBittorrentBackend {
     let joinedTags = toAdd.joined(separator: ", ")
     for id in ids {
       cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+      cache.torrentsByHash[id.rawValue]?.hasTags = true
     }
   }
 
@@ -1024,6 +1025,7 @@ extension QBittorrentBackend {
 
     var appliedIDs: [TorrentID] = []
     var skippedByID: [TorrentID: BatchFailureCategory] = [:]
+    var rawTagListByID: [TorrentID: [String]] = [:]
     var allExisting = Set<String>()
 
     for id in ids {
@@ -1048,6 +1050,7 @@ extension QBittorrentBackend {
         continue
       }
       appliedIDs.append(id)
+      rawTagListByID[id] = rawTagList
       allExisting.formUnion(rawTagList)
     }
 
@@ -1059,33 +1062,80 @@ extension QBittorrentBackend {
     }
 
     let toRemove = allExisting.subtracting(targetLabels).sorted()
+    let toRemoveSet = Set(toRemove)
     let toAdd = targetLabels.sorted()
+    let missingAddTags = toAdd.filter { tag in
+      appliedIDs.contains { !(rawTagListByID[$0]?.contains(tag) ?? false) }
+    }
     let hashes = joinHashes(appliedIDs)
 
+    var didRemoveTags = false
     if !toRemove.isEmpty {
-      _ = try await postForm(
-        endpoint: "torrents/removeTags",
-        fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))],
-        expectedEpoch: expectedEpoch,
-        expectedCacheResetGeneration: expectedResetGen
-      )
+      do {
+        _ = try await postForm(
+          endpoint: "torrents/removeTags",
+          fields: [("hashes", hashes), ("tags", toRemove.joined(separator: ","))],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+        didRemoveTags = true
+      } catch {
+        let category = BatchFailureCategory.classify(error: error)
+        let incompleteByID = Dictionary(uniqueKeysWithValues: appliedIDs.map { ($0, category) })
+        return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+          appliedIDs: [],
+          skippedByID: skippedByID,
+          incompleteByID: incompleteByID
+        )
+      }
     }
-    if !toAdd.isEmpty {
-      _ = try await postForm(
-        endpoint: "torrents/addTags",
-        fields: [("hashes", hashes), ("tags", toAdd.joined(separator: ","))],
-        expectedEpoch: expectedEpoch,
-        expectedCacheResetGeneration: expectedResetGen
-      )
+    if !missingAddTags.isEmpty {
+      do {
+        _ = try await postForm(
+          endpoint: "torrents/addTags",
+          fields: [("hashes", hashes), ("tags", missingAddTags.joined(separator: ","))],
+          expectedEpoch: expectedEpoch,
+          expectedCacheResetGeneration: expectedResetGen
+        )
+      } catch {
+        if didRemoveTags,
+          profileEpoch == expectedEpoch,
+          cache.cacheResetGeneration == expectedResetGen,
+          cache.syncGeneration == expectedSyncGen
+        {
+          for id in appliedIDs {
+            let remaining = (rawTagListByID[id] ?? []).filter { !toRemoveSet.contains($0) }
+            cache.torrentsByHash[id.rawValue]?.tags = remaining.joined(separator: ", ")
+          }
+        }
+        let category = BatchFailureCategory.classify(error: error)
+        let incompleteByID = Dictionary(uniqueKeysWithValues: appliedIDs.map { ($0, category) })
+        return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+          appliedIDs: [],
+          skippedByID: skippedByID,
+          incompleteByID: incompleteByID,
+          removedTagsBeforeFailure: didRemoveTags,
+          removedTags: didRemoveTags ? toRemove : [],
+          failedAddTags: missingAddTags
+        )
+      }
     }
 
     guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
-      throw TransmissionRPCError.profileChanged
+      let incompleteByID = Dictionary(
+        uniqueKeysWithValues: appliedIDs.map { ($0, BatchFailureCategory.profileChanged) }
+      )
+      return DaemonSafetyOperations.VerifiedLabelReplacementResult(
+        appliedIDs: [],
+        skippedByID: skippedByID,
+        incompleteByID: incompleteByID
+      )
     }
     if cache.syncGeneration == expectedSyncGen {
       let joinedTags = toAdd.joined(separator: ", ")
       for id in appliedIDs {
         cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+        cache.torrentsByHash[id.rawValue]?.hasTags = true
       }
     }
     return DaemonSafetyOperations.VerifiedLabelReplacementResult(

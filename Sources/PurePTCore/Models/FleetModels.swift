@@ -214,7 +214,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     rateDownload: Int64,
     rateUpload: Int64,
     percentDone: Double,
-    peersConnected: Int?
+    peersConnected: Int??
   ) {
     self.id = source.id
     self.name = source.name
@@ -237,7 +237,11 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     self.secondsSeeding = source.secondsSeeding
     self.addedDate = source.addedDate
     self.uploadedEver = source.uploadedEver
-    self.peersConnected = peersConnected.map { max(0, $0) } ?? source.peersConnected
+    if let peersConnected {
+      self.peersConnected = peersConnected.map { max(0, $0) }
+    } else {
+      self.peersConnected = source.peersConnected
+    }
     self.isPrivate = source.isPrivate
     self.isCompleted = source.isCompleted
     self.hasTrackerEvidence = source.hasTrackerEvidence
@@ -248,7 +252,7 @@ public struct FleetTorrentSummary: Identifiable, Equatable, Hashable, Sendable {
     rateDownload: Int64,
     rateUpload: Int64,
     percentDone: Double? = nil,
-    peersConnected: Int? = nil
+    peersConnected: Int?? = nil
   ) -> FleetTorrentSummary {
     FleetTorrentSummary(
       copying: self,
