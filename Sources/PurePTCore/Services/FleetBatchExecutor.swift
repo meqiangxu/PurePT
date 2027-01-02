@@ -476,7 +476,9 @@ public enum FleetBatchExecutor: Sendable {
         if let fetched = try? await fetchLiveTorrents(
           ids: targetIDs,
           using: backend,
-          forceRefresh: true
+          forceRefresh: true,
+          requireInspectorDetails: action == .pause && backend.engineKind == .qbittorrent
+            && config.hitAndRunPolicy.isEnabled
         ) {
           let unique = Dictionary(grouping: fetched, by: \.id)
             .compactMapValues { matches in matches.count == 1 ? matches[0] : nil }
@@ -2132,6 +2134,11 @@ public enum FleetBatchExecutor: Sendable {
       && config.hitAndRunPolicy.isEnabled
       && (!config.hitAndRunPolicy.trackerOverrides.isEmpty
         || config.trackerProfiles.contains { $0.linkedHitAndRunOverrideID != nil })
+    let needsInspectorDetails =
+      needsCompleteTrackerFetch
+      || (action == .pause
+        && backend.engineKind == .qbittorrent
+        && config.hitAndRunPolicy.isEnabled)
     let fetchedCompleteTrackersInline = needsCompleteTrackerFetch && backend is QBittorrentBackend
 
     let liveTorrents: [Torrent]
@@ -2140,7 +2147,8 @@ public enum FleetBatchExecutor: Sendable {
         ids: itemIDs,
         using: backend,
         forceRefresh: true,
-        requireCompleteTrackers: fetchedCompleteTrackersInline
+        requireCompleteTrackers: fetchedCompleteTrackersInline,
+        requireInspectorDetails: needsInspectorDetails
       )
     } catch {
       if Task.isCancelled || error is CancellationError {
@@ -2516,20 +2524,26 @@ public enum FleetBatchExecutor: Sendable {
     ids: [TorrentID],
     using backend: any TorrentBackend,
     forceRefresh: Bool = false,
-    requireCompleteTrackers: Bool = false
+    requireCompleteTrackers: Bool = false,
+    requireInspectorDetails: Bool = false
   ) async throws -> [Torrent] {
     guard !ids.isEmpty else { return [] }
     return try await DaemonSafetyOperations.withProfileBinding(for: backend) {
-      if forceRefresh || requireCompleteTrackers, let qb = backend as? QBittorrentBackend {
-        return try await qb.fetchInspectorTorrents(
-          ids: ids,
-          includeFiles: false,
-          includeFileStats: false,
-          includePeers: false,
-          includePieces: false,
-          forceRefresh: forceRefresh,
-          requireCompleteTrackers: requireCompleteTrackers
-        ).torrents
+      if let qb = backend as? QBittorrentBackend {
+        if forceRefresh && !requireInspectorDetails && !requireCompleteTrackers {
+          return try await qb.fetchFreshTorrentsInfo(ids: ids)
+        }
+        if forceRefresh || requireCompleteTrackers {
+          return try await qb.fetchInspectorTorrents(
+            ids: ids,
+            includeFiles: false,
+            includeFileStats: false,
+            includePeers: false,
+            includePieces: false,
+            forceRefresh: forceRefresh,
+            requireCompleteTrackers: requireCompleteTrackers
+          ).torrents
+        }
       }
       return try await backend.getTorrents(ids: ids)
     }

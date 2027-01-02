@@ -153,6 +153,51 @@ extension QBittorrentBackend {
     return allPatches
   }
 
+  /// Fetches fresh `torrents/info` snapshots for `ids` without extra inspector requests.
+  func fetchFreshTorrentsInfo(ids: [TorrentID]) async throws -> [Torrent] {
+    guard !ids.isEmpty else { return [] }
+    try Task.checkCancellation()
+    try validateBoundProfile()
+    let expectedEpoch = profileEpoch
+    let expectedResetGen = cache.cacheResetGeneration
+    let patches = try await fetchTorrentInfoPatches(
+      hashes: ids.map(\.rawValue),
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedResetGen,
+      observeShareLimits: false
+    )
+    try Task.checkCancellation()
+    guard profileEpoch == expectedEpoch && cache.cacheResetGeneration == expectedResetGen else {
+      throw TransmissionRPCError.profileChanged
+    }
+    var seenHashes = Set<String>()
+    var validatedPatches: [QBittorrentTorrentPatch] = []
+    var results: [Torrent] = []
+    validatedPatches.reserveCapacity(patches.count)
+    results.reserveCapacity(patches.count)
+
+    for patch in patches {
+      let hash = TorrentID.normalize(patch.hash ?? patch.infohashV1 ?? "")
+      guard !hash.isEmpty else {
+        throw TransmissionRPCError.decodingError("Incomplete torrent inventory")
+      }
+      guard seenHashes.insert(hash).inserted else {
+        throw TransmissionRPCError.decodingError(
+          L10n.string("The daemon returned duplicate task identifiers.")
+        )
+      }
+      validatedPatches.append(patch)
+      let snapshot = QBittorrentTorrentSnapshot(hash: hash, patch: patch)
+      var torrent = snapshot.toTorrent()
+      torrent.telemetry.labels = (patch.tags != nil)
+      results.append(torrent)
+    }
+    for patch in validatedPatches {
+      observeShareLimits(patch)
+    }
+    return results
+  }
+
   /// Fetches fresh `torrents/info` label snapshots for `ids` without extra tracker requests.
   func fetchFreshTorrentsForLabels(ids: [TorrentID]) async throws -> [Torrent] {
     guard !ids.isEmpty else { return [] }
