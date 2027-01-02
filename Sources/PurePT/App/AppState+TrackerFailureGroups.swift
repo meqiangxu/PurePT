@@ -213,8 +213,14 @@ extension AppState {
         .map(\.id) ?? []
     )
 
+    let previewIDCounts = Dictionary(torrents.map { ($0.id, 1) }, uniquingKeysWith: +)
     let candidateTorrents = group.tasks.compactMap { task -> Torrent? in
-      guard task.serverID == profile.id else { return nil }
+      guard task.serverID == profile.id,
+        TrackerCleanupRemovalPolicy.hasCanonicalIdentity(task.torrentID),
+        previewIDCounts[task.torrentID] == 1
+      else {
+        return nil
+      }
       return torrentsByID[task.torrentID]
     }
     let fileFetchResult: CollisionFileFetchResult
@@ -258,7 +264,11 @@ extension AppState {
       (collisionReportOpt?.collisions ?? []).flatMap(\.affectedTargetIDs)
     )
 
+    let liveIDCountsAfterCollision = Dictionary(torrents.map { ($0.id, 1) }, uniquingKeysWith: +)
     let items: [TrackerCleanupRemovalItem] = group.tasks.map { task in
+      let hasUniqueLiveIdentity =
+        previewIDCounts[task.torrentID] == 1
+        && liveIDCountsAfterCollision[task.torrentID] == 1
       let liveTorrent = task.serverID == profile.id ? torrentsByID[task.torrentID] : nil
       let isStillFailing = activeFailingKeys.contains(task.id)
       let hrVerified = isHitAndRunVerified(for: liveTorrent)
@@ -279,7 +289,8 @@ extension AppState {
         hitAndRunProtected: hrProtected,
         hitAndRunVerified: hrVerified,
         isUserRetained: false,
-        archiveWasCancelled: false
+        archiveWasCancelled: false,
+        hasUniqueLiveIdentity: hasUniqueLiveIdentity
       )
 
       return TrackerCleanupRemovalItem(
@@ -474,6 +485,13 @@ extension AppState {
       }
     )
 
+    let liveIDCounts = Dictionary(torrents.map { ($0.id, 1) }, uniquingKeysWith: +)
+    let previewItemIDCounts = Dictionary(
+      preview.items
+        .filter { $0.serverID == profile.id }
+        .map { ($0.torrentID, 1) },
+      uniquingKeysWith: +
+    )
     var outcomes: [TrackerCleanupItemOutcome] = []
     var toRemove: [(item: TrackerCleanupRemovalItem, torrent: Torrent)] = []
 
@@ -519,6 +537,8 @@ extension AppState {
         continue
       }
 
+      let hasUniqueLiveIdentity =
+        liveIDCounts[item.torrentID] == 1 && previewItemIDCounts[item.torrentID] == 1
       let liveTorrent = item.serverID == profile.id ? torrentsByID[item.torrentID] : nil
       let hrVerified = isHitAndRunVerified(for: liveTorrent)
       let hrProtected = isHitAndRunProtected(for: liveTorrent)
@@ -555,7 +575,8 @@ extension AppState {
         hitAndRunProtected: hrProtected,
         hitAndRunVerified: hrVerified,
         isUserRetained: false,
-        archiveWasCancelled: false
+        archiveWasCancelled: false,
+        hasUniqueLiveIdentity: hasUniqueLiveIdentity
       )
 
       if let skipReason {
@@ -732,6 +753,7 @@ extension AppState {
         !retainedTaskIDs.contains(item.id),
         frozenSelectedIDs.contains(item.id),
         item.serverID == profileID,
+        TrackerCleanupRemovalPolicy.hasCanonicalIdentity(item.torrentID),
         let liveTorrent = torrentsByID[item.torrentID]
       else {
         return nil

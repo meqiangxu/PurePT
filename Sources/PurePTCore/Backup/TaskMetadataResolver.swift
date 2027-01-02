@@ -36,7 +36,7 @@ public struct ValidatedTorrentCandidate: Equatable, Sendable {
   public let isPrivate: Bool
   /// Normalized deduplicated tracker hosts extracted from announce tiers.
   public let sanitizedTrackerHosts: [String]
-  /// SHA-256 hex fingerprint of sorted normalized announce URLs without storing plaintext URLs.
+  /// SHA-256 hex fingerprint of normalized announce tiers without storing plaintext URLs.
   public let announceSetFingerprint: String?
   /// Provenance describing where this candidate was read from.
   public let provenance: TaskMetadataProvenance
@@ -296,9 +296,9 @@ public enum TaskMetadataValidator: Sendable {
       throw TaskArchiveError.validationFailed("Candidate bytes do not start with a bencode dict.")
     }
 
-    // Strict single-pass structural check for EOF, ASCII-digit lengths, announce URLs,
+    // Strict single-pass structural check for EOF, ASCII-digit lengths, announce tiers,
     // and BEP 52 piece layers before computing infohashes.
-    let announceURLs = try inspectRootAndExtractAnnounceURLs(from: data)
+    let announceMetadata = try inspectRootAndExtractAnnounceTiers(from: data)
 
     let metadata: TorrentFileMetadata
     do {
@@ -331,7 +331,10 @@ public enum TaskMetadataValidator: Sendable {
       throw TaskArchiveError.validationFailed("Candidate infohash length is unsupported.")
     }
 
-    let fingerprint = computeAnnounceSetFingerprint(urls: announceURLs)
+    let fingerprint = computeAnnounceSetFingerprint(
+      tiers: announceMetadata.tiers,
+      unlistedLegacyAnnounce: announceMetadata.unlistedLegacyAnnounce
+    )
     let safeName = sanitizeFilename(
       suggestedFilename,
       fallbackStem: infoHashV1 ?? infoHashV2 ?? "torrent"
@@ -349,25 +352,55 @@ public enum TaskMetadataValidator: Sendable {
     )
   }
 
-  /// Computes a SHA-256 hex fingerprint over sorted normalized announce URLs.
+  /// Computes a SHA-256 hex fingerprint over normalized announce URLs as a single tier.
   public static func computeAnnounceSetFingerprint(urls: [String]) -> String? {
-    let normalized = Array(
-      Set(
-        urls.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-          .filter { !$0.isEmpty }
-      )
-    ).sorted()
-    guard !normalized.isEmpty else { return nil }
-    let joined = normalized.joined(separator: "\n")
-    return sha256Hex(Data(joined.utf8))
+    computeAnnounceSetFingerprint(tiers: [urls])
   }
 
-  /// Extracts announce URLs strictly from raw bencode bytes without partial fallbacks.
+  /// Computes a SHA-256 hex fingerprint preserving announce tier order and grouping.
+  public static func computeAnnounceSetFingerprint(tiers: [[String]]) -> String? {
+    computeAnnounceSetFingerprint(tiers: tiers, unlistedLegacyAnnounce: nil)
+  }
+
+  private static func computeAnnounceSetFingerprint(
+    tiers: [[String]],
+    unlistedLegacyAnnounce: String?
+  ) -> String? {
+    let normalizedTiers: [[String]] = tiers.compactMap { tier in
+      let normalized = Array(
+        Set(
+          tier.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        )
+      ).sorted()
+      return normalized.isEmpty ? nil : normalized
+    }
+    let normalizedLegacy = unlistedLegacyAnnounce?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let nonEmptyLegacy = (normalizedLegacy?.isEmpty == false) ? normalizedLegacy : nil
+    guard !normalizedTiers.isEmpty || nonEmptyLegacy != nil else { return nil }
+    var canonical = "\(normalizedTiers.count):"
+    for tier in normalizedTiers {
+      canonical += "\(tier.count):"
+      for url in tier {
+        canonical += "\(url.utf8.count):\(url);"
+      }
+    }
+    if let nonEmptyLegacy {
+      canonical += "legacy:\(nonEmptyLegacy.utf8.count):\(nonEmptyLegacy);"
+    }
+    return sha256Hex(Data(canonical.utf8))
+  }
+
+  /// Extracts announce tiers strictly from raw bencode bytes without partial fallbacks.
   public static func computeAnnounceSetFingerprint(fromRawTorrent data: Data) -> String? {
-    guard let urls = try? inspectRootAndExtractAnnounceURLs(from: data) else {
+    guard let metadata = try? inspectRootAndExtractAnnounceTiers(from: data) else {
       return nil
     }
-    return computeAnnounceSetFingerprint(urls: urls)
+    return computeAnnounceSetFingerprint(
+      tiers: metadata.tiers,
+      unlistedLegacyAnnounce: metadata.unlistedLegacyAnnounce
+    )
   }
 
   /// Rejects HTML web pages, magnet URIs, and non-bencode responses from HTTP export endpoints.
@@ -453,14 +486,24 @@ public enum TaskMetadataValidator: Sendable {
     let requiredLayerByteCounts: [Data: Int]
   }
 
-  /// Validates root bencode framing, EOF, piece layers, and extracts all announce URLs.
-  private static func inspectRootAndExtractAnnounceURLs(from data: Data) throws -> [String] {
+  private struct ExtractedAnnounceMetadata {
+    let tiers: [[String]]
+    let unlistedLegacyAnnounce: String?
+  }
+
+  /// Validates root bencode framing, EOF, piece layers, and extracts announce tiers.
+  private static func inspectRootAndExtractAnnounceTiers(
+    from data: Data
+  ) throws -> ExtractedAnnounceMetadata {
     var cursor = data.startIndex
     guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "d") else {
       throw TaskArchiveError.validationFailed("Root torrent value must be a bencode dictionary.")
     }
     cursor += 1
-    var urls: [String] = []
+    var sawAnnounce = false
+    var sawAnnounceList = false
+    var announceURL: String?
+    var announceListTiers: [[String]] = []
     var sawInfo = false
     var v2Info: V2InfoSummary?
     var pieceLayers: [Data: Int]?
@@ -472,14 +515,22 @@ public enum TaskMetadataValidator: Sendable {
       let key = decodeBencodeString(keyData)
 
       if key == "announce" {
+        guard !sawAnnounce else {
+          throw TaskArchiveError.validationFailed("Duplicate announce key in torrent.")
+        }
+        sawAnnounce = true
         guard let valData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
           throw TaskArchiveError.validationFailed("Invalid announce URL entry.")
         }
-        let value = decodeBencodeString(valData)
-        if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          urls.append(value)
+        let value = decodeBencodeString(valData).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty {
+          announceURL = value
         }
       } else if key == "announce-list" {
+        guard !sawAnnounceList else {
+          throw TaskArchiveError.validationFailed("Duplicate announce-list key in torrent.")
+        }
+        sawAnnounceList = true
         guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "l") else {
           throw TaskArchiveError.validationFailed("Invalid announce-list container.")
         }
@@ -489,19 +540,24 @@ public enum TaskMetadataValidator: Sendable {
             throw TaskArchiveError.validationFailed("Invalid announce-list tier.")
           }
           cursor += 1
+          var tierURLs: [String] = []
           while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
             guard let entryData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
               throw TaskArchiveError.validationFailed("Invalid announce-list URL entry.")
             }
             let entry = decodeBencodeString(entryData)
-            if !entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-              urls.append(entry)
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !entry.isEmpty {
+              tierURLs.append(entry)
             }
           }
           guard cursor < data.endIndex else {
             throw TaskArchiveError.validationFailed("Unterminated announce-list tier.")
           }
           cursor += 1
+          if !tierURLs.isEmpty {
+            announceListTiers.append(tierURLs)
+          }
         }
         guard cursor < data.endIndex else {
           throw TaskArchiveError.validationFailed("Unterminated announce-list.")
@@ -536,7 +592,19 @@ public enum TaskMetadataValidator: Sendable {
       throw TaskArchiveError.validationFailed("Torrent file is missing required info dictionary.")
     }
     try validateV2PieceLayersAssociation(v2Info: v2Info, pieceLayers: pieceLayers)
-    return urls
+    if announceListTiers.isEmpty {
+      return ExtractedAnnounceMetadata(
+        tiers: announceURL.map { [[$0]] } ?? [],
+        unlistedLegacyAnnounce: nil
+      )
+    }
+    if let announceURL, !announceListTiers.contains(where: { $0.contains(announceURL) }) {
+      return ExtractedAnnounceMetadata(
+        tiers: announceListTiers,
+        unlistedLegacyAnnounce: announceURL
+      )
+    }
+    return ExtractedAnnounceMetadata(tiers: announceListTiers, unlistedLegacyAnnounce: nil)
   }
 
   private static func validatePieceLayers(

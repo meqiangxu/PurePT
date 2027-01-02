@@ -172,7 +172,7 @@ public struct TaskTrackerEvidence: Codable, Equatable, Sendable {
   public let isPrivate: Bool?
   /// Normalized deduplicated tracker hosts with no paths, userinfo, or query values.
   public let sanitizedHosts: [String]
-  /// Optional SHA-256 hex fingerprint of sorted normalized announce URLs for rotation checks.
+  /// Optional SHA-256 hex fingerprint of normalized announce tiers for rotation checks.
   public let announceSetFingerprint: String?
 
   /// Creates redaction-safe tracker comparison evidence.

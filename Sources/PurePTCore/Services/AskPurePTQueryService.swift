@@ -989,7 +989,10 @@ public struct AskPurePTQueryService: Sendable {
                 trackerProfiles: $0.profiles
               )
             } ?? false
-          if incompleteTrackers || incompleteHitAndRunTelemetry || !rulesCurrent {
+          let incompleteStatus = torrents.contains { !$0.telemetry.status }
+          if incompleteTrackers || incompleteHitAndRunTelemetry || incompleteStatus
+            || !rulesCurrent
+          {
             hasIncomplete = true
           }
           let rulesUsable =
@@ -1001,7 +1004,9 @@ public struct AskPurePTQueryService: Sendable {
             serverObservations.append((observedAt: serverObservedAt, isEvaluable: false))
             continue
           }
-          serverObservations.append((observedAt: serverObservedAt, isEvaluable: rulesUsable))
+          serverObservations.append(
+            (observedAt: serverObservedAt, isEvaluable: rulesUsable && !incompleteStatus)
+          )
 
           for torrent in torrents {
             if let normalizedStatus,
