@@ -349,33 +349,81 @@ struct MultiServerImportReviewSheet: View {
     )
   }
 
+  /// Resolved picker state for a target server's category selector.
+  struct CategoryPickerOptions: Equatable {
+    /// Whether the category picker should be shown for the target.
+    let shouldShowPicker: Bool
+    /// Exact selection tag matching the effective category, or empty when unset.
+    let selectedTag: String
+    /// Inherited or effective category absent from the server's loaded list.
+    let missingEffectiveCategory: String?
+    /// Unique server-provided category names available for selection.
+    let availableCategoryNames: [String]
+  }
+
+  /// Builds category picker options while keeping inherited values editable.
+  nonisolated static func categoryPickerOptions(
+    for target: MultiServerImportTargetReview
+  ) -> CategoryPickerOptions {
+    guard target.supportsCategories else {
+      return CategoryPickerOptions(
+        shouldShowPicker: false,
+        selectedTag: "",
+        missingEffectiveCategory: nil,
+        availableCategoryNames: []
+      )
+    }
+    let trimmedEffective = target.effectiveCategory?.trimmingCharacters(
+      in: .whitespacesAndNewlines
+    )
+    let effective = (trimmedEffective?.isEmpty == false) ? trimmedEffective : nil
+    var seenNames = Set<String>()
+    var loadedNames: [String] = []
+    if target.categoriesLoaded {
+      for category in target.availableCategories where seenNames.insert(category.name).inserted {
+        loadedNames.append(category.name)
+      }
+    }
+    let missingEffective = effective.flatMap { name in
+      seenNames.contains(name) ? nil : name
+    }
+    let shouldShowPicker = !loadedNames.isEmpty || effective != nil
+    return CategoryPickerOptions(
+      shouldShowPicker: shouldShowPicker,
+      selectedTag: effective ?? "",
+      missingEffectiveCategory: missingEffective,
+      availableCategoryNames: loadedNames
+    )
+  }
+
   @ViewBuilder
   private func categorySummaryView(_ target: MultiServerImportTargetReview) -> some View {
     if target.supportsCategories {
+      let options = Self.categoryPickerOptions(for: target)
       HStack(spacing: 8) {
         Text(L10n.string("Supported"))
           .font(.caption.weight(.medium))
           .foregroundStyle(.green)
-        if target.categoriesLoaded && !target.availableCategories.isEmpty {
+        if options.shouldShowPicker {
           Picker(
             "",
             selection: Binding(
-              get: { target.effectiveCategory ?? "" },
+              get: { options.selectedTag },
               set: { appState.setMultiServerImportCategory($0, for: target.serverID) }
             )
           ) {
             Text(L10n.string("None")).tag("")
-            ForEach(target.availableCategories, id: \.name) { category in
-              Text(category.name).tag(category.name)
+            if let missingCategory = options.missingEffectiveCategory {
+              Text(missingCategory).tag(missingCategory)
+            }
+            ForEach(options.availableCategoryNames, id: \.self) { name in
+              Text(name).tag(name)
             }
           }
           .labelsHidden()
           .controlSize(.small)
           .frame(maxWidth: 180)
-        } else if let category = target.effectiveCategory, !category.isEmpty {
-          Text(category)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          .disabled(appState.isMultiServerImportExecuting)
         }
       }
     } else {

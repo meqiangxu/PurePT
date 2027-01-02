@@ -1087,12 +1087,13 @@ public enum FleetBatchExecutor: Sendable {
     while chunkStart < readyItems.count {
       let chunkEnd = min(chunkStart + chunkSize, readyItems.count)
       let chunk = Array(readyItems[chunkStart..<chunkEnd])
-      let remaining = Array(readyItems[chunkEnd..<readyItems.count])
+      let remaining = readyItems[chunkEnd..<readyItems.count]
 
       if Task.isCancelled {
         wasCancelled = true
+        let unsent = combineWithRemaining(chunk, remaining)
         let persisted = markUnsent(
-          items: chunk + remaining,
+          items: unsent,
           reason: .cancelledBeforeSend,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
@@ -1102,7 +1103,7 @@ public enum FleetBatchExecutor: Sendable {
         )
         if !persisted {
           markUnsentAfterLoggingFailure(
-            items: chunk + remaining,
+            items: unsent,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1114,7 +1115,7 @@ public enum FleetBatchExecutor: Sendable {
 
       if loggingFailureLatch.isFailed {
         markUnsentAfterLoggingFailure(
-          items: chunk + remaining,
+          items: combineWithRemaining(chunk, remaining),
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -1140,8 +1141,9 @@ public enum FleetBatchExecutor: Sendable {
         } else {
           reason = .serverConnectionChanged
         }
+        let unsent = combineWithRemaining(chunk, remaining)
         let persisted = markUnsent(
-          items: chunk + remaining,
+          items: unsent,
           reason: reason,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
@@ -1151,7 +1153,7 @@ public enum FleetBatchExecutor: Sendable {
         )
         if !persisted {
           markUnsentAfterLoggingFailure(
-            items: chunk + remaining,
+            items: unsent,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1169,8 +1171,9 @@ public enum FleetBatchExecutor: Sendable {
           dependencies: dependencies
         )
       else {
+        let unsent = combineWithRemaining(dispatchItems, remaining)
         let persisted = markUnsent(
-          items: dispatchItems + remaining,
+          items: unsent,
           reason: .serverMissing,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
@@ -1180,7 +1183,7 @@ public enum FleetBatchExecutor: Sendable {
         )
         if !persisted {
           markUnsentAfterLoggingFailure(
-            items: dispatchItems + remaining,
+            items: unsent,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1193,7 +1196,7 @@ public enum FleetBatchExecutor: Sendable {
       var validatedPauseConfig = initialValidatedConfig
       if loggingFailureLatch.isFailed {
         markUnsentAfterLoggingFailure(
-          items: dispatchItems + remaining,
+          items: combineWithRemaining(dispatchItems, remaining),
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -1203,8 +1206,9 @@ public enum FleetBatchExecutor: Sendable {
       }
       if Task.isCancelled {
         wasCancelled = true
+        let unsent = combineWithRemaining(dispatchItems, remaining)
         let persisted = markUnsent(
-          items: dispatchItems + remaining,
+          items: unsent,
           reason: .cancelledBeforeSend,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
@@ -1214,7 +1218,7 @@ public enum FleetBatchExecutor: Sendable {
         )
         if !persisted {
           markUnsentAfterLoggingFailure(
-            items: dispatchItems + remaining,
+            items: unsent,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1268,8 +1272,9 @@ public enum FleetBatchExecutor: Sendable {
             dependencies: dependencies
           )
         else {
+          let unsent = combineWithRemaining(dispatchItems, remaining)
           let persisted = markUnsent(
-            items: dispatchItems + remaining,
+            items: unsent,
             reason: .serverMissing,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
@@ -1279,7 +1284,7 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: dispatchItems + remaining,
+              items: unsent,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
@@ -1291,7 +1296,7 @@ public enum FleetBatchExecutor: Sendable {
         chunkConfig = preSafetyConfig
         if loggingFailureLatch.isFailed {
           markUnsentAfterLoggingFailure(
-            items: dispatchItems + remaining,
+            items: combineWithRemaining(dispatchItems, remaining),
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1301,8 +1306,9 @@ public enum FleetBatchExecutor: Sendable {
         }
         if Task.isCancelled {
           wasCancelled = true
+          let unsent = combineWithRemaining(dispatchItems, remaining)
           let persisted = markUnsent(
-            items: dispatchItems + remaining,
+            items: unsent,
             reason: .cancelledBeforeSend,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
@@ -1312,7 +1318,7 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: dispatchItems + remaining,
+              items: unsent,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
@@ -1392,7 +1398,7 @@ public enum FleetBatchExecutor: Sendable {
                   )
                 }
                 markUnsentAfterLoggingFailure(
-                  items: dispatchItems + remaining,
+                  items: combineWithRemaining(dispatchItems, remaining),
                   recordID: intentRecord.id,
                   recordItemIDByRowID: recordItemIDByRowID,
                   finalByRowID: &finalByRowID,
@@ -1430,7 +1436,7 @@ public enum FleetBatchExecutor: Sendable {
                 )
               }
               markUnsentAfterLoggingFailure(
-                items: truncatedItems + allowedItems + remaining,
+                items: combineWithRemaining(truncatedItems + allowedItems, remaining),
                 recordID: intentRecord.id,
                 recordItemIDByRowID: recordItemIDByRowID,
                 finalByRowID: &finalByRowID,
@@ -1452,7 +1458,7 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: dispatchItems + remaining,
+              items: combineWithRemaining(dispatchItems, remaining),
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
@@ -1482,8 +1488,9 @@ public enum FleetBatchExecutor: Sendable {
           )
         }
         wasCancelled = true
+        let unsent = combineWithRemaining(dispatchItems, remaining)
         let persisted = markUnsent(
-          items: dispatchItems + remaining,
+          items: unsent,
           reason: .cancelledBeforeSend,
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
@@ -1493,7 +1500,7 @@ public enum FleetBatchExecutor: Sendable {
         )
         if !persisted {
           markUnsentAfterLoggingFailure(
-            items: dispatchItems + remaining,
+            items: unsent,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1512,7 +1519,7 @@ public enum FleetBatchExecutor: Sendable {
           )
         }
         markUnsentAfterLoggingFailure(
-          items: dispatchItems + remaining,
+          items: combineWithRemaining(dispatchItems, remaining),
           recordID: intentRecord.id,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -1538,8 +1545,9 @@ public enum FleetBatchExecutor: Sendable {
               now: dependencies.nowProvider()
             )
           }
+          let unsent = combineWithRemaining(dispatchItems, remaining)
           let persisted = markUnsent(
-            items: dispatchItems + remaining,
+            items: unsent,
             reason: .serverMissing,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
@@ -1549,7 +1557,7 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: dispatchItems + remaining,
+              items: unsent,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
@@ -1567,8 +1575,9 @@ public enum FleetBatchExecutor: Sendable {
             )
           }
           wasCancelled = true
+          let unsent = combineWithRemaining(dispatchItems, remaining)
           let persisted = markUnsent(
-            items: dispatchItems + remaining,
+            items: unsent,
             reason: .cancelledBeforeSend,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
@@ -1578,7 +1587,7 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: dispatchItems + remaining,
+              items: unsent,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
@@ -1596,7 +1605,7 @@ public enum FleetBatchExecutor: Sendable {
             )
           }
           markUnsentAfterLoggingFailure(
-            items: dispatchItems + remaining,
+            items: combineWithRemaining(dispatchItems, remaining),
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1628,8 +1637,9 @@ public enum FleetBatchExecutor: Sendable {
           }
           let failReason: FleetBatchSkipReason =
             needsSafetyRecheck ? .ptSafeModeUnverified : .hitAndRunUnverified
+          let unsent = combineWithRemaining(dispatchItems, remaining)
           let persisted = markUnsent(
-            items: dispatchItems + remaining,
+            items: unsent,
             reason: failReason,
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
@@ -1639,7 +1649,7 @@ public enum FleetBatchExecutor: Sendable {
           )
           if !persisted {
             markUnsentAfterLoggingFailure(
-              items: dispatchItems + remaining,
+              items: unsent,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
               finalByRowID: &finalByRowID,
@@ -1756,7 +1766,7 @@ public enum FleetBatchExecutor: Sendable {
             finalByRowID[item.id] = (.unknown, .loggingFailed, .loggingFailed)
           }
           markUnsentAfterLoggingFailure(
-            items: remaining,
+            items: materializeRemaining(remaining),
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1805,7 +1815,7 @@ public enum FleetBatchExecutor: Sendable {
             wasCancelled = true
           }
           markUnsentAfterLoggingFailure(
-            items: remaining,
+            items: materializeRemaining(remaining),
             recordID: intentRecord.id,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -1817,8 +1827,9 @@ public enum FleetBatchExecutor: Sendable {
         if Task.isCancelled || error is CancellationError || category == .cancelled {
           wasCancelled = true
           if !remaining.isEmpty {
+            let unsent = materializeRemaining(remaining)
             let persisted = markUnsent(
-              items: remaining,
+              items: unsent,
               reason: .cancelledBeforeSend,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
@@ -1828,7 +1839,7 @@ public enum FleetBatchExecutor: Sendable {
             )
             if !persisted {
               markUnsentAfterLoggingFailure(
-                items: remaining,
+                items: unsent,
                 recordID: intentRecord.id,
                 recordItemIDByRowID: recordItemIDByRowID,
                 finalByRowID: &finalByRowID,
@@ -1840,8 +1851,9 @@ public enum FleetBatchExecutor: Sendable {
         }
         if category == .profileChanged {
           if !remaining.isEmpty {
+            let unsent = materializeRemaining(remaining)
             let persisted = markUnsent(
-              items: remaining,
+              items: unsent,
               reason: .serverConnectionChanged,
               recordID: intentRecord.id,
               recordItemIDByRowID: recordItemIDByRowID,
@@ -1851,7 +1863,7 @@ public enum FleetBatchExecutor: Sendable {
             )
             if !persisted {
               markUnsentAfterLoggingFailure(
-                items: remaining,
+                items: unsent,
                 recordID: intentRecord.id,
                 recordItemIDByRowID: recordItemIDByRowID,
                 finalByRowID: &finalByRowID,
@@ -1927,10 +1939,36 @@ public enum FleetBatchExecutor: Sendable {
       || previous.trackerProfilesUnreadable != current.trackerProfilesUnreadable
   }
 
+  /// Optional probe invoked when remaining unsent targets are materialized on a stop path.
+  @TaskLocal static var remainingMaterializationObserver: (@Sendable (Int) -> Void)?
+
+  private static func materializeRemaining(
+    _ remaining: ArraySlice<FleetBatchPreviewItem>
+  ) -> [FleetBatchPreviewItem] {
+    if !remaining.isEmpty {
+      remainingMaterializationObserver?(remaining.count)
+    }
+    return Array(remaining)
+  }
+
+  private static func combineWithRemaining(
+    _ head: [FleetBatchPreviewItem],
+    _ remaining: ArraySlice<FleetBatchPreviewItem>
+  ) -> [FleetBatchPreviewItem] {
+    if !remaining.isEmpty {
+      remainingMaterializationObserver?(remaining.count)
+    }
+    var combined: [FleetBatchPreviewItem] = []
+    combined.reserveCapacity(head.count + remaining.count)
+    combined.append(contentsOf: head)
+    combined.append(contentsOf: remaining)
+    return combined
+  }
+
   private static func recordRevalidationStep(
     _ revalidation: TargetRevalidationResult,
     chunk: [FleetBatchPreviewItem],
-    remaining: [FleetBatchPreviewItem],
+    remaining: ArraySlice<FleetBatchPreviewItem>,
     recordID: UUID,
     recordItemIDByRowID: [FleetRowID: UUID],
     finalByRowID:
@@ -1955,7 +1993,7 @@ public enum FleetBatchExecutor: Sendable {
       )
       if !persisted {
         markUnsentAfterLoggingFailure(
-          items: chunk + remaining,
+          items: combineWithRemaining(chunk, remaining),
           recordID: recordID,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -1970,8 +2008,9 @@ public enum FleetBatchExecutor: Sendable {
     if revalidation.shouldStopServer {
       if let abort = revalidation.abortReason {
         let undecidedInChunk = chunk.filter { revalidation.decided[$0.id] == nil }
+        let unsent = combineWithRemaining(undecidedInChunk, remaining)
         let persisted = markUnsent(
-          items: undecidedInChunk + remaining,
+          items: unsent,
           status: abort.status,
           reason: abort.reason,
           recordID: recordID,
@@ -1982,7 +2021,7 @@ public enum FleetBatchExecutor: Sendable {
         )
         if !persisted {
           markUnsentAfterLoggingFailure(
-            items: undecidedInChunk + remaining,
+            items: unsent,
             recordID: recordID,
             recordItemIDByRowID: recordItemIDByRowID,
             finalByRowID: &finalByRowID,
@@ -2002,7 +2041,7 @@ public enum FleetBatchExecutor: Sendable {
     group: FleetBatchServerPreview,
     config: FleetBatchExecutionConfig,
     dispatchItems: [FleetBatchPreviewItem],
-    remaining: [FleetBatchPreviewItem],
+    remaining: ArraySlice<FleetBatchPreviewItem>,
     backend: any TorrentBackend,
     recordID: UUID,
     recordItemIDByRowID: [FleetRowID: UUID],
@@ -2025,7 +2064,7 @@ public enum FleetBatchExecutor: Sendable {
     )
     if safetyOutcome == .loggingFailed || loggingFailureLatch.isFailed {
       markUnsentAfterLoggingFailure(
-        items: dispatchItems + remaining,
+        items: combineWithRemaining(dispatchItems, remaining),
         recordID: recordID,
         recordItemIDByRowID: recordItemIDByRowID,
         finalByRowID: &finalByRowID,
@@ -2035,8 +2074,9 @@ public enum FleetBatchExecutor: Sendable {
     }
     if Task.isCancelled || safetyOutcome == .cancelled {
       wasCancelled = true
+      let unsent = combineWithRemaining(dispatchItems, remaining)
       let persisted = markUnsent(
-        items: dispatchItems + remaining,
+        items: unsent,
         reason: .cancelledBeforeSend,
         recordID: recordID,
         recordItemIDByRowID: recordItemIDByRowID,
@@ -2046,7 +2086,7 @@ public enum FleetBatchExecutor: Sendable {
       )
       if !persisted {
         markUnsentAfterLoggingFailure(
-          items: dispatchItems + remaining,
+          items: unsent,
           recordID: recordID,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -2065,8 +2105,9 @@ public enum FleetBatchExecutor: Sendable {
       let postSafetyBackend = postSafetyServer.backend
     else {
       let reason = resolveUnavailableReason(postSafetyServer)
+      let unsent = combineWithRemaining(dispatchItems, remaining)
       let persisted = markUnsent(
-        items: dispatchItems + remaining,
+        items: unsent,
         reason: reason,
         recordID: recordID,
         recordItemIDByRowID: recordItemIDByRowID,
@@ -2076,7 +2117,7 @@ public enum FleetBatchExecutor: Sendable {
       )
       if !persisted {
         markUnsentAfterLoggingFailure(
-          items: dispatchItems + remaining,
+          items: unsent,
           recordID: recordID,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
@@ -2087,8 +2128,9 @@ public enum FleetBatchExecutor: Sendable {
     }
 
     if case .blocked(let blockReason) = safetyOutcome {
+      let unsent = combineWithRemaining(dispatchItems, remaining)
       let persisted = markUnsent(
-        items: dispatchItems + remaining,
+        items: unsent,
         reason: blockReason,
         recordID: recordID,
         recordItemIDByRowID: recordItemIDByRowID,
@@ -2098,7 +2140,7 @@ public enum FleetBatchExecutor: Sendable {
       )
       if !persisted {
         markUnsentAfterLoggingFailure(
-          items: dispatchItems + remaining,
+          items: unsent,
           recordID: recordID,
           recordItemIDByRowID: recordItemIDByRowID,
           finalByRowID: &finalByRowID,
