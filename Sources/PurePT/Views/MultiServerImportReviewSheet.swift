@@ -353,7 +353,7 @@ struct MultiServerImportReviewSheet: View {
   struct CategoryPickerOptions: Equatable {
     /// Whether the category picker should be shown for the target.
     let shouldShowPicker: Bool
-    /// Exact selection tag matching the effective category (`""` when unset).
+    /// Exact selection tag matching the effective category, or empty when unset.
     let selectedTag: String
     /// Inherited or effective category absent from the server's loaded list.
     let missingEffectiveCategory: String?
