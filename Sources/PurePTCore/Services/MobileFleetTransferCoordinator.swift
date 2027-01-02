@@ -602,6 +602,8 @@ public final class MobileFleetTransferCoordinator {
   private var activeRefreshTasks: [UUID: Task<Void, Never>] = [:]
   private var errorInspectionTask: Task<Void, Never>?
   private var errorInspectionTaskID: UUID?
+  private var initialActivationRefreshTask: Task<Void, Never>?
+  private var initialActivationRefreshTaskID: UUID?
 
   var syncProjectionThreshold: Int = MobileFleetTransferCoordinator.defaultSyncProjectionThreshold
   @ObservationIgnored var projectionDidStartForTesting: (@Sendable (UInt64) async -> Void)?
@@ -663,10 +665,30 @@ public final class MobileFleetTransferCoordinator {
     }
 
     rebuildDerivedState()
+    initialActivationRefreshTask?.cancel()
+    initialActivationRefreshTask = nil
+    initialActivationRefreshTaskID = nil
     if shouldRun {
-      Task { @MainActor [weak self] in
-        guard let self, self.scopeGeneration == expectedGen, self.isActive else { return }
-        await self.refreshAll(forceSessionFetch: true)
+      let taskID = UUID()
+      initialActivationRefreshTaskID = taskID
+      initialActivationRefreshTask = Task { @MainActor [weak self] in
+        defer {
+          if let self, self.initialActivationRefreshTaskID == taskID {
+            self.initialActivationRefreshTask = nil
+            self.initialActivationRefreshTaskID = nil
+          }
+        }
+        guard let self,
+          !Task.isCancelled,
+          self.scopeGeneration == expectedGen,
+          self.isActive
+        else {
+          return
+        }
+        await self.performRefreshAll(
+          forceSessionFetch: true,
+          cancelInitialActivationRefresh: false
+        )
       }
     }
   }
@@ -676,6 +698,9 @@ public final class MobileFleetTransferCoordinator {
     scopeGeneration &+= 1
     let clearedGeneration = scopeGeneration
     isActive = false
+    initialActivationRefreshTask?.cancel()
+    initialActivationRefreshTask = nil
+    initialActivationRefreshTaskID = nil
     cancelErrorInspection()
     cancelActiveRefreshTasks()
     cancelActiveProjection()
@@ -707,6 +732,9 @@ public final class MobileFleetTransferCoordinator {
     }
     scopeGeneration &+= 1
     let expectedGen = scopeGeneration
+    initialActivationRefreshTask?.cancel()
+    initialActivationRefreshTask = nil
+    initialActivationRefreshTaskID = nil
     cancelErrorInspection()
     let invalidatedIDs = syncRecords(with: servers)
     if let selectedScopedID,
@@ -776,7 +804,22 @@ public final class MobileFleetTransferCoordinator {
 
   /// Concurrently refreshes all pollable servers in the combined view.
   public func refreshAll(forceSessionFetch: Bool = true) async {
+    await performRefreshAll(
+      forceSessionFetch: forceSessionFetch,
+      cancelInitialActivationRefresh: true
+    )
+  }
+
+  private func performRefreshAll(
+    forceSessionFetch: Bool,
+    cancelInitialActivationRefresh: Bool
+  ) async {
     guard isActive else { return }
+    if cancelInitialActivationRefresh {
+      initialActivationRefreshTask?.cancel()
+      initialActivationRefreshTask = nil
+      initialActivationRefreshTaskID = nil
+    }
     let expectedGen = scopeGeneration
     let targets = pollableProfilesList()
     guard !targets.isEmpty else {
