@@ -319,6 +319,7 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
   private var deltasAppendedSinceCompactionStart = 0
   private var storeEpoch: UInt64 = 0
   private var isCompacting = false
+  private var needsStaleDeltaCleanup = false
 
   private var encodedDeltaBytes: Int64 = 0
   private var encodedSnapshotBytes: Int64 = 0
@@ -336,6 +337,10 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
 
   /// Internal test hook invoked after encoding a snapshot and before committing the swap.
   var beforeCompactionCommitForTesting: (@Sendable () -> Void)?
+  /// Internal test hook invoked before writing the replacement snapshot in `clearAll()`.
+  var beforeClearSnapshotWriteForTesting: (@Sendable () throws -> Void)?
+  /// Internal test hook invoked after committing the empty snapshot and before removing deltas.
+  var beforeClearDeltaRemovalForTesting: (@Sendable () throws -> Void)?
 
   /// Creates a file-backed store rooted at `fileURL`.
   public init(
@@ -359,6 +364,10 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
     self.currentDeltaFileSize = loadResult.deltaFileSize
     self.uncompactedDeltaCount = loadResult.deltaEntryCount
     self.uncompactedDeltaBytes = loadResult.deltaFileSize
+    self.needsStaleDeltaCleanup =
+      loadResult.error == nil
+      && loadResult.baseSequence == loadResult.currentSequence
+      && loadResult.deltaEntryCount > 0
   }
 
   deinit {
@@ -635,13 +644,45 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         if !snapshotLoadFailed && !deltaLoadFailed {
           try Self.backupCorruptFile(at: fileURL, prefix: "batch-operation-log-corrupt")
         }
+        // Without a trusted watermark, remove the delta sidecar before replacing the snapshot
+        // so any unlink failure stays fail-closed without mutating the snapshot or memory.
+        closeDeltaHandleLocked()
+        if let beforeClearDeltaRemovalForTesting {
+          try beforeClearDeltaRemovalForTesting()
+        }
+        let removedDelta = try Self.removeFileIfPresent(at: deltaURL)
+        if removedDelta {
+          try? Self.fsyncParentDirectory(of: deltaURL)
+        }
+        if let beforeClearSnapshotWriteForTesting {
+          try beforeClearSnapshotWriteForTesting()
+        }
+        let candidate = BatchHistoryArchive(
+          retention: archive.retention,
+          records: [],
+          appliedDeltaSequence: currentDeltaSequence
+        )
+        let writtenBytes = try Self.writeArchive(candidate, to: fileURL)
+        storeEpoch &+= 1
+        encodedSnapshotBytes += writtenBytes
+        snapshotWriteCount += 1
+        archive = candidate
+        lastCompactedSequence = currentDeltaSequence
+        currentDeltaFileSize = 0
+        uncompactedDeltaCount = 0
+        uncompactedDeltaBytes = 0
+        deltasAppendedSinceCompactionStart = 0
+        needsStaleDeltaCleanup = false
+        invalidateAllItemIndicesLocked()
+        unreadableLoadError = nil
+        snapshotLoadFailed = false
+        deltaLoadFailed = false
+        return
       }
-      storeEpoch &+= 1
-      closeDeltaHandleLocked()
-      // Remove delta sidecar before replacing the snapshot so a failed unlink stays fail-closed.
-      let removedDelta = try Self.removeFileIfPresent(at: deltaURL)
-      if removedDelta {
-        try? Self.fsyncParentDirectory(of: deltaURL)
+      // On a healthy store, commit the empty snapshot with the applied sequence watermark before
+      // retiring the delta sidecar so a failed snapshot write preserves the full history.
+      if let beforeClearSnapshotWriteForTesting {
+        try beforeClearSnapshotWriteForTesting()
       }
       let candidate = BatchHistoryArchive(
         retention: archive.retention,
@@ -649,18 +690,31 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
         appliedDeltaSequence: currentDeltaSequence
       )
       let writtenBytes = try Self.writeArchive(candidate, to: fileURL)
+      storeEpoch &+= 1
       encodedSnapshotBytes += writtenBytes
       snapshotWriteCount += 1
       archive = candidate
       lastCompactedSequence = currentDeltaSequence
-      currentDeltaFileSize = 0
-      uncompactedDeltaCount = 0
-      uncompactedDeltaBytes = 0
-      deltasAppendedSinceCompactionStart = 0
       invalidateAllItemIndicesLocked()
-      unreadableLoadError = nil
-      snapshotLoadFailed = false
-      deltaLoadFailed = false
+
+      closeDeltaHandleLocked()
+      do {
+        if let beforeClearDeltaRemovalForTesting {
+          try beforeClearDeltaRemovalForTesting()
+        }
+        let removedDelta = try Self.removeFileIfPresent(at: deltaURL)
+        if removedDelta {
+          try? Self.fsyncParentDirectory(of: deltaURL)
+        }
+        currentDeltaFileSize = 0
+        uncompactedDeltaCount = 0
+        uncompactedDeltaBytes = 0
+        deltasAppendedSinceCompactionStart = 0
+        needsStaleDeltaCleanup = false
+      } catch {
+        // Snapshot already records appliedDeltaSequence; mark stale delta cleanup for retry.
+        needsStaleDeltaCleanup = true
+      }
     }
   }
 
@@ -841,8 +895,10 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
           currentDeltaFileSize = 0
           uncompactedDeltaCount = 0
           uncompactedDeltaBytes = 0
+          needsStaleDeltaCleanup = false
         } catch {
           // Keep counters intact when stale delta removal fails so compaction retries cleanly.
+          needsStaleDeltaCleanup = true
         }
       } else {
         do {
@@ -865,8 +921,10 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
           currentDeltaFileSize = Int64(trailing.count)
           uncompactedDeltaCount = deltasAppendedSinceCompactionStart
           uncompactedDeltaBytes = Int64(trailing.count)
+          needsStaleDeltaCleanup = false
         } catch {
           // Leave existing delta file intact; replay skips entries <= appliedDeltaSequence.
+          needsStaleDeltaCleanup = true
         }
       }
       return true
@@ -885,7 +943,8 @@ public final class FileBatchOperationLogStore: BatchOperationLogStoring, @unchec
 
   private func shouldScheduleCompactionLocked() -> Bool {
     guard !isCompacting else { return false }
-    return uncompactedDeltaCount >= compactionDeltaCountThreshold
+    return needsStaleDeltaCleanup
+      || uncompactedDeltaCount >= compactionDeltaCountThreshold
       || uncompactedDeltaBytes >= compactionDeltaBytesThreshold
   }
 
