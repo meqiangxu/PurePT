@@ -66,6 +66,7 @@ public enum TaskMetadataArchiveService: Sendable {
     var inventoryOnlyCount = 0
     var conflictCount = 0
     var skippedCount = 0
+    var unavailableSourceCount = 0
 
     for torrent in uniqueScoped {
       let idKey = torrent.id.rawValue
@@ -150,11 +151,19 @@ public enum TaskMetadataArchiveService: Sendable {
           status = .conflict
           statusNote = resolved.result.reason
           conflictCount += 1
-        case .needsOriginalFile, .unavailableSource:
+        case .needsOriginalFile:
           resolutions.append(resolved.result)
           status = .inventoryOnly
           statusNote = resolved.result.reason
           inventoryOnlyCount += 1
+        case .unavailableSource:
+          resolutions.append(resolved.result)
+          status = .inventoryOnly
+          statusNote = resolved.result.reason
+          inventoryOnlyCount += 1
+          if includeValidatedOriginals {
+            unavailableSourceCount += 1
+          }
         case .unresolvedIdentity, .unsupportedFormat:
           resolutions.append(resolved.result)
           status = .skipped
@@ -219,6 +228,12 @@ public enum TaskMetadataArchiveService: Sendable {
       if !missing.isEmpty {
         allIncomplete.append("\(missing.count) selected task(s) missing from source snapshot.")
       }
+    }
+
+    if unavailableSourceCount > 0 {
+      allIncomplete.append(
+        "\(unavailableSourceCount) task(s) had an unavailable metadata source."
+      )
     }
 
     let counts = TaskArchiveCounts(
