@@ -37,8 +37,14 @@ final class FleetBridgeStore {
   var multiServerImportConfig: MultiServerImportConfig = MultiServerImportConfig()
   var isMultiServerImportProbing: Bool = false
   var isMultiServerImportExecuting: Bool = false
+  var isTrackerFailureGroupsSheetPresented: Bool = false
+  var activeTrackerFailureSnapshot: TrackerFailureIncidentSnapshot = .empty
+  var activeTrackerCleanupPreview: TrackerCleanupRemovalPreview?
+  var activeTrackerCleanupResult: TrackerCleanupRemovalResult?
+  var isTrackerCleanupRunning: Bool = false
 
   @ObservationIgnored let fleetMonitor: FleetMonitor
+  @ObservationIgnored var trackerFailureTracker: TrackerFailureTracker = TrackerFailureTracker()
   @ObservationIgnored var fleetControlTask: Task<Void, Never>?
   @ObservationIgnored var fleetBatchExecutionTask: Task<FleetBatchExecutionResult, Never>?
   @ObservationIgnored var fleetBatchPrepareGeneration: UInt64 = 0

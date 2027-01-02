@@ -1160,6 +1160,61 @@ public struct PurePTStore: Sendable {
     return .loaded(profiles: hydrated, activeID: activeID)
   }
 
+  /// Collects stored profile metadata and authorized-profile credentials for redaction.
+  func readOnlyRedactionSecrets(authorizedIDs: Set<UUID>) -> [String] {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    guard let stored = try? loadPersistedProfilesStrict() else { return [] }
+    var values: [String] = []
+    for profile in stored {
+      values.append(profile.name)
+      values.append(profile.host)
+      values.append(profile.displayAddress)
+      values.append(profile.id.uuidString.lowercased())
+      if !profile.rpcPath.isEmpty && profile.rpcPath != "/" {
+        values.append(profile.rpcPath)
+      }
+      if !profile.username.isEmpty {
+        values.append(profile.username)
+      }
+      if !profile.password.isEmpty {
+        values.append(profile.password)
+      }
+      for endpoint in profile.alternativeEndpoints {
+        if !endpoint.label.isEmpty {
+          values.append(endpoint.label)
+        }
+        if !endpoint.host.isEmpty {
+          values.append(endpoint.host)
+        }
+        if !endpoint.displayAddress.isEmpty {
+          values.append(endpoint.displayAddress)
+        }
+        if !endpoint.rpcPath.isEmpty && endpoint.rpcPath != "/" {
+          values.append(endpoint.rpcPath)
+        }
+      }
+      for preset in profile.downloadDirPresets where !preset.isEmpty {
+        values.append(preset)
+      }
+      for mapping in profile.remotePathMappings {
+        if !mapping.remotePrefix.isEmpty {
+          values.append(mapping.remotePrefix)
+        }
+        if !mapping.localMountPrefix.isEmpty {
+          values.append(mapping.localMountPrefix)
+        }
+      }
+      if authorizedIDs.contains(profile.id),
+        let storedPassword = try? credentialStore.loadPassword(for: profile.id),
+        !storedPassword.isEmpty
+      {
+        values.append(storedPassword)
+      }
+    }
+    return values
+  }
+
   /// Resolves the active profile and hydrates its credential from secure storage.
   public func resolveActiveProfile() throws -> ServerProfile {
     Self.persistenceLock.lock()

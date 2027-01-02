@@ -134,6 +134,9 @@ final class AppState {
     didSet {
       persistHitAndRunPolicy()
       if hitAndRunPolicy != oldValue {
+        if !isApplyingTemplatePolicyMutation {
+          lastHitAndRunPolicyBackup = nil
+        }
         cachedReclaimReport = nil
         cancelActiveReclaimReportBuild()
         rebuildHitAndRunEvaluations()
@@ -149,6 +152,11 @@ final class AppState {
       }
     }
   }
+
+  /// Snapshot of the previous H&R policy before the most recent template import for recovery.
+  var lastHitAndRunPolicyBackup: HitAndRunPolicy?
+  /// True while applying or reverting a template import so `didSet` keeps the active backup.
+  @ObservationIgnored var isApplyingTemplatePolicyMutation = false
 
   var trackerProfilesUnreadable = false
   var trackerProfiles: [TrackerProfile] {

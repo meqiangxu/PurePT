@@ -575,6 +575,43 @@ public struct AskPurePTQueryService: Sendable {
     self.nowProvider = nowProvider
   }
 
+  private init(
+    store: PurePTStore,
+    automationService: PurePTAutomationService,
+    authorizedServerIDs: Set<UUID>?,
+    requestTimeout: TimeInterval,
+    staleThreshold: TimeInterval,
+    errorDictionary: TrackerErrorDictionary,
+    nowProvider: @escaping @Sendable () -> Date
+  ) {
+    self.store = store
+    self.automationService = automationService
+    self.authorizedServerIDs = authorizedServerIDs
+    self.requestTimeout = requestTimeout
+    self.staleThreshold = staleThreshold
+    self.errorDictionary = errorDictionary
+    self.nowProvider = nowProvider
+  }
+
+  /// Returns a copy of this service restricted to the given authorized server identifiers.
+  func withAuthorizedServerIDs(_ serverIDs: Set<UUID>) -> AskPurePTQueryService {
+    let effective: Set<UUID>
+    if let existing = authorizedServerIDs {
+      effective = existing.intersection(serverIDs)
+    } else {
+      effective = serverIDs
+    }
+    return AskPurePTQueryService(
+      store: store,
+      automationService: automationService,
+      authorizedServerIDs: effective,
+      requestTimeout: requestTimeout,
+      staleThreshold: staleThreshold,
+      errorDictionary: errorDictionary,
+      nowProvider: nowProvider
+    )
+  }
+
   /// Lists authorized server summaries bounded by limit.
   public func listAuthorizedServers(
     scope: AskPurePTServerScope = .allAuthorized,

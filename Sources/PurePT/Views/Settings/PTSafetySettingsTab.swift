@@ -183,6 +183,7 @@ struct PTSafetySettingsTab: View {
   @State private var overrideRatioChoice: Double = 1.0
   @State private var overrideCustomRatioText: String = "1.00"
   @State private var overrideConditionMode: HitAndRunRule.ConditionMode = .either
+  @State private var activeTemplateSheetMode: HitAndRunTemplateSheetMode?
 
   private let hourPresets: [Double] = [0, 24, 48, 72, 96, 120, 168, 336]
   private let ratioPresets: [Double] = [0, 0.5, 1.0, 1.5, 2.0]
@@ -362,6 +363,27 @@ struct PTSafetySettingsTab: View {
 
       if appState.hitAndRunPolicy.isEnabled {
         Section("Per-Tracker H&R Overrides") {
+          HStack(spacing: 8) {
+            Button(L10n.string("Import Template…")) {
+              activeTemplateSheetMode = .importTemplate
+            }
+            .controlSize(.small)
+
+            Button(L10n.string("Export Template…")) {
+              activeTemplateSheetMode = .exportTemplate
+            }
+            .controlSize(.small)
+            .disabled(appState.hitAndRunPolicy.trackerOverrides.isEmpty)
+
+            if appState.lastHitAndRunPolicyBackup != nil {
+              Spacer()
+              Button(L10n.string("Revert Last Import")) {
+                appState.revertLastHitAndRunPolicy()
+              }
+              .controlSize(.small)
+            }
+          }
+
           if appState.hitAndRunPolicy.trackerOverrides.isEmpty {
             Text(
               L10n.string(
@@ -664,6 +686,20 @@ struct PTSafetySettingsTab: View {
       }
     }
     .formStyle(.grouped)
+    .sheet(
+      isPresented: Binding(
+        get: { activeTemplateSheetMode != nil },
+        set: { presented in
+          if !presented {
+            activeTemplateSheetMode = nil
+          }
+        }
+      )
+    ) {
+      if let mode = activeTemplateSheetMode {
+        HitAndRunTemplateSheet(mode: mode)
+      }
+    }
     .onAppear {
       syncDefaultCustomFields()
     }
