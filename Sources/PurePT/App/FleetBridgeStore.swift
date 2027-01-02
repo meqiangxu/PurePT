@@ -77,6 +77,26 @@ final class FleetBridgeStore {
   @ObservationIgnored var fleetRowOpenTask: Task<Void, Never>?
   @ObservationIgnored var fleetSessionRotationByID: [UUID: Int] = [:]
   @ObservationIgnored var lastSuccessfulRefreshAt: Date?
+  @ObservationIgnored var pendingFleetRateChangedIDs: Set<TorrentID> = []
+  @ObservationIgnored var pendingFleetRateRequiresFullPatch: Bool = false
+  @ObservationIgnored var cachedActiveFleetDisambiguators: ActiveFleetDisambiguatorCache?
+  @ObservationIgnored var activeFleetDisambiguatorRebuildCountForTesting: Int = 0
+  @ObservationIgnored var activeFleetRatePatchRowCountForTesting: Int = 0
+
+  /// Cached duplicate/collision row disambiguators for the active server's torrent list.
+  struct ActiveFleetDisambiguatorCache {
+    struct Entry {
+      let index: Int
+      let disambiguator: Int?
+    }
+
+    let profileID: UUID
+    let connectionGeneration: UInt64
+    let torrentCount: Int
+    let hasDuplicates: Bool
+    /// Populated only for `TorrentID` values with duplicate occurrences or colliding fallback IDs.
+    let duplicateEntriesByTorrentID: [TorrentID: [Entry]]
+  }
 
   init(
     fleetMonitor: FleetMonitor,
@@ -94,10 +114,32 @@ final class FleetBridgeStore {
     activeFleetSummariesGeneration &+= 1
   }
 
+  /// Clears cached row disambiguators and pending sparse rate-patch IDs after structural changes.
+  func invalidateActiveFleetDisambiguators() {
+    cachedActiveFleetDisambiguators = nil
+    pendingFleetRateChangedIDs.removeAll()
+    pendingFleetRateRequiresFullPatch = false
+  }
+
+  /// Records torrent IDs with volatile changes so the next rate tick builds sparse patches only.
+  func recordPendingFleetRateChanges(_ changedIDs: [TorrentID], totalTorrentCount: Int) {
+    guard !pendingFleetRateRequiresFullPatch, !changedIDs.isEmpty else { return }
+    let limit = max(128, totalTorrentCount / 2)
+    for id in changedIDs {
+      pendingFleetRateChangedIDs.insert(id)
+      if pendingFleetRateChangedIDs.count > limit {
+        pendingFleetRateChangedIDs.removeAll()
+        pendingFleetRateRequiresFullPatch = true
+        return
+      }
+    }
+  }
+
   /// Resets server-scoped jump targets and cached active-server fleet summaries on switch.
   func resetForServerSwitch() {
     pendingJumpTarget = nil
     invalidateActiveFleetSummaries()
+    invalidateActiveFleetDisambiguators()
     lastSuccessfulRefreshAt = nil
   }
 }

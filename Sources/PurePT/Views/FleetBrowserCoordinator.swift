@@ -38,7 +38,11 @@ final class FleetBrowserCoordinator {
   typealias FilterRunner =
     @Sendable (FleetBrowserDataset, FleetBrowserFilter) async -> [FleetBrowserRow]?
 
-  private(set) var rows: [FleetBrowserRow] = []
+  @ObservationIgnored private var visibleRowsStorage: [FleetBrowserRow] = []
+  var rows: [FleetBrowserRow] {
+    access(keyPath: \.rows)
+    return visibleRowsStorage
+  }
   private(set) var facets: FleetBrowserFacets = .empty
   private(set) var availabilityCounts: FleetBrowserAvailabilityCounts = .empty
   private(set) var isLoading: Bool = false
@@ -46,6 +50,7 @@ final class FleetBrowserCoordinator {
   private(set) var buildCountForTesting: Int = 0
   private(set) var filterCountForTesting: Int = 0
   private(set) var ratePatchCountForTesting: Int = 0
+  @ObservationIgnored private(set) var visibleIndexRebuildCountForTesting: Int = 0
 
   var selection: Set<FleetRowID> = [] {
     didSet {
@@ -55,7 +60,7 @@ final class FleetBrowserCoordinator {
   }
 
   @ObservationIgnored private var dataset: FleetBrowserDataset = .empty
-  @ObservationIgnored private var visibleRowIDs: Set<FleetRowID> = []
+  @ObservationIgnored private var visibleRowIndexByID: [FleetRowID: Int] = [:]
   @ObservationIgnored private var selectedFallbackNames: [FleetRowID: String] = [:]
   @ObservationIgnored private var latestBuildGeneration: UInt64 = 0
   @ObservationIgnored private var latestFilterGeneration: UInt64 = 0
@@ -81,8 +86,10 @@ final class FleetBrowserCoordinator {
 
   /// Returns the selected row only when it is currently visible in `rows`.
   func visibleRow(for id: FleetRowID) -> FleetBrowserRow? {
-    guard visibleRowIDs.contains(id), let index = dataset.rowIndexByID[id] else { return nil }
-    return dataset.rows[index]
+    guard let visibleIndex = visibleRowIndexByID[id],
+      visibleRowsStorage.indices.contains(visibleIndex)
+    else { return nil }
+    return visibleRowsStorage[visibleIndex]
   }
 
   func row(for id: FleetRowID) -> FleetBrowserRow? {
@@ -103,6 +110,7 @@ final class FleetBrowserCoordinator {
     currentFilter: (() -> FleetBrowserFilter)? = nil,
     isCurrent: () -> Bool = { true },
     onBuiltActiveSummaries: (([FleetTorrentSummary], UInt64, UInt64, UUID) -> Void)? = nil,
+    onCommitted: (() -> Void)? = nil,
     runner: BuildRunner? = nil,
     filterRunner: FilterRunner? = nil
   ) async {
@@ -247,6 +255,7 @@ final class FleetBrowserCoordinator {
     }
     buildCountForTesting += 1
     applyPrunedSelection(against: result.dataset)
+    onCommitted?()
 
     if let deferredRefilter {
       let capturedBuildGen = latestBuildGeneration
@@ -402,43 +411,26 @@ final class FleetBrowserCoordinator {
     freezeSortOrder: Bool
   ) {
     guard !patches.isEmpty else { return }
-    let previousDataset = dataset
-    let (nextDataset, changedIDs) = previousDataset.updatingRates(patches)
+    let result = dataset.applyRatePatchesWithActivity(patches)
+    let changedIDs = result.changedIDs
     guard !changedIDs.isEmpty else { return }
-    dataset = nextDataset
-    availabilityCounts = nextDataset.availabilityCounts
+    availabilityCounts = dataset.availabilityCounts
     ratePatchCountForTesting += 1
     rateDatasetVersion &+= 1
 
-    let changedSet = Set(changedIDs)
-    var anyBecameActive = false
-    var anyBecameInactive = false
-    if filter.activity == .active {
-      for id in changedSet {
-        guard let oldIndex = previousDataset.rowIndexByID[id],
-          let newIndex = nextDataset.rowIndexByID[id]
-        else { continue }
-        let wasActive = previousDataset.rows[oldIndex].summary.isActive
-        let isActive = nextDataset.rows[newIndex].summary.isActive
-        if !wasActive && isActive {
-          anyBecameActive = true
-        } else if wasActive && !isActive {
-          anyBecameInactive = true
-        }
-      }
-    }
-
+    let anyBecameActive = filter.activity == .active && result.anyBecameActive
+    let anyBecameInactive = filter.activity == .active && result.anyBecameInactive
     let membershipChanged = anyBecameActive || anyBecameInactive
     let hasVolatileSort = filter.sortColumn.isLiveVolatile
 
     // When unfrozen, resort if active membership changed or the sort column is live-volatile.
     if !freezeSortOrder {
-      let needsResort = (filter.activity == .active && membershipChanged) || hasVolatileSort
-      if needsResort && nextDataset.rows.count <= Self.syncResortRowThreshold {
+      let needsResort = membershipChanged || hasVolatileSort
+      if needsResort && dataset.rows.count <= Self.syncResortRowThreshold {
         if let resorted = FleetBrowserEngine.filterAndSort(
-          dataset: nextDataset,
+          dataset: dataset,
           filter: filter,
-          locale: Locale(identifier: nextDataset.localeIdentifier)
+          locale: Locale(identifier: dataset.localeIdentifier)
         ) {
           needsPendingResort = false
           setVisibleRows(resorted)
@@ -446,49 +438,32 @@ final class FleetBrowserCoordinator {
         return
       }
 
-      var updatedVisible = rows
-      for index in updatedVisible.indices {
-        let rowID = updatedVisible[index].id
-        if changedSet.contains(rowID), let dataIndex = nextDataset.rowIndexByID[rowID] {
-          updatedVisible[index] = nextDataset.rows[dataIndex]
-        }
-      }
-      setVisibleRows(updatedVisible)
+      patchVisibleRowsInPlace(for: changedIDs, removeInactiveVisible: false)
 
       if needsResort {
-        scheduleAsyncPatchFilter(dataset: nextDataset, filter: filter, frozenAtStart: false)
+        scheduleAsyncPatchFilter(dataset: dataset, filter: filter, frozenAtStart: false)
       }
       return
     }
 
     // Frozen path: separate membership updates from volatile ordering so surviving rows stay put.
-    var updatedVisible = rows
-    for index in updatedVisible.indices {
-      let rowID = updatedVisible[index].id
-      if changedSet.contains(rowID), let dataIndex = nextDataset.rowIndexByID[rowID] {
-        updatedVisible[index] = nextDataset.rows[dataIndex]
-      }
-    }
-    if filter.activity == .active && anyBecameInactive {
-      updatedVisible.removeAll { !$0.summary.isActive }
-    }
+    patchVisibleRowsInPlace(for: changedIDs, removeInactiveVisible: anyBecameInactive)
     if hasVolatileSort {
       needsPendingResort = true
     }
 
-    if filter.activity == .active && anyBecameActive {
-      guard nextDataset.rows.count <= Self.syncResortRowThreshold else {
-        setVisibleRows(updatedVisible)
+    if anyBecameActive {
+      guard dataset.rows.count <= Self.syncResortRowThreshold else {
         needsPendingResort = true
-        scheduleAsyncPatchFilter(dataset: nextDataset, filter: filter, frozenAtStart: true)
+        scheduleAsyncPatchFilter(dataset: dataset, filter: filter, frozenAtStart: true)
         return
       }
       if let filtered = FleetBrowserEngine.filterAndSort(
-        dataset: nextDataset,
+        dataset: dataset,
         filter: filter,
-        locale: Locale(identifier: nextDataset.localeIdentifier)
+        locale: Locale(identifier: dataset.localeIdentifier)
       ) {
-        let merged = Self.preservingOrder(of: updatedVisible, with: filtered)
+        let merged = Self.preservingOrder(of: visibleRowsStorage, with: filtered)
         setVisibleRows(merged.rows)
         if merged.orderDiffers {
           needsPendingResort = true
@@ -496,8 +471,6 @@ final class FleetBrowserCoordinator {
         return
       }
     }
-
-    setVisibleRows(updatedVisible)
   }
 
   private func applyPendingResortIfNeeded(filter: FleetBrowserFilter) {
@@ -769,9 +742,53 @@ final class FleetBrowserCoordinator {
     }
   }
 
+  @discardableResult
+  private func patchVisibleRowsInPlace(
+    for changedIDs: [FleetRowID],
+    removeInactiveVisible: Bool
+  ) -> Bool {
+    guard
+      let firstVisiblePos = changedIDs.firstIndex(where: {
+        visibleRowIndexByID[$0] != nil && dataset.rowIndexByID[$0] != nil
+      })
+    else {
+      return false
+    }
+    var removedAny = false
+    withMutation(keyPath: \.rows) {
+      for rowID in changedIDs[firstVisiblePos...] {
+        guard let visibleIndex = visibleRowIndexByID[rowID],
+          let dataIndex = dataset.rowIndexByID[rowID]
+        else { continue }
+        let updated = dataset.rows[dataIndex]
+        if removeInactiveVisible && !updated.summary.isActive {
+          removedAny = true
+        }
+        visibleRowsStorage[visibleIndex] = updated
+      }
+      if removedAny {
+        visibleRowsStorage.removeAll { !$0.summary.isActive }
+        rebuildVisibleRowIndex()
+      }
+    }
+    return true
+  }
+
+  private func rebuildVisibleRowIndex() {
+    var indexByID: [FleetRowID: Int] = [:]
+    indexByID.reserveCapacity(visibleRowsStorage.count)
+    for (index, row) in visibleRowsStorage.enumerated() {
+      indexByID[row.id] = index
+    }
+    visibleRowIndexByID = indexByID
+    visibleIndexRebuildCountForTesting += 1
+  }
+
   private func setVisibleRows(_ newRows: [FleetBrowserRow]) {
-    rows = newRows
-    visibleRowIDs = Set(newRows.map(\.id))
+    withMutation(keyPath: \.rows) {
+      visibleRowsStorage = newRows
+      rebuildVisibleRowIndex()
+    }
   }
 
   private func recordFallbackNames(for newSelection: Set<FleetRowID>) {

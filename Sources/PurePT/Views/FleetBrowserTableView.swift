@@ -137,10 +137,12 @@ struct FleetBrowserTableView: View {
     .task(id: datasetKey) { [key = datasetKey] in
       guard appState.isFleetOverviewActive, appState.fleetOverviewTab == .torrents else { return }
       let snapshotNow = evaluationNow
+      var startRateRevision: UInt64 = 0
       await coordinator.rebuild(
         key: key,
         makeInput: {
-          appState.makeFleetBrowserBuildInput(now: snapshotNow, staleAfter: staleAfter)
+          startRateRevision = appState.fleetBrowserRateRevision
+          return appState.makeFleetBrowserBuildInput(now: snapshotNow, staleAfter: staleAfter)
         },
         filter: filter,
         currentFilter: { filter },
@@ -156,6 +158,11 @@ struct FleetBrowserTableView: View {
             summariesGeneration: summariesGeneration,
             profileID: profileID
           )
+        },
+        onCommitted: {
+          if appState.fleetBrowserRateRevision == startRateRevision {
+            appState.clearPendingFleetRateChanges()
+          }
         }
       )
     }
@@ -178,7 +185,7 @@ struct FleetBrowserTableView: View {
       guard appState.isFleetOverviewActive, appState.fleetOverviewTab == .torrents else { return }
       guard coordinator.lastDatasetKey != nil else { return }
       coordinator.applyRatePatches(
-        appState.makeActiveFleetRatePatches(),
+        appState.consumeActiveFleetRatePatches(),
         filter: filter,
         freezeSortOrder: isTableHovered
       )

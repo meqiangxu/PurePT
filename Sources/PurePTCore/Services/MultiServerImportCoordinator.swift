@@ -1332,7 +1332,7 @@ public enum MultiServerImportCoordinator: Sendable {
       updatedAt: now,
       serverID: live.profile.id,
       serverEngine: live.profile.engine,
-      serverConnectionToken: live.profile.fleetConnectionToken,
+      serverConnectionToken: live.connectionProfile.fleetConnectionToken,
       kind: .importTorrent,
       items: [intentItem],
       parentBatchID: parentBatchID
