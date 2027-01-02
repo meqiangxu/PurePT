@@ -1287,6 +1287,7 @@ public enum HitAndRunRuleTemplateEngine {
       currentPolicy.trackerOverrides.map { ($0.id, $0) },
       uniquingKeysWith: { first, _ in first }
     )
+    let hostCanSuffixMatch = host.contains(".") && !TrackerHitAndRunOverride.isIPLiteral(host)
     var seenRuleKeys = Set<HitAndRunRule>()
     var rules: [HitAndRunRule] = []
     for profile in trackerProfiles {
@@ -1305,15 +1306,41 @@ public enum HitAndRunRuleTemplateEngine {
       let matchesHost = profile.hostRules.contains { rule in
         guard !rule.host.isEmpty else { return false }
         if rule.host == host { return true }
-        return rule.matchKind == .domainSuffix
+        if rule.matchKind == .domainSuffix
           && !TrackerHitAndRunOverride.isIPLiteral(host)
           && host.hasSuffix(".\(rule.host)")
+        {
+          return true
+        }
+        return hostCanSuffixMatch
+          && rule.host.hasSuffix(".\(host)")
+          && !hasMoreSpecificOverride(
+            for: rule.host,
+            than: host,
+            in: currentPolicy.trackerOverrides
+          )
       }
       if matchesHost && seenRuleKeys.insert(linked.rule).inserted {
         rules.append(linked.rule)
       }
     }
     return rules
+  }
+
+  private static func hasMoreSpecificOverride(
+    for patternHost: String,
+    than host: String,
+    in existingOverrides: [TrackerHitAndRunOverride]
+  ) -> Bool {
+    existingOverrides.contains { override in
+      let other = override.trackerHost
+      guard !other.isEmpty else { return false }
+      if other == patternHost { return true }
+      return other.count > host.count
+        && !TrackerHitAndRunOverride.isIPLiteral(other)
+        && other.contains(".")
+        && patternHost.hasSuffix(".\(other)")
+    }
   }
 
   private static func findOverlappingHosts(
@@ -1355,16 +1382,11 @@ public enum HitAndRunRuleTemplateEngine {
       }
       if hostCanSuffixMatch && patternHost.hasSuffix(".\(host)") {
         // Include subdomain profile unless an equally or more specific override shadows `host`.
-        let hasMoreSpecificOverride = existingOverrides.contains { override in
-          let other = override.trackerHost
-          guard !other.isEmpty else { return false }
-          if other == patternHost { return true }
-          return other.count > host.count
-            && !TrackerHitAndRunOverride.isIPLiteral(other)
-            && other.contains(".")
-            && patternHost.hasSuffix(".\(other)")
-        }
-        return !hasMoreSpecificOverride
+        return !hasMoreSpecificOverride(
+          for: patternHost,
+          than: host,
+          in: existingOverrides
+        )
       }
       return false
     }
