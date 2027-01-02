@@ -321,6 +321,10 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
   public let connectionGeneration: UInt64
   /// Compact torrent summaries for cross-server search.
   public let torrentSummaries: [FleetTorrentSummary]
+  /// True when this snapshot included an explicit secondary tracker inspection for Errors.
+  public let didInspectTrackersForErrors: Bool
+  /// True when an error-filter tracker inspection did not finish for every candidate torrent.
+  public let hasIncompleteTrackerInspection: Bool
 
   /// Creates a `FleetServerSnapshot` with clamped counts and redacted error text.
   public init(
@@ -342,7 +346,9 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     lastErrorMessage: String? = nil,
     lastUpdatedAt: Date? = nil,
     connectionGeneration: UInt64 = 0,
-    torrentSummaries: [FleetTorrentSummary] = []
+    torrentSummaries: [FleetTorrentSummary] = [],
+    didInspectTrackersForErrors: Bool = false,
+    hasIncompleteTrackerInspection: Bool = false
   ) {
     self.id = id
     self.profileName = SensitiveTextRedactor.redactSensitiveText(profileName)
@@ -367,6 +373,8 @@ public struct FleetServerSnapshot: Identifiable, Equatable, Sendable {
     self.lastUpdatedAt = lastUpdatedAt
     self.connectionGeneration = connectionGeneration
     self.torrentSummaries = torrentSummaries
+    self.didInspectTrackersForErrors = didInspectTrackersForErrors
+    self.hasIncompleteTrackerInspection = hasIncompleteTrackerInspection
   }
 
   /// Derives a consistent `FleetHealthStatus` from connection, PT safety, and error state.
@@ -457,11 +465,18 @@ public struct FleetPollTelemetry: Equatable, Sendable {
   public let stats: SessionStats
   /// Compact torrent summaries for cross-server search and error counts.
   public let summaries: [FleetTorrentSummary]
+  /// True when an optional tracker inspection failed or skipped one or more candidate torrents.
+  public let hasIncompleteTrackerInspection: Bool
 
   /// Creates a `FleetPollTelemetry`.
-  public init(stats: SessionStats, summaries: [FleetTorrentSummary]) {
+  public init(
+    stats: SessionStats,
+    summaries: [FleetTorrentSummary],
+    hasIncompleteTrackerInspection: Bool = false
+  ) {
     self.stats = stats
     self.summaries = summaries
+    self.hasIncompleteTrackerInspection = hasIncompleteTrackerInspection
   }
 }
 

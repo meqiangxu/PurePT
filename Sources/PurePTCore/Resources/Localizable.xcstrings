@@ -76914,6 +76914,50 @@
           }
         }
       }
+    },
+    "Some secondary tracker errors may not be shown." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some secondary tracker errors may not be shown."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que no se muestren algunos errores de trackers secundarios."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分备用 Tracker 错误可能未显示。"
+          }
+        }
+      }
+    },
+    "Tracker check incomplete on %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracker check incomplete on %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comprobación de trackers incompleta en %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 上的 Tracker 检查未完成"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
