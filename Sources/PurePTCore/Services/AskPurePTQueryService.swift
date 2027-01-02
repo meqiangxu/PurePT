@@ -437,8 +437,10 @@ public struct AskPurePTTaskItem: Codable, Equatable, Sendable {
   public let isHitAndRunProtected: Bool?
   /// Redacted remaining H&R summary, or nil when rules are unknown.
   public let hitAndRunRemainingSummary: String?
-  /// Whether the BitTorrent private flag is set.
+  /// Whether the BitTorrent private flag is set when privacy is known.
   public let isPrivate: Bool
+  /// True when the backend did not supply an authoritative private flag.
+  public let isPrivateUnknown: Bool
   /// Opaque reference uniquely identifying this task on its server.
   public let navigationRef: AskPurePTNavigationReference
 }
@@ -1099,7 +1101,8 @@ public struct AskPurePTQueryService: Sendable {
                   hitAndRunStatus: rulesUsable ? summary.hitAndRunStatus : nil,
                   isHitAndRunProtected: rulesUsable ? summary.isHitAndRunProtected : nil,
                   hitAndRunRemainingSummary: rulesUsable ? summary.hitAndRunRemainingSummary : nil,
-                  isPrivate: summary.isPrivate,
+                  isPrivate: torrent.isPrivateUnknown ? false : summary.isPrivate,
+                  isPrivateUnknown: torrent.isPrivateUnknown,
                   navigationRef: AskPurePTNavigationReference(
                     destination: .taskDetail,
                     serverID: profile.id,

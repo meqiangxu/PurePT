@@ -758,8 +758,10 @@ public struct AskPurePTModelTaskItem: Codable, Equatable, Sendable {
   public let hitAndRunStatus: String?
   /// Whether H&R protection applies, or nil when rules are unknown.
   public let isHitAndRunProtected: Bool?
-  /// Whether the BitTorrent private flag is set.
+  /// Whether the BitTorrent private flag is set when privacy is known.
   public let isPrivate: Bool
+  /// True when the backend did not supply an authoritative private flag.
+  public let isPrivateUnknown: Bool
 }
 
 /// Allowlisted diagnostic group safe to include in model input without raw daemon errors.
@@ -1489,7 +1491,8 @@ public struct AskPurePTGuardedDispatcher: Sendable {
               hitAndRunRuleStatus: task.hitAndRunRuleStatus,
               hitAndRunStatus: task.hitAndRunStatus,
               isHitAndRunProtected: task.isHitAndRunProtected,
-              isPrivate: task.isPrivate
+              isPrivate: task.isPrivateUnknown ? false : task.isPrivate,
+              isPrivateUnknown: task.isPrivateUnknown
             )
           )
           links.append(AskPurePTReviewLink(opaqueRef: tRef, destination: .taskDetail))
