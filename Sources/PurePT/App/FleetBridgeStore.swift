@@ -41,6 +41,8 @@ final class FleetBridgeStore {
   var activeTrackerFailureSnapshot: TrackerFailureIncidentSnapshot = .empty
   var activeTrackerCleanupPreview: TrackerCleanupRemovalPreview?
   var activeTrackerCleanupResult: TrackerCleanupRemovalResult?
+  var activeTrackerCleanupArchiveValidation: TaskArchiveOfflineValidation?
+  var activeTrackerCleanupArchiveWasCancelled: Bool = false
   var isTrackerCleanupRunning: Bool = false
 
   @ObservationIgnored let fleetMonitor: FleetMonitor
@@ -144,6 +146,8 @@ final class FleetBridgeStore {
   /// Resets server-scoped jump targets and cached active-server fleet summaries on switch.
   func resetForServerSwitch() {
     pendingJumpTarget = nil
+    activeTrackerCleanupArchiveValidation = nil
+    activeTrackerCleanupArchiveWasCancelled = false
     invalidateActiveFleetSummaries()
     invalidateActiveFleetDisambiguators()
     lastSuccessfulRefreshAt = nil

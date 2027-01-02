@@ -57,6 +57,8 @@ extension AppState {
     refreshTrackerFailureGroups()
     fleetBridge.activeTrackerCleanupPreview = nil
     fleetBridge.activeTrackerCleanupResult = nil
+    fleetBridge.activeTrackerCleanupArchiveValidation = nil
+    fleetBridge.activeTrackerCleanupArchiveWasCancelled = false
     fleetBridge.isTrackerFailureGroupsSheetPresented = true
   }
 
@@ -66,6 +68,8 @@ extension AppState {
     fleetBridge.isTrackerFailureGroupsSheetPresented = false
     fleetBridge.activeTrackerCleanupPreview = nil
     fleetBridge.activeTrackerCleanupResult = nil
+    fleetBridge.activeTrackerCleanupArchiveValidation = nil
+    fleetBridge.activeTrackerCleanupArchiveWasCancelled = false
   }
 
   /// Retries tasks in a failure group while reserving cooldowns atomically.
@@ -190,13 +194,56 @@ extension AppState {
     openBatchTrackerReplaceSheet(for: targets)
   }
 
+  /// Marks archive preparation as cancelled so cleanup review stops before any removal.
+  func markTrackerCleanupArchiveCancelled() {
+    fleetBridge.activeTrackerCleanupArchiveWasCancelled = true
+  }
+
+  /// Attaches or clears a verified offline archive generation for cleanup review.
+  @discardableResult
+  func applyTrackerCleanupArchiveValidation(
+    _ validation: TaskArchiveOfflineValidation?,
+    for group: TrackerFailureGroup
+  ) async -> TrackerCleanupRemovalPreview {
+    guard group.serverID == selectedProfile.id else {
+      return await prepareTrackerCleanupRemovalPreview(for: group)
+    }
+    fleetBridge.activeTrackerCleanupArchiveValidation = validation
+    if validation != nil {
+      fleetBridge.activeTrackerCleanupArchiveWasCancelled = false
+    }
+    return await prepareTrackerCleanupRemovalPreview(
+      for: group,
+      archiveValidation: validation
+    )
+  }
+
   /// Builds a fresh task-only removal preview using H&R, collision, and archive coverage checks.
   @discardableResult
   func prepareTrackerCleanupRemovalPreview(
     for group: TrackerFailureGroup,
     archiveRecords: [TaskMetadataRecord] = [],
-    verifiedEmbeddedSHAs: Set<String> = []
+    verifiedEmbeddedSHAs: Set<String> = [],
+    archiveValidation: TaskArchiveOfflineValidation? = nil,
+    archiveWasCancelled: Bool = false
   ) async -> TrackerCleanupRemovalPreview {
+    let effectiveValidation =
+      archiveValidation ?? fleetBridge.activeTrackerCleanupArchiveValidation
+    let effectiveRecords: [TaskMetadataRecord]
+    let effectiveVerifiedSHAs: Set<String>
+    if !archiveRecords.isEmpty || !verifiedEmbeddedSHAs.isEmpty {
+      effectiveRecords = archiveRecords
+      effectiveVerifiedSHAs = verifiedEmbeddedSHAs
+    } else if let effectiveValidation {
+      let inputs = verifiedArchiveCoverageInputs(from: effectiveValidation)
+      effectiveRecords = inputs.records
+      effectiveVerifiedSHAs = inputs.verifiedEmbeddedSHAs
+    } else {
+      effectiveRecords = []
+      effectiveVerifiedSHAs = []
+    }
+    let effectiveArchiveCancelled =
+      archiveWasCancelled || fleetBridge.activeTrackerCleanupArchiveWasCancelled
     syncFleetConnectionGenerations()
     let now = nowProvider()
     let epoch = connectionEpoch
@@ -275,8 +322,8 @@ extension AppState {
       let hrProtected = isHitAndRunProtected(for: liveTorrent)
       let coverage = TrackerCleanupRecoveryCoverage.evaluate(
         torrentID: task.torrentID,
-        archiveRecords: archiveRecords,
-        verifiedEmbeddedSHAs: verifiedEmbeddedSHAs
+        archiveRecords: effectiveRecords,
+        verifiedEmbeddedSHAs: effectiveVerifiedSHAs
       )
       let skipReason = TrackerCleanupRemovalPolicy.evaluateSkipReason(
         task: task,
@@ -289,7 +336,7 @@ extension AppState {
         hitAndRunProtected: hrProtected,
         hitAndRunVerified: hrVerified,
         isUserRetained: false,
-        archiveWasCancelled: false,
+        archiveWasCancelled: effectiveArchiveCancelled,
         hasUniqueLiveIdentity: hasUniqueLiveIdentity
       )
 
@@ -343,7 +390,9 @@ extension AppState {
     }
 
     // Cancelling archive creation must never advance to removal.
-    if archiveWasCancelled {
+    let effectiveArchiveCancelled =
+      archiveWasCancelled || fleetBridge.activeTrackerCleanupArchiveWasCancelled
+    if effectiveArchiveCancelled {
       let outcomes = preview.items.map { item in
         TrackerCleanupItemOutcome(
           id: item.id,
@@ -575,7 +624,7 @@ extension AppState {
         hitAndRunProtected: hrProtected,
         hitAndRunVerified: hrVerified,
         isUserRetained: false,
-        archiveWasCancelled: false,
+        archiveWasCancelled: effectiveArchiveCancelled,
         hasUniqueLiveIdentity: hasUniqueLiveIdentity
       )
 
