@@ -281,6 +281,30 @@ extension QBittorrentBackend {
     expectedEpoch: UInt64? = nil,
     expectedCacheResetGeneration: UInt64? = nil
   ) async throws -> Data {
+    try await requestResponse(
+      endpoint: endpoint,
+      method: method,
+      queryItems: queryItems,
+      contentType: contentType,
+      body: body,
+      timeout: timeout,
+      canSubmit: canSubmit,
+      expectedEpoch: expectedEpoch,
+      expectedCacheResetGeneration: expectedCacheResetGeneration
+    ).data
+  }
+
+  func requestResponse(
+    endpoint: String,
+    method: String,
+    queryItems: [URLQueryItem] = [],
+    contentType: String? = nil,
+    body: Data? = nil,
+    timeout: TimeInterval = 10,
+    canSubmit: SubmissionCheck? = nil,
+    expectedEpoch: UInt64? = nil,
+    expectedCacheResetGeneration: UInt64? = nil
+  ) async throws -> (data: Data, contentType: String?) {
     if let beforeRequestSnapshot {
       await beforeRequestSnapshot(endpoint)
     }
@@ -417,7 +441,7 @@ extension QBittorrentBackend {
     expectedAuthGeneration: UInt64,
     canSubmit: SubmissionCheck?,
     expectedCacheResetGeneration: UInt64? = nil
-  ) async throws -> Data {
+  ) async throws -> (data: Data, contentType: String?) {
     if let canSubmit, !(try await canSubmit()) { throw CancellationError() }
     try await checkSubmissionAllowed(
       snapshot: snapshot,
@@ -475,7 +499,7 @@ extension QBittorrentBackend {
         expectedAuthGeneration: expectedAuthGeneration
       )
     }
-    return data
+    return (data, http.value(forHTTPHeaderField: "Content-Type"))
   }
 
   private func executeTransport(_ request: URLRequest) async throws -> (Data, URLResponse) {

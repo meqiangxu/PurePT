@@ -26,6 +26,9 @@ extension AppState {
     pendingForceSessionFetch = true
     lastSuccessfulSyncAt = nil
     lastSyncedSessionState = nil
+    hitAndRunForecastFilterBucket = nil
+    hitAndRunForecastFilterIDs = nil
+    isHitAndRunForecastPresented = false
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationsPush.resetForServerSwitch()
@@ -132,6 +135,7 @@ extension AppState {
   func selectSidebarFilter(_ filter: SidebarFilter) {
     cancelPendingFleetBrowserRowOpen()
     isFleetOverviewActive = false
+    clearHitAndRunForecastFilter()
     sidebarFilter = filter
   }
 

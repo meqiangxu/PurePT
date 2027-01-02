@@ -1737,7 +1737,7 @@ public struct PurePTAutomationService: Sendable {
     return (torrents, policy, profiles)
   }
 
-  private func reportTorrents(
+  internal func reportTorrents(
     using backend: any TorrentBackend,
     policy: HitAndRunPolicy,
     trackerProfiles: [TrackerProfile]
@@ -1873,6 +1873,7 @@ public struct PurePTAutomationService: Sendable {
     let report: RedactedStatusReport
     let observedAt: Date
     let torrents: [Torrent]
+    let sessionConfig: SessionConfig
   }
 
   internal func getStatusSnapshot(
@@ -1945,7 +1946,12 @@ public struct PurePTAutomationService: Sendable {
       protectedHitAndRunCount: snapshot.protectedHitAndRunCount,
       topHitAndRunTimers: snapshot.topHitAndRunTimers
     )
-    return StatusSnapshotResult(report: report, observedAt: observedAt, torrents: torrents)
+    return StatusSnapshotResult(
+      report: report,
+      observedAt: observedAt,
+      torrents: torrents,
+      sessionConfig: config
+    )
   }
 
   /// Performs a strictly read-only PT Safe Mode assessment without modifying daemon settings.
@@ -2938,7 +2944,7 @@ public struct PurePTAutomationService: Sendable {
 
   // MARK: - Helpers
 
-  private func backend(for profile: ServerProfile) async -> any TorrentBackend {
+  internal func backend(for profile: ServerProfile) async -> any TorrentBackend {
     var validIDs = Set(store.loadStoredProfiles().map(\.id))
     validIDs.insert(profile.id)
     return await backendCache.backend(
@@ -3088,11 +3094,11 @@ public struct PurePTAutomationService: Sendable {
     return (matched, missing)
   }
 
-  private enum NormalizedStatusFilter {
+  internal enum NormalizedStatusFilter {
     case all, active, downloading, seeding, paused, verifying, error
   }
 
-  private static func parseStatusFilter(_ raw: String?) throws -> NormalizedStatusFilter? {
+  internal static func parseStatusFilter(_ raw: String?) throws -> NormalizedStatusFilter? {
     guard let raw else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !trimmed.isEmpty else { return nil }
@@ -3109,7 +3115,7 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
-  private static func parseHitAndRunFilter(_ raw: String?) throws -> HitAndRunStatus? {
+  internal static func parseHitAndRunFilter(_ raw: String?) throws -> HitAndRunStatus? {
     guard let raw else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !trimmed.isEmpty else { return nil }
@@ -3123,7 +3129,7 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
-  private static func matchesStatusFilter(
+  internal static func matchesStatusFilter(
     _ torrent: Torrent,
     filter: NormalizedStatusFilter
   ) -> Bool {
@@ -3145,7 +3151,7 @@ public struct PurePTAutomationService: Sendable {
     }
   }
 
-  private static func makeTorrentSummary(
+  internal static func makeTorrentSummary(
     _ torrent: Torrent,
     evaluation: HitAndRunEvaluation
   ) -> RedactedTorrentSummary {

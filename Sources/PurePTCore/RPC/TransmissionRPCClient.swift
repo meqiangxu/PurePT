@@ -847,6 +847,49 @@ public actor TransmissionRPCClient: TorrentBackend {
     return result
   }
 
+  /// Fetches daemon-side `torrentFile` paths for read-only metadata discovery.
+  public func getTorrentFilePaths(
+    ids: [TorrentID],
+    expectedEpoch: UInt64? = nil
+  ) async throws -> [TorrentID: String] {
+    guard !ids.isEmpty else { return [:] }
+    let activeEpoch = expectedEpoch ?? profileEpoch
+    guard profileEpoch == activeEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    let rpcResponse = try await sendWithSessionMatch(
+      method: "torrent-get",
+      responseType: TorrentFilePathsResponse.self
+    ) {
+      let wireIDs = try resolveWireIDs(ids)
+      return TorrentGetArguments(
+        target: .ids(wireIDs),
+        fields: ["id", "hashString", "torrentFile"]
+      )
+    }
+    guard profileEpoch == activeEpoch else {
+      throw TransmissionRPCError.profileChanged
+    }
+    guard rpcResponse.sessionMatchedCurrent else {
+      return [:]
+    }
+    var result: [TorrentID: String] = [:]
+    result.reserveCapacity(rpcResponse.value.torrents.count)
+    for entry in rpcResponse.value.torrents {
+      guard let rawHash = entry.hashString,
+        let canonical = TorrentID(validating: rawHash),
+        canonical.isCanonicalInfoHash,
+        let path = entry.torrentFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !path.isEmpty
+      else {
+        continue
+      }
+      registerTorrentIDMapping(torrentID: canonical, transmissionID: entry.id)
+      result[canonical] = path
+    }
+    return result
+  }
+
   /// Adds a torrent from base64-encoded `.torrent` metainfo and registers its ID mapping.
   public func addTorrent(
     metainfoBase64: String,
@@ -2038,6 +2081,35 @@ private struct TorrentAddArguments: Encodable {
     case labels
     case filesUnwanted = "files-unwanted"
   }
+}
+
+private struct TorrentFilePathsResponse: Decodable {
+  struct Entry: Decodable {
+    let id: Int
+    let hashString: String?
+    let torrentFile: String?
+
+    enum CodingKeys: String, CodingKey {
+      case id
+      case hashString
+      case hashStringSnake = "hash_string"
+      case torrentFile
+      case torrentFileSnake = "torrent_file"
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      id = try container.decode(Int.self, forKey: .id)
+      hashString =
+        try container.decodeIfPresent(String.self, forKey: .hashString)
+        ?? container.decodeIfPresent(String.self, forKey: .hashStringSnake)
+      torrentFile =
+        try container.decodeIfPresent(String.self, forKey: .torrentFile)
+        ?? container.decodeIfPresent(String.self, forKey: .torrentFileSnake)
+    }
+  }
+
+  let torrents: [Entry]
 }
 
 private struct TorrentAddResponse: Decodable {

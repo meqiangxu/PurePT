@@ -147,6 +147,8 @@ extension AppState {
   var filteredTorrents: [Torrent] {
     _ = torrents
     _ = sidebarFilter
+    _ = hitAndRunForecastFilterBucket
+    _ = hitAndRunForecastFilterIDs
     _ = searchQuery
     _ = sortOption
     _ = sortAscending
@@ -228,6 +230,9 @@ extension AppState {
   }
 
   func matchesSidebarFilter(_ torrent: Torrent) -> Bool {
+    if let forecastIDs = hitAndRunForecastFilterIDs, !forecastIDs.contains(torrent.id) {
+      return false
+    }
     switch sidebarFilter {
     case .status(.hitAndRun):
       return hitAndRunEvaluation(for: torrent).isProtected
@@ -290,6 +295,8 @@ extension AppState {
   var visibleFilteredTorrentIDs: Set<TorrentID> {
     _ = torrents
     _ = sidebarFilter
+    _ = hitAndRunForecastFilterBucket
+    _ = hitAndRunForecastFilterIDs
     _ = searchQuery
     _ = sortOption
     _ = sortAscending
@@ -304,6 +311,8 @@ extension AppState {
     guard !selectedTorrentIDs.isEmpty else { return [] }
     _ = torrents
     _ = sidebarFilter
+    _ = hitAndRunForecastFilterBucket
+    _ = hitAndRunForecastFilterIDs
     _ = searchQuery
     _ = sortOption
     _ = sortAscending
@@ -390,6 +399,7 @@ extension AppState {
       || isCategoryManagerPresented
       || isMoveDataSheetPresented
       || isDiskReclaimerPresented
+      || isHitAndRunForecastPresented
       || isCreateTorrentSheetPresented
       || isKeychainRecoverySheetPresented
       || isRSSManagerPresented
@@ -753,6 +763,7 @@ extension AppState {
     isMoveDataSheetPresented = false
     moveDataTargetIDs = []
     isDiskReclaimerPresented = false
+    isHitAndRunForecastPresented = false
     isCreateTorrentSheetPresented = false
     isKeychainRecoverySheetPresented = false
     isRSSManagerPresented = false

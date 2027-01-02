@@ -1116,6 +1116,50 @@ public struct PurePTStore: Sendable {
     return .selected(profile)
   }
 
+  enum ReadOnlyProfiles {
+    case empty
+    case unavailable
+    case loaded(profiles: [ServerProfile], activeID: UUID?)
+  }
+
+  // Snapshot stored profiles and credentials without migrating plaintext or finishing edits.
+  func readOnlyProfiles(authorizedIDs: Set<UUID>? = nil) throws -> ReadOnlyProfiles {
+    Self.persistenceLock.lock()
+    defer { Self.persistenceLock.unlock() }
+    let defaults = defaultsBox.defaults
+    let pending = [Self.pendingReplacementKey, Self.membershipKey, Self.pendingEditKey]
+    guard pending.allSatisfy({ defaults.object(forKey: $0) == nil }) else {
+      return .unavailable
+    }
+    let stored = try loadPersistedProfilesStrict()
+    guard !stored.isEmpty else { return .empty }
+    let holdState = RestoreSafetyHoldState.load(from: defaults)
+    let scoped = stored.filter { profile in
+      if let authorizedIDs, !authorizedIDs.contains(profile.id) { return false }
+      return true
+    }
+    guard !scoped.isEmpty else { return .empty }
+    var hydrated: [ServerProfile] = []
+    hydrated.reserveCapacity(scoped.count)
+    for var profile in scoped {
+      guard !holdState.isProfileHeld(profile.id), profile.password.isEmpty else {
+        return .unavailable
+      }
+      profile.password = try credentialStore.loadPassword(for: profile.id) ?? ""
+      hydrated.append(profile)
+    }
+    let selectedID = selectedProfileID()
+    let activeID: UUID?
+    if let selectedID, hydrated.contains(where: { $0.id == selectedID }) {
+      activeID = selectedID
+    } else if stored.count == 1 {
+      activeID = hydrated[0].id
+    } else {
+      activeID = nil
+    }
+    return .loaded(profiles: hydrated, activeID: activeID)
+  }
+
   /// Resolves the active profile and hydrates its credential from secure storage.
   public func resolveActiveProfile() throws -> ServerProfile {
     Self.persistenceLock.lock()

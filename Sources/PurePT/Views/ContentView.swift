@@ -174,6 +174,19 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      isPresented: $state.isHitAndRunForecastPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      HitAndRunForecastSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+    .sheet(
       isPresented: $state.isCreateTorrentSheetPresented,
       onDismiss: {
         Task { @MainActor in
@@ -1003,6 +1016,14 @@ private struct MainWindowToolbar: ToolbarContent {
       .help("Seeding Statistics (⌘⇧S)")
 
       DiskReclaimerToolbarButton()
+
+      Button {
+        appState.openHitAndRunForecastSheet()
+      } label: {
+        Label("H&R Forecast", systemImage: "calendar.badge.clock")
+      }
+      .help("H&R Milestone Forecast")
+      .disabled(appState.isAnyModalSheetPresented && !appState.isHitAndRunForecastPresented)
 
       Button {
         appState.openRSSManagerSheet()
