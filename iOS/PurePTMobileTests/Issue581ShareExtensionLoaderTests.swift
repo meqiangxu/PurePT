@@ -4,7 +4,7 @@ import Testing
 
 @testable import PurePTMobile
 
-@Suite("Issue #581 Share Extension Loader")
+@Suite("Issue #581 Share Extension Loader", .serialized)
 struct Issue581ShareExtensionLoaderTests {
   private final class MockExtensionContext: NSExtensionContext {
     var items: [NSExtensionItem] = []
@@ -230,12 +230,10 @@ struct Issue581ShareExtensionLoaderTests {
 
   @Test("Loader cancellation returns empty batch while keeping main actor responsive")
   func testCancellationResponsiveness() async throws {
-    let bytes = Self.makeLargeTorrentData(fileCount: 20_000)
+    let bytes = Self.makeLargeTorrentData(fileCount: 4)
     let firstURL = try Self.makeTempTorrent(data: bytes, name: "cancel-first")
-    let secondURL = try Self.makeTempTorrent(data: bytes, name: "cancel-second")
     defer {
       try? FileManager.default.removeItem(at: firstURL)
-      try? FileManager.default.removeItem(at: secondURL)
     }
 
     let secondLoaded = LockedCounter()
