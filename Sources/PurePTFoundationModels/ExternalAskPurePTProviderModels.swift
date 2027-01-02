@@ -823,6 +823,31 @@ public final class AskPurePTExternalProviderConfigStore: @unchecked Sendable {
     }
   }
 
+  /// Persists `isEnabled = false` against the last saved valid configuration.
+  public func persistDisabledState() {
+    lock.withLock {
+      guard let data = userDefaults.data(forKey: Self.storageKey),
+        var decoded = try? JSONDecoder().decode(
+          AskPurePTExternalProviderConfiguration.self,
+          from: data
+        ),
+        decoded.isEnabled
+      else {
+        return
+      }
+      decoded.isEnabled = false
+      guard
+        !AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(
+          decoded.endpointURLString
+        ),
+        let updated = try? JSONEncoder().encode(decoded)
+      else {
+        return
+      }
+      userDefaults.set(updated, forKey: Self.storageKey)
+    }
+  }
+
   /// Disables external sharing, removes all stored keys, and resets endpoint configuration.
   public func disconnect(
     credentialStore: AskPurePTExternalProviderCredentialStore

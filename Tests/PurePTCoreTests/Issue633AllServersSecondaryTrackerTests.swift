@@ -613,6 +613,17 @@ struct Issue633AllServersSecondaryTrackerTests {
       await Task.yield()
     }
     #expect(coordinator.serverStates.first?.isConnected == true)
+    for _ in 0..<500
+    where coordinator.isInspectingErrors
+      || coordinator.serverStates.first?.didInspectTrackersForErrors != true
+    {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    await coordinator.waitForPendingProjectionForTesting()
+    #expect(coordinator.serverStates.first?.didInspectTrackersForErrors == true)
+    #expect(coordinator.hasIncompleteErrorInspection == false)
+    #expect(coordinator.visibleRows.count == 1)
+    #expect(coordinator.visibleRows.first?.summary.hasError == true)
   }
 
   private actor ModeBox {

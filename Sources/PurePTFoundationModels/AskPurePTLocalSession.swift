@@ -585,6 +585,199 @@ public actor AskPurePTLocalSession {
         )
       )
     }
+    if verified.queryType == .liveStatus {
+      appendLiveStatusFacts(
+        availability: verified.availability,
+        coverage: verified.coverage,
+        matchedCount: verified.matchedCount,
+        truncated: verified.truncated,
+        liveStatuses: verified.liveStatuses,
+        failedServerCount: verified.failedServerCount,
+        isChinese: isChinese,
+        into: &facts
+      )
+    }
     return facts
+  }
+
+  static func appendLiveStatusFacts(
+    availability: MobileQueryAvailability,
+    coverage: AskPurePTCoverage,
+    matchedCount: Int,
+    truncated: Bool,
+    liveStatuses: [AskPurePTModelLiveStatus],
+    failedServerCount: Int,
+    isChinese: Bool,
+    into facts: inout [AskPurePTFactItem]
+  ) {
+    let rows = liveStatuses
+    let isStale = coverage == .stale || availability == .stale
+    let hasUnobserved =
+      truncated
+      || failedServerCount > 0
+      || matchedCount > rows.count
+      || coverage == .partial
+      || coverage == .unavailable
+    // Every row in `statuses` came from a succeeded `getStatusSnapshot` call; `.unknown` only
+    // reflects incomplete H&R rules, tracker metadata, or safety verification.
+    let observableRows = rows.filter {
+      $0.availability == .live || $0.availability == .empty || $0.availability == .unknown
+    }
+    let isPartial = hasUnobserved || observableRows.count < rows.count
+    let observedSuffix = isPartial ? (isChinese ? "（已观测）" : " (observed)") : ""
+    let unknownText = isChinese ? "未知" : "Unknown"
+
+    if isPartial && !rows.isEmpty {
+      let totalExpected = max(matchedCount, rows.count) + failedServerCount
+      facts.append(
+        AskPurePTFactItem(
+          key: "observed_servers",
+          label: isChinese ? "已观测服务器" : "Observed servers",
+          value: "\(observableRows.count)/\(totalExpected)"
+        )
+      )
+    }
+
+    let uploadValue: String
+    let downloadValue: String
+    if observableRows.isEmpty {
+      uploadValue = unknownText
+      downloadValue = unknownText
+    } else {
+      let totalUpload = observableRows.reduce(Int64(0)) { partial, row in
+        saturatingAdd(partial, max(0, row.uploadSpeedBytesPerSecond))
+      }
+      let totalDownload = observableRows.reduce(Int64(0)) { partial, row in
+        saturatingAdd(partial, max(0, row.downloadSpeedBytesPerSecond))
+      }
+      uploadValue = "\(Formatters.speed(totalUpload))\(observedSuffix)"
+      downloadValue = "\(Formatters.speed(totalDownload))\(observedSuffix)"
+    }
+    facts.append(
+      AskPurePTFactItem(
+        key: "upload_speed",
+        label: isChinese ? "上传速度" : "Upload speed",
+        value: uploadValue,
+        unit: "bytes_per_second"
+      )
+    )
+    facts.append(
+      AskPurePTFactItem(
+        key: "download_speed",
+        label: isChinese ? "下载速度" : "Download speed",
+        value: downloadValue,
+        unit: "bytes_per_second"
+      )
+    )
+
+    let safetyValue = formatPTSafetyStatus(
+      rows: rows,
+      hasUnobserved: hasUnobserved,
+      isStale: isStale,
+      isChinese: isChinese
+    )
+    facts.append(
+      AskPurePTFactItem(
+        key: "pt_safety",
+        label: isChinese ? "PT 安全状态" : "PT safety",
+        value: safetyValue
+      )
+    )
+
+    if !observableRows.isEmpty {
+      let activeCount = observableRows.reduce(0) { $0 + max(0, $1.activeTaskCount) }
+      let seedingCount = observableRows.reduce(0) { $0 + max(0, $1.seedingTaskCount) }
+      let pausedCount = observableRows.reduce(0) { $0 + max(0, $1.pausedTaskCount) }
+      let totalCount = observableRows.reduce(0) { $0 + max(0, $1.totalTaskCount) }
+      let errorCount = observableRows.reduce(0) { $0 + max(0, $1.errorTaskCount) }
+      facts.append(
+        AskPurePTFactItem(
+          key: "active_tasks",
+          label: isChinese ? "活跃任务" : "Active tasks",
+          value: "\(activeCount)\(observedSuffix)"
+        )
+      )
+      facts.append(
+        AskPurePTFactItem(
+          key: "seeding_tasks",
+          label: isChinese ? "做种任务" : "Seeding tasks",
+          value: "\(seedingCount)\(observedSuffix)"
+        )
+      )
+      facts.append(
+        AskPurePTFactItem(
+          key: "paused_tasks",
+          label: isChinese ? "暂停任务" : "Paused tasks",
+          value: "\(pausedCount)\(observedSuffix)"
+        )
+      )
+      facts.append(
+        AskPurePTFactItem(
+          key: "total_tasks",
+          label: isChinese ? "任务总数" : "Total tasks",
+          value: "\(totalCount)\(observedSuffix)"
+        )
+      )
+      facts.append(
+        AskPurePTFactItem(
+          key: "error_tasks",
+          label: isChinese ? "异常任务" : "Error tasks",
+          value: "\(errorCount)\(observedSuffix)"
+        )
+      )
+    }
+
+    if rows.count == 1, let single = rows.first {
+      let turtleValue: String
+      if observableRows.isEmpty {
+        turtleValue = unknownText
+      } else if single.isTurtleModeEnabled {
+        turtleValue = isChinese ? "开启" : "On"
+      } else {
+        turtleValue = isChinese ? "关闭" : "Off"
+      }
+      facts.append(
+        AskPurePTFactItem(
+          key: "turtle_mode",
+          label: isChinese ? "限速模式" : "Turtle Mode",
+          value: turtleValue
+        )
+      )
+    }
+  }
+
+  private static func formatPTSafetyStatus(
+    rows: [AskPurePTModelLiveStatus],
+    hasUnobserved: Bool,
+    isStale: Bool,
+    isChinese: Bool
+  ) -> String {
+    if rows.contains(where: { $0.ptSafetyStatus == .unsafe }) {
+      let protocols = Array(
+        Set(
+          rows
+            .filter { $0.ptSafetyStatus == .unsafe }
+            .flatMap(\.unsafeProtocols)
+        )
+      ).sorted()
+      if protocols.isEmpty {
+        return isChinese ? "不安全" : "Unsafe"
+      }
+      if isChinese {
+        return "不安全（\(protocols.joined(separator: "、"))）"
+      }
+      return "Unsafe (\(protocols.joined(separator: ", ")))"
+    }
+    if !rows.isEmpty, !hasUnobserved, !isStale,
+      rows.allSatisfy({ $0.ptSafetyStatus == .verifiedSafe })
+    {
+      return isChinese ? "已验证安全" : "Verified Safe"
+    }
+    return isChinese ? "未知" : "Unknown"
+  }
+
+  private static func saturatingAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+    return overflow ? Int64.max : sum
   }
 }

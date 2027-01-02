@@ -218,6 +218,22 @@ public struct ServerEndpointDraft: Equatable, Sendable {
   public var credentialMode: DraftCredentialMode
   /// Whether a password is already stored in Keychain for the server being edited.
   public var hasStoredPassword: Bool
+  /// Port explicitly supplied by a pasted URL so engine-correction switches keep it intact.
+  var explicitPort: Int?
+
+  /// Compares user-visible draft fields, ignoring transient explicit-port tracking.
+  public static func == (lhs: ServerEndpointDraft, rhs: ServerEndpointDraft) -> Bool {
+    lhs.name == rhs.name
+      && lhs.engine == rhs.engine
+      && lhs.host == rhs.host
+      && lhs.portText == rhs.portText
+      && lhs.basePath == rhs.basePath
+      && lhs.useHTTPS == rhs.useHTTPS
+      && lhs.username == rhs.username
+      && lhs.password == rhs.password
+      && lhs.credentialMode == rhs.credentialMode
+      && lhs.hasStoredPassword == rhs.hasStoredPassword
+  }
 
   /// Creates a new draft for adding or configuring a server.
   public init(
@@ -276,8 +292,13 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     engine = newEngine
 
     let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedPort.isEmpty || Int(trimmedPort) == previousEngine.defaultPort {
+    let parsedPort = Int(trimmedPort)
+    let isPreservedExplicitPort = parsedPort != nil && parsedPort == explicitPort
+    if !isPreservedExplicitPort
+      && (trimmedPort.isEmpty || parsedPort == previousEngine.defaultPort)
+    {
       portText = String(newEngine.defaultPort)
+      explicitPort = nil
     }
 
     let trimmedPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -303,8 +324,10 @@ public struct ServerEndpointDraft: Equatable, Sendable {
     let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
     if enabled && trimmedPort == "80" {
       portText = "443"
+      explicitPort = nil
     } else if !enabled && trimmedPort == "443" {
       portText = String(engine.defaultPort)
+      explicitPort = nil
     }
   }
 
@@ -499,8 +522,10 @@ public struct ServerEndpointDraft: Equatable, Sendable {
 
     if let urlPort = components.port {
       portText = String(urlPort)
+      explicitPort = urlPort
     } else {
       portText = useHTTPS ? "443" : "80"
+      explicitPort = nil
     }
 
     let urlPath = components.percentEncodedPath

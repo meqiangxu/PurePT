@@ -1016,6 +1016,79 @@ public struct AskPurePTVerifiedAnswer: Codable, Equatable, Sendable {
   public let untrustedNarrative: String
   /// App-controlled review-only navigation links resolved locally.
   public let reviewLinks: [AskPurePTReviewLink]
+  /// App-controlled live status snapshots from the same observation, when available.
+  public let liveStatuses: [AskPurePTModelLiveStatus]
+  /// Count of scoped servers that failed during this observation.
+  public let failedServerCount: Int
+
+  private enum CodingKeys: String, CodingKey {
+    case destination
+    case queryType
+    case availability
+    case coverage
+    case matchedCount
+    case returnedCount
+    case truncated
+    case protectedHitAndRunCount
+    case eligibleReclaimCount
+    case untrustedNarrative
+    case reviewLinks
+    case liveStatuses
+    case failedServerCount
+  }
+
+  /// Creates a verified Ask PurePT answer combining untrusted text with authoritative facts.
+  public init(
+    destination: AskPurePTDestination,
+    queryType: AskPurePTQueryType,
+    availability: MobileQueryAvailability,
+    coverage: AskPurePTCoverage,
+    matchedCount: Int,
+    returnedCount: Int,
+    truncated: Bool,
+    protectedHitAndRunCount: Int?,
+    eligibleReclaimCount: Int?,
+    untrustedNarrative: String,
+    reviewLinks: [AskPurePTReviewLink],
+    liveStatuses: [AskPurePTModelLiveStatus] = [],
+    failedServerCount: Int = 0
+  ) {
+    self.destination = destination
+    self.queryType = queryType
+    self.availability = availability
+    self.coverage = coverage
+    self.matchedCount = matchedCount
+    self.returnedCount = returnedCount
+    self.truncated = truncated
+    self.protectedHitAndRunCount = protectedHitAndRunCount
+    self.eligibleReclaimCount = eligibleReclaimCount
+    self.untrustedNarrative = untrustedNarrative
+    self.reviewLinks = reviewLinks
+    self.liveStatuses = liveStatuses
+    self.failedServerCount = failedServerCount
+  }
+
+  /// Decodes a verified answer while defaulting missing live-status fields for older payloads.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    destination = try container.decode(AskPurePTDestination.self, forKey: .destination)
+    queryType = try container.decode(AskPurePTQueryType.self, forKey: .queryType)
+    availability = try container.decode(MobileQueryAvailability.self, forKey: .availability)
+    coverage = try container.decode(AskPurePTCoverage.self, forKey: .coverage)
+    matchedCount = try container.decode(Int.self, forKey: .matchedCount)
+    returnedCount = try container.decode(Int.self, forKey: .returnedCount)
+    truncated = try container.decode(Bool.self, forKey: .truncated)
+    protectedHitAndRunCount = try container.decodeIfPresent(
+      Int.self,
+      forKey: .protectedHitAndRunCount
+    )
+    eligibleReclaimCount = try container.decodeIfPresent(Int.self, forKey: .eligibleReclaimCount)
+    untrustedNarrative = try container.decode(String.self, forKey: .untrustedNarrative)
+    reviewLinks = try container.decode([AskPurePTReviewLink].self, forKey: .reviewLinks)
+    liveStatuses =
+      try container.decodeIfPresent([AskPurePTModelLiveStatus].self, forKey: .liveStatuses) ?? []
+    failedServerCount = try container.decodeIfPresent(Int.self, forKey: .failedServerCount) ?? 0
+  }
 }
 
 /// Default-local, read-only, redacted execution guard for Ask PurePT.
@@ -1741,6 +1814,7 @@ public struct AskPurePTGuardedDispatcher: Sendable {
       response.rawText,
       knownSensitiveValues: knownSecrets
     )
+    let liveStatuses = Self.extractLiveStatuses(from: input)
     return AskPurePTVerifiedAnswer(
       destination: destination,
       queryType: input.queryType,
@@ -1752,7 +1826,9 @@ public struct AskPurePTGuardedDispatcher: Sendable {
       protectedHitAndRunCount: protectedHitAndRunCount,
       eligibleReclaimCount: eligibleReclaimCount,
       untrustedNarrative: safeNarrative,
-      reviewLinks: safeLinks
+      reviewLinks: safeLinks,
+      liveStatuses: liveStatuses,
+      failedServerCount: input.failedServerCount
     )
   }
 
@@ -1816,6 +1892,7 @@ public struct AskPurePTGuardedDispatcher: Sendable {
       knownSensitiveValues: prepared.redactionSecrets
     )
 
+    let liveStatuses = Self.extractLiveStatuses(from: prepared.input)
     return AskPurePTVerifiedAnswer(
       destination: destination,
       queryType: prepared.input.queryType,
@@ -1827,11 +1904,22 @@ public struct AskPurePTGuardedDispatcher: Sendable {
       protectedHitAndRunCount: prepared.protectedHitAndRunCount,
       eligibleReclaimCount: prepared.eligibleReclaimCount,
       untrustedNarrative: safeNarrative,
-      reviewLinks: safeLinks
+      reviewLinks: safeLinks,
+      liveStatuses: liveStatuses,
+      failedServerCount: prepared.input.failedServerCount
     )
   }
 
   // MARK: - Private Helpers
+
+  private static func extractLiveStatuses(
+    from input: AskPurePTModelInput
+  ) -> [AskPurePTModelLiveStatus] {
+    if case .liveStatus(let rows) = input.payload {
+      return rows
+    }
+    return []
+  }
 
   private static func checkCancellation() throws {
     if Task.isCancelled {
