@@ -1144,44 +1144,257 @@ extension AppState {
     profiles.filter { isFleetProfileEligible($0.id) }
   }
 
-  func makeActiveFleetRatePatches() -> [FleetBrowserRatePatch] {
+  /// Releases accumulated sparse rate-patch IDs after a full fleet dataset rebuild commits.
+  func clearPendingFleetRateChanges() {
+    fleetBridge.pendingFleetRateChangedIDs.removeAll()
+    fleetBridge.pendingFleetRateRequiresFullPatch = false
+  }
+
+  /// Consumes pending sparse volatile changes accumulated since the last rate-patch drain.
+  func consumeActiveFleetRatePatches() -> [FleetBrowserRatePatch] {
+    if fleetBridge.pendingFleetRateRequiresFullPatch {
+      fleetBridge.pendingFleetRateRequiresFullPatch = false
+      fleetBridge.pendingFleetRateChangedIDs.removeAll()
+      return makeActiveFleetRatePatches(for: nil)
+    }
+    guard !fleetBridge.pendingFleetRateChangedIDs.isEmpty else {
+      return []
+    }
+    let changedIDs = fleetBridge.pendingFleetRateChangedIDs
+    fleetBridge.pendingFleetRateChangedIDs.removeAll(keepingCapacity: true)
+    return makeActiveFleetRatePatches(for: changedIDs)
+  }
+
+  /// Builds rate patches for `changedIDs` (or all active-server torrents when `nil`).
+  func makeActiveFleetRatePatches(for changedIDs: Set<TorrentID>? = nil) -> [FleetBrowserRatePatch]
+  {
     let profileID = selectedProfileID
     let generation = fleetConnectionGeneration(for: profileID)
+    let cache = resolvedActiveFleetDisambiguatorCache(
+      profileID: profileID,
+      generation: generation
+    )
+    var patches: [FleetBrowserRatePatch] = []
+
+    if let changedIDs {
+      guard !changedIDs.isEmpty else {
+        fleetBridge.activeFleetRatePatchRowCountForTesting = 0
+        return []
+      }
+      patches.reserveCapacity(changedIDs.count)
+      if !cache.hasDuplicates {
+        for torrentID in changedIDs {
+          guard let torrent = torrentsByID[torrentID] else { continue }
+          let disambiguator: Int? =
+            torrentID.isFallbackTransmissionID
+            ? (torrent.transmissionID ?? torrentID.fallbackTransmissionID)
+            : nil
+          patches.append(
+            Self.makeRatePatch(
+              profileID: profileID,
+              generation: generation,
+              torrent: torrent,
+              disambiguator: disambiguator
+            )
+          )
+        }
+        fleetBridge.activeFleetRatePatchRowCountForTesting = patches.count
+        return patches
+      }
+
+      var needsRebuild = false
+      for torrentID in changedIDs {
+        if let entries = cache.duplicateEntriesByTorrentID[torrentID] {
+          for entry in entries {
+            guard torrents.indices.contains(entry.index),
+              torrents[entry.index].id == torrentID
+            else {
+              needsRebuild = true
+              break
+            }
+            patches.append(
+              Self.makeRatePatch(
+                profileID: profileID,
+                generation: generation,
+                torrent: torrents[entry.index],
+                disambiguator: entry.disambiguator
+              )
+            )
+          }
+          if needsRebuild { break }
+        } else if let torrent = torrentsByID[torrentID] {
+          let disambiguator: Int? =
+            torrentID.isFallbackTransmissionID
+            ? (torrent.transmissionID ?? torrentID.fallbackTransmissionID)
+            : nil
+          patches.append(
+            Self.makeRatePatch(
+              profileID: profileID,
+              generation: generation,
+              torrent: torrent,
+              disambiguator: disambiguator
+            )
+          )
+        }
+      }
+      if needsRebuild {
+        fleetBridge.cachedActiveFleetDisambiguators = nil
+        return makeActiveFleetRatePatches(for: nil)
+      }
+      fleetBridge.activeFleetRatePatchRowCountForTesting = patches.count
+      return patches
+    }
+
+    patches.reserveCapacity(torrents.count)
+    if !cache.hasDuplicates {
+      for torrent in torrents {
+        let disambiguator: Int? =
+          torrent.id.isFallbackTransmissionID
+          ? (torrent.transmissionID ?? torrent.id.fallbackTransmissionID)
+          : nil
+        patches.append(
+          Self.makeRatePatch(
+            profileID: profileID,
+            generation: generation,
+            torrent: torrent,
+            disambiguator: disambiguator
+          )
+        )
+      }
+    } else {
+      for (index, torrent) in torrents.enumerated() {
+        let disambiguator: Int?
+        if let entries = cache.duplicateEntriesByTorrentID[torrent.id],
+          let match = entries.first(where: { $0.index == index })
+        {
+          disambiguator = match.disambiguator
+        } else if torrent.id.isFallbackTransmissionID {
+          disambiguator = torrent.transmissionID ?? torrent.id.fallbackTransmissionID
+        } else {
+          disambiguator = nil
+        }
+        patches.append(
+          Self.makeRatePatch(
+            profileID: profileID,
+            generation: generation,
+            torrent: torrent,
+            disambiguator: disambiguator
+          )
+        )
+      }
+    }
+    fleetBridge.activeFleetRatePatchRowCountForTesting = patches.count
+    return patches
+  }
+
+  private static func makeRatePatch(
+    profileID: UUID,
+    generation: UInt64,
+    torrent: Torrent,
+    disambiguator: Int?
+  ) -> FleetBrowserRatePatch {
+    let rowID = FleetRowID(
+      serverID: profileID,
+      connectionGeneration: generation,
+      torrentID: torrent.id,
+      disambiguator: disambiguator
+    )
+    return FleetBrowserRatePatch(
+      rowID: rowID,
+      rateDownload: torrent.rateDownload,
+      rateUpload: torrent.rateUpload,
+      percentDone: torrent.displayedProgress,
+      peersConnected: torrent.hasPeerCountEvidence ? max(0, torrent.peersConnected) : nil
+    )
+  }
+
+  private func resolvedActiveFleetDisambiguatorCache(
+    profileID: UUID,
+    generation: UInt64
+  ) -> FleetBridgeStore.ActiveFleetDisambiguatorCache {
+    let hasDuplicates = torrentsByID.count != torrents.count
+    if let cached = fleetBridge.cachedActiveFleetDisambiguators,
+      cached.profileID == profileID,
+      cached.connectionGeneration == generation,
+      cached.torrentCount == torrents.count,
+      cached.hasDuplicates == hasDuplicates
+    {
+      return cached
+    }
+    fleetBridge.activeFleetDisambiguatorRebuildCountForTesting += 1
+    if !hasDuplicates {
+      let cache = FleetBridgeStore.ActiveFleetDisambiguatorCache(
+        profileID: profileID,
+        connectionGeneration: generation,
+        torrentCount: torrents.count,
+        hasDuplicates: false,
+        duplicateEntriesByTorrentID: [:]
+      )
+      fleetBridge.cachedActiveFleetDisambiguators = cache
+      return cache
+    }
+
     var totalCountByTorrentID: [TorrentID: Int] = [:]
     for torrent in torrents {
       totalCountByTorrentID[torrent.id, default: 0] += 1
     }
     var seenCountByTorrentID: [TorrentID: Int] = [:]
-    var patches: [FleetBrowserRatePatch] = []
-    patches.reserveCapacity(torrents.count)
-    for torrent in torrents {
+    var assignedRowIDs = Set<FleetRowID>()
+    var duplicateEntriesByTorrentID:
+      [TorrentID: [FleetBridgeStore.ActiveFleetDisambiguatorCache.Entry]] = [:]
+
+    for (index, torrent) in torrents.enumerated() {
       let occurrence = seenCountByTorrentID[torrent.id, default: 0]
       seenCountByTorrentID[torrent.id] = occurrence + 1
-      let disambiguator: Int?
+      let isDuplicateID = totalCountByTorrentID[torrent.id, default: 0] > 1
+
+      var disambiguator: Int?
       if torrent.id.isFallbackTransmissionID {
         disambiguator = torrent.transmissionID ?? torrent.id.fallbackTransmissionID
-      } else if totalCountByTorrentID[torrent.id, default: 0] > 1 {
+      } else if isDuplicateID {
         disambiguator = torrent.transmissionID ?? occurrence
-      } else {
-        disambiguator = nil
       }
-      let rowID = FleetRowID(
+
+      var rowID = FleetRowID(
         serverID: profileID,
         connectionGeneration: generation,
         torrentID: torrent.id,
         disambiguator: disambiguator
       )
-      patches.append(
-        FleetBrowserRatePatch(
-          rowID: rowID,
-          rateDownload: torrent.rateDownload,
-          rateUpload: torrent.rateUpload,
-          percentDone: torrent.displayedProgress,
-          peersConnected: torrent.hasPeerCountEvidence ? max(0, torrent.peersConnected) : nil
+      if assignedRowIDs.contains(rowID) {
+        var fallbackIndex = occurrence
+        repeat {
+          fallbackIndex += 1
+          disambiguator = fallbackIndex
+          rowID = FleetRowID(
+            serverID: profileID,
+            connectionGeneration: generation,
+            torrentID: torrent.id,
+            disambiguator: fallbackIndex
+          )
+        } while assignedRowIDs.contains(rowID)
+      }
+      assignedRowIDs.insert(rowID)
+
+      if isDuplicateID || torrent.id.isFallbackTransmissionID {
+        duplicateEntriesByTorrentID[torrent.id, default: []].append(
+          FleetBridgeStore.ActiveFleetDisambiguatorCache.Entry(
+            index: index,
+            disambiguator: disambiguator
+          )
         )
-      )
+      }
     }
-    return patches
+
+    let cache = FleetBridgeStore.ActiveFleetDisambiguatorCache(
+      profileID: profileID,
+      connectionGeneration: generation,
+      torrentCount: torrents.count,
+      hasDuplicates: true,
+      duplicateEntriesByTorrentID: duplicateEntriesByTorrentID
+    )
+    fleetBridge.cachedActiveFleetDisambiguators = cache
+    return cache
   }
 
   func reconcileFleetMonitor() {

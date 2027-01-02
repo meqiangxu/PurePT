@@ -866,7 +866,7 @@ public struct FleetBrowserRatePatch: Sendable {
 /// Pre-indexed cross-server dataset keeping repeated filtering, search, and rate updates fast.
 public struct FleetBrowserDataset: Sendable {
   /// All materialized read-only rows across eligible monitored/stale servers.
-  public let rows: [FleetBrowserRow]
+  public private(set) var rows: [FleetBrowserRow]
   /// Precomputed index from composite row ID to array position in `rows`.
   public let rowIndexByID: [FleetRowID: Int]
   /// Pre-folded search haystack parallel to `rows`.
@@ -874,7 +874,7 @@ public struct FleetBrowserDataset: Sendable {
   /// Distinct filter facets extracted during dataset construction.
   public let facets: FleetBrowserFacets
   /// Availability counts and live-only totals across all configured server inputs.
-  public let availabilityCounts: FleetBrowserAvailabilityCounts
+  public private(set) var availabilityCounts: FleetBrowserAvailabilityCounts
   /// Locale identifier used to fold `foldedHaystacks`.
   public let localeIdentifier: String
 
@@ -890,25 +890,23 @@ public struct FleetBrowserDataset: Sendable {
 
   /// Applies volatile rate/progress patches in place without rebuilding facets or search text.
   public mutating func applyRatePatches(_ patches: [FleetBrowserRatePatch]) -> [FleetRowID] {
-    let result = updatingRates(patches)
-    self = result.dataset
-    return result.changedIDs
+    applyRatePatchesWithActivity(patches).changedIDs
   }
 
-  /// Applies volatile rate patches in a single pass with zero quadratic copies.
-  public func updatingRates(_ patches: [FleetBrowserRatePatch]) -> (
-    dataset: FleetBrowserDataset,
-    changedIDs: [FleetRowID]
-  ) {
-    guard !patches.isEmpty else { return (self, []) }
-    var updatedRows = rows
+  /// Applies volatile rate patches in place, returning changed IDs and active-state transitions.
+  public mutating func applyRatePatchesWithActivity(
+    _ patches: [FleetBrowserRatePatch]
+  ) -> (changedIDs: [FleetRowID], anyBecameActive: Bool, anyBecameInactive: Bool) {
+    guard !patches.isEmpty else { return ([], false, false) }
     var changed: [FleetRowID] = []
     var liveDownDelta: Int64 = 0
     var liveUpDelta: Int64 = 0
+    var anyBecameActive = false
+    var anyBecameInactive = false
     changed.reserveCapacity(patches.count)
     for patch in patches {
       guard let index = rowIndexByID[patch.rowID] else { continue }
-      let current = updatedRows[index]
+      let current = rows[index]
       let updated = current.updatingRates(
         rateDownload: patch.rateDownload,
         rateUpload: patch.rateUpload,
@@ -921,6 +919,11 @@ public struct FleetBrowserDataset: Sendable {
           || updated.summary.percentDone != current.summary.percentDone
           || updated.summary.peersConnected != current.summary.peersConnected
       else { continue }
+      if !current.summary.isActive && updated.summary.isActive {
+        anyBecameActive = true
+      } else if current.summary.isActive && !updated.summary.isActive {
+        anyBecameInactive = true
+      }
       if current.serverAvailability == .live {
         liveDownDelta =
           liveDownDelta.addingReportingOverflow(
@@ -931,16 +934,15 @@ public struct FleetBrowserDataset: Sendable {
             updated.summary.rateUpload - current.summary.rateUpload
           ).partialValue
       }
-      updatedRows[index] = updated
+      rows[index] = updated
       changed.append(patch.rowID)
     }
-    guard !changed.isEmpty else { return (self, []) }
-    let nextCounts: FleetBrowserAvailabilityCounts
+    guard !changed.isEmpty else { return ([], false, false) }
     if liveDownDelta != 0 || liveUpDelta != 0 {
       let c = availabilityCounts
       let nextDown = max(0, c.liveDownloadSpeed.addingReportingOverflow(liveDownDelta).partialValue)
       let nextUp = max(0, c.liveUploadSpeed.addingReportingOverflow(liveUpDelta).partialValue)
-      nextCounts = FleetBrowserAvailabilityCounts(
+      availabilityCounts = FleetBrowserAvailabilityCounts(
         liveCount: c.liveCount,
         staleCount: c.staleCount,
         connectingCount: c.connectingCount,
@@ -953,18 +955,20 @@ public struct FleetBrowserDataset: Sendable {
         liveErrorTorrentCount: c.liveErrorTorrentCount,
         unsafeLiveServerCount: c.unsafeLiveServerCount
       )
-    } else {
-      nextCounts = availabilityCounts
     }
-    let nextDataset = FleetBrowserDataset(
-      rows: updatedRows,
-      rowIndexByID: rowIndexByID,
-      foldedHaystacks: foldedHaystacks,
-      facets: facets,
-      availabilityCounts: nextCounts,
-      localeIdentifier: localeIdentifier
-    )
-    return (nextDataset, changed)
+    return (changed, anyBecameActive, anyBecameInactive)
+  }
+
+  /// Applies volatile rate patches in a single pass with zero quadratic copies.
+  public func updatingRates(_ patches: [FleetBrowserRatePatch]) -> (
+    dataset: FleetBrowserDataset,
+    changedIDs: [FleetRowID]
+  ) {
+    guard !patches.isEmpty else { return (self, []) }
+    var nextDataset = self
+    let result = nextDataset.applyRatePatchesWithActivity(patches)
+    guard !result.changedIDs.isEmpty else { return (self, []) }
+    return (nextDataset, result.changedIDs)
   }
 }
 
