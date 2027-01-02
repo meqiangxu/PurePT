@@ -481,14 +481,8 @@ final class MobileAskPurePTController {
   /// Refreshes on-device model availability and syncs fallback state.
   func refreshModelAvailability() {
     let latest = model.availability
-    let didChange = latest != modelAvailability
     modelAvailability = latest
     updateFallbackNoticeForAvailability()
-    if didChange, let session {
-      Task {
-        await session.setLocalModelEnabled(latest.isAvailable)
-      }
-    }
   }
 
   /// Synchronizes the active server scope and invalidates stale results if it changed.
@@ -769,7 +763,6 @@ final class MobileAskPurePTController {
     let task = Task { [weak self] in
       guard let self else { return }
       let activeSession = await self.ensureSession()
-      await activeSession.setLocalModelEnabled(self.modelAvailability.isAvailable)
       let locale = L10n.currentLocale
       let response = await activeSession.ask(trimmed, locale: locale)
       let followUpContext = await activeSession.currentFollowUpContext()
@@ -1024,7 +1017,7 @@ final class MobileAskPurePTController {
   private func applyExternalResponse(
     _ response: AskPurePTSessionResponse,
     explanation: String,
-    reviewAction: MobileAskPurePTCardAction,
+    reviewAction: MobileAskPurePTCardAction?,
     to cardID: UUID
   ) {
     let provenance = MobileAskPurePTProvenance.from(source: response.source)
@@ -1171,7 +1164,7 @@ final class MobileAskPurePTController {
       dispatcher: dispatcher,
       initialScope: scope,
       model: model,
-      isLocalModelEnabled: modelAvailability.isAvailable,
+      isLocalModelEnabled: true,
       nowProvider: nowProvider
     )
     session = newSession
@@ -1422,7 +1415,7 @@ final class MobileAskPurePTController {
     for kind: MobileAskPurePTCardKind,
     response: AskPurePTSessionResponse,
     question: String
-  ) async -> MobileAskPurePTCardAction {
+  ) async -> MobileAskPurePTCardAction? {
     if let firstTaskLink = response.reviewLinks.first(where: { $0.destination == .taskDetail }),
       let resolved = try? await references.resolveTask(
         firstTaskLink.opaqueRef,
@@ -1445,7 +1438,7 @@ final class MobileAskPurePTController {
     case .hitAndRun:
       return .openFilteredList(filter: .hitAndRun, searchText: nil)
     case .reclaimCandidates:
-      return .openFilteredList(filter: .seeding, searchText: nil)
+      return nil
     case .advancedFilter:
       let lower = question.lowercased()
       if lower.contains("stalled") || lower.contains("downloading") || question.contains("停滞") {
