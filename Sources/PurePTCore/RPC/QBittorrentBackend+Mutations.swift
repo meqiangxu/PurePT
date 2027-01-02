@@ -982,6 +982,7 @@ extension QBittorrentBackend {
     let joinedTags = toAdd.joined(separator: ", ")
     for id in ids {
       cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+      cache.torrentsByHash[id.rawValue]?.hasTags = true
     }
   }
 
@@ -1086,6 +1087,7 @@ extension QBittorrentBackend {
       let joinedTags = toAdd.joined(separator: ", ")
       for id in appliedIDs {
         cache.torrentsByHash[id.rawValue]?.tags = joinedTags
+        cache.torrentsByHash[id.rawValue]?.hasTags = true
       }
     }
     return DaemonSafetyOperations.VerifiedLabelReplacementResult(

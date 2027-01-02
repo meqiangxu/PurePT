@@ -237,6 +237,7 @@ extension QBittorrentBackend {
       for entry in entries where patchCountsByHash[entry.hash] == 1 {
         if let rawTags = entry.rawTags {
           cache.torrentsByHash[entry.hash]?.tags = rawTags
+          cache.torrentsByHash[entry.hash]?.hasTags = true
         }
       }
     }
