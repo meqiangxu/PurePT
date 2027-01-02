@@ -301,6 +301,9 @@ struct MobileAskPurePTResultCard: Identifiable, Equatable, Sendable {
     if let externalProviderNote, !externalProviderNote.isEmpty {
       parts.append(externalProviderNote)
     }
+    for fact in facts {
+      parts.append("\(fact.label): \(fact.value)")
+    }
     if let limitationNote, !limitationNote.isEmpty {
       parts.append(limitationNote)
     }
@@ -1318,6 +1321,9 @@ final class MobileAskPurePTController {
     let returned = response.returnedCount ?? 0
     switch kind {
     case .transferStatus:
+      if let liveSummary = makeLiveStatusSummary(from: response) {
+        return liveSummary
+      }
       if let protected = response.authoritativeResult?.protectedHitAndRunCount {
         return L10n.format(
           "Observed %lld server status entries (%lld H&R protected).",
@@ -1352,6 +1358,35 @@ final class MobileAskPurePTController {
     case .clarification, .unsupported:
       return L10n.string("No changes were made.")
     }
+  }
+
+  private func makeLiveStatusSummary(from response: AskPurePTSessionResponse) -> String? {
+    guard let verified = response.authoritativeResult, verified.queryType == .liveStatus else {
+      return nil
+    }
+    let factsByKey = Dictionary(
+      response.authoritativeFacts.map { ($0.key, $0.value) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    guard let download = factsByKey["download_speed"],
+      let upload = factsByKey["upload_speed"],
+      let safety = factsByKey["pt_safety"]
+    else {
+      return nil
+    }
+    let isChinese = L10n.currentLocale.lowercased().hasPrefix("zh")
+    var parts = [
+      isChinese
+        ? "下载 \(download) · 上传 \(upload)"
+        : "↓ \(download) · ↑ \(upload)",
+      isChinese ? "PT 安全状态：\(safety)" : "PT Safety: \(safety)",
+    ]
+    if let protected = verified.protectedHitAndRunCount {
+      parts.append(
+        isChinese ? "\(protected) 个 H&R 受保护" : "\(protected) H&R protected"
+      )
+    }
+    return parts.joined(separator: " · ")
   }
 
   private func makeLimitationNote(
