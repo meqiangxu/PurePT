@@ -14,8 +14,13 @@
 		A10000040000000000000005 /* MobileShellModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000008 /* MobileShellModel.swift */; };
 		A10000040000000000000006 /* MobileShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000009 /* MobileShellView.swift */; };
 		A10000040000000000000007 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000004 /* PurePTCore */; };
+		A10000040000000000000402 /* PurePTFoundationModels in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000401 /* PurePTFoundationModels */; };
 		A10000040000000000000008 /* PurePTMobileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000010 /* PurePTMobileTests.swift */; };
 		A10000040000000000000009 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000005 /* PurePTCore */; };
+		A10000040000000000000403 /* PurePTFoundationModels in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000402 /* PurePTFoundationModels */; };
+		A10000040000000000000401 /* ExternalAIProviderSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000401 /* ExternalAIProviderSettingsView.swift */; };
+		A10000040000000000000397 /* MobileAskPurePTController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000397 /* MobileAskPurePTController.swift */; };
+		A10000040000000000000398 /* MobileAskPurePTView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000398 /* MobileAskPurePTView.swift */; };
 		A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000014 /* ConnectionDiagnosisCard.swift */; };
 		A10000040000000000000011 /* ServerEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000015 /* ServerEditorSheet.swift */; };
 		A10000040000000000000044 /* ServerConnectionImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000044 /* ServerConnectionImportSheet.swift */; };
@@ -54,6 +59,8 @@
 		A10000040000000000000672 /* Issue672TransferLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000672 /* Issue672TransferLayoutTests.swift */; };
 		A10000040000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift */; };
 		A10000040000000000000635 /* Issue635PadSetupPromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000635 /* Issue635PadSetupPromptTests.swift */; };
+		A10000040000000000000404 /* Issue401ExternalAIProviderSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000404 /* Issue401ExternalAIProviderSettingsTests.swift */; };
+		A10000040000000000000399 /* Issue399MobileAskPurePTTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000399 /* Issue399MobileAskPurePTTests.swift */; };
 		A10000090000000000000010 /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A10000090000000000000011 /* ShareExtensionRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000003 /* ShareExtensionRootView.swift */; };
@@ -113,6 +120,9 @@
 		A10000030000000000000011 /* PurePTMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PurePTMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000012 /* PurePTMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePTMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000014 /* ConnectionDiagnosisCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDiagnosisCard.swift; sourceTree = "<group>"; };
+		A10000030000000000000401 /* ExternalAIProviderSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalAIProviderSettingsView.swift; sourceTree = "<group>"; };
+		A10000030000000000000397 /* MobileAskPurePTController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAskPurePTController.swift; sourceTree = "<group>"; };
+		A10000030000000000000398 /* MobileAskPurePTView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAskPurePTView.swift; sourceTree = "<group>"; };
 		A10000030000000000000015 /* ServerEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerEditorSheet.swift; sourceTree = "<group>"; };
 		A10000030000000000000044 /* ServerConnectionImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConnectionImportSheet.swift; sourceTree = "<group>"; };
 		A10000030000000000000016 /* TransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferBrowserView.swift; sourceTree = "<group>"; };
@@ -150,6 +160,8 @@
 		A10000030000000000000672 /* Issue672TransferLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue672TransferLayoutTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue665LabeledContentAndDiagnosticsTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000635 /* Issue635PadSetupPromptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue635PadSetupPromptTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000404 /* Issue401ExternalAIProviderSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue401ExternalAIProviderSettingsTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000399 /* Issue399MobileAskPurePTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue399MobileAskPurePTTests.swift; sourceTree = "<group>"; };
 		A10000090000000000000001 /* ShareExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShareExtension.xcconfig; sourceTree = "<group>"; };
 		A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionAttachmentLoader.swift; sourceTree = "<group>"; };
 		A10000090000000000000003 /* ShareExtensionRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionRootView.swift; sourceTree = "<group>"; };
@@ -168,6 +180,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000040000000000000007 /* PurePTCore in Frameworks */,
+				A10000040000000000000402 /* PurePTFoundationModels in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -176,6 +189,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000040000000000000009 /* PurePTCore in Frameworks */,
+				A10000040000000000000403 /* PurePTFoundationModels in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -284,6 +298,7 @@
 				A10000030000000000000007 /* MobileAppEnvironment.swift */,
 				A10000030000000000000008 /* MobileShellModel.swift */,
 				A10000030000000000000022 /* MobileShellNavigation.swift */,
+				A10000030000000000000397 /* MobileAskPurePTController.swift */,
 				A10000030000000000000030 /* StoreKitMobileProClient.swift */,
 			);
 			path = App;
@@ -296,6 +311,8 @@
 				A10000030000000000000038 /* AutoCategoryRulesView.swift */,
 				A10000030000000000000039 /* BatchActionConfirmationSheet.swift */,
 				A10000030000000000000014 /* ConnectionDiagnosisCard.swift */,
+				A10000030000000000000401 /* ExternalAIProviderSettingsView.swift */,
+				A10000030000000000000398 /* MobileAskPurePTView.swift */,
 				A10000030000000000000036 /* MobileDirectoryPresetPicker.swift */,
 				A10000030000000000000031 /* MobileProUpgradeSheet.swift */,
 				A10000030000000000000035 /* CombinedTransferBrowserView.swift */,
@@ -330,6 +347,8 @@
 				A10000030000000000000672 /* Issue672TransferLayoutTests.swift */,
 				A10000030000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift */,
 				A10000030000000000000635 /* Issue635PadSetupPromptTests.swift */,
+				A10000030000000000000404 /* Issue401ExternalAIProviderSettingsTests.swift */,
+				A10000030000000000000399 /* Issue399MobileAskPurePTTests.swift */,
 				A10000020000000000000011 /* Resources */,
 			);
 			path = PurePTMobileTests;
@@ -365,6 +384,7 @@
 			name = PurePTMobile;
 			packageProductDependencies = (
 				A10000080000000000000004 /* PurePTCore */,
+				A10000080000000000000401 /* PurePTFoundationModels */,
 			);
 			productName = PurePTMobile;
 			productReference = A10000030000000000000011 /* PurePTMobile.app */;
@@ -406,6 +426,7 @@
 			name = PurePTMobileTests;
 			packageProductDependencies = (
 				A10000080000000000000005 /* PurePTCore */,
+				A10000080000000000000402 /* PurePTFoundationModels */,
 			);
 			productName = PurePTMobileTests;
 			productReference = A10000030000000000000012 /* PurePTMobileTests.xctest */;
@@ -500,6 +521,8 @@
 				A10000040000000000000005 /* MobileShellModel.swift in Sources */,
 				A10000040000000000000006 /* MobileShellView.swift in Sources */,
 				A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */,
+				A10000040000000000000401 /* ExternalAIProviderSettingsView.swift in Sources */,
+				A10000040000000000000398 /* MobileAskPurePTView.swift in Sources */,
 				A10000040000000000000011 /* ServerEditorSheet.swift in Sources */,
 				A10000040000000000000044 /* ServerConnectionImportSheet.swift in Sources */,
 				A10000040000000000000012 /* TransferBrowserView.swift in Sources */,
@@ -509,6 +532,7 @@
 				A10000040000000000000016 /* TaskDetailView.swift in Sources */,
 				A10000040000000000000017 /* AddTorrentSheet.swift in Sources */,
 				A10000040000000000000018 /* MobileShellNavigation.swift in Sources */,
+				A10000040000000000000397 /* MobileAskPurePTController.swift in Sources */,
 				A10000040000000000000019 /* MobileTheme.swift in Sources */,
 				A10000040000000000000020 /* MobileReadOnlyIntentEntities.swift in Sources */,
 				A10000040000000000000021 /* MobileIntentSnippetViews.swift in Sources */,
@@ -541,6 +565,8 @@
 				A10000040000000000000672 /* Issue672TransferLayoutTests.swift in Sources */,
 				A10000040000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift in Sources */,
 				A10000040000000000000635 /* Issue635PadSetupPromptTests.swift in Sources */,
+				A10000040000000000000404 /* Issue401ExternalAIProviderSettingsTests.swift in Sources */,
+				A10000040000000000000399 /* Issue399MobileAskPurePTTests.swift in Sources */,
 				A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -774,10 +800,20 @@
 			package = A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */;
 			productName = PurePTCore;
 		};
+		A10000080000000000000401 /* PurePTFoundationModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */;
+			productName = PurePTFoundationModels;
+		};
 		A10000080000000000000005 /* PurePTCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */;
 			productName = PurePTCore;
+		};
+		A10000080000000000000402 /* PurePTFoundationModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000080000000000000003 /* XCLocalSwiftPackageReference ".." */;
+			productName = PurePTFoundationModels;
 		};
 		A10000090000000000000030 /* PurePTCore */ = {
 			isa = XCSwiftPackageProductDependency;

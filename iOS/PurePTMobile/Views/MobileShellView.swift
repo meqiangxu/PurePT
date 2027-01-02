@@ -45,6 +45,22 @@ struct MobileShellView: View {
     MobileShellLayoutMode.resolve(isPad: isPad, horizontalSizeClass: horizontalSizeClass)
   }
 
+  private var askLayoutMode: MobileAskPurePTLayoutMode {
+    MobileAskPurePTLayoutMode.resolve(isPad: isPad, horizontalSizeClass: horizontalSizeClass)
+  }
+
+  private var compactAskSheetBinding: Binding<Bool> {
+    Binding(
+      get: { askLayoutMode == .compactSheet && model.askController.isPresented },
+      set: { presented in
+        if !presented && askLayoutMode == .compactSheet {
+          model.askController.clearActionError()
+          model.askController.isPresented = false
+        }
+      }
+    )
+  }
+
   private var sidebarSelectionBinding: Binding<MobileShellSection?> {
     Binding(
       get: { navigation.activeSection },
@@ -104,6 +120,24 @@ struct MobileShellView: View {
       )
     ) {
       MobileProUpgradeSheet(model: model, triggerFeature: navigation.paywallTriggerFeature)
+    }
+    .sheet(isPresented: compactAskSheetBinding) {
+      NavigationStack {
+        MobileAskPurePTView(
+          controller: model.askController,
+          layoutMode: .compactSheet,
+          onPerformAction: { action in
+            handleAskPurePTAction(action)
+          },
+          onRequestUpgrade: {
+            model.askController.isPresented = false
+            navigation.presentProUpgrade()
+          },
+          onClose: {
+            model.askController.isPresented = false
+          }
+        )
+      }
     }
     .sheet(isPresented: $isAddTorrentPresented) {
       let destinations = model.availableImportServers
@@ -331,6 +365,20 @@ struct MobileShellView: View {
           .disabled(model.taskController.isCommandPending)
         }
       }
+    } else if askLayoutMode == .sideBySide && model.askController.isPresented {
+      MobileAskPurePTView(
+        controller: model.askController,
+        layoutMode: .sideBySide,
+        onPerformAction: { action in
+          handleAskPurePTAction(action)
+        },
+        onRequestUpgrade: {
+          navigation.presentProUpgrade()
+        },
+        onClose: {
+          model.askController.isPresented = false
+        }
+      )
     } else {
       splitTaskDetailPlaceholder
     }
@@ -546,6 +594,17 @@ struct MobileShellView: View {
       }
       Divider()
       Button {
+        openAskPurePTEntry()
+      } label: {
+        Label(
+          model.hasProAccess
+            ? L10n.string("Ask PurePT")
+            : L10n.string("Ask PurePT (Pro)"),
+          systemImage: "sparkles"
+        )
+      }
+      Divider()
+      Button {
         handleAddServerTap()
       } label: {
         Label(L10n.string("Add Server"), systemImage: "plus.circle")
@@ -566,6 +625,36 @@ struct MobileShellView: View {
     }
   }
 
+  private func openAskPurePTEntry() {
+    if model.hasProAccess {
+      if askLayoutMode == .sideBySide {
+        closeInspectedTask(in: layoutMode)
+      }
+      navigation.selectSection(.transfers)
+      model.askController.isPresented = true
+    } else {
+      navigation.presentProUpgrade()
+    }
+  }
+
+  private func handleAskPurePTAction(_ action: MobileAskPurePTCardAction) {
+    model.askController.clearActionError()
+    let handled = model.applyAskPurePTAction(
+      action,
+      navigation: navigation,
+      owner: inspectorOwner
+    )
+    if handled {
+      if askLayoutMode == .compactSheet {
+        model.askController.isPresented = false
+      }
+    } else if askLayoutMode == .compactSheet, let error = model.lastActionError {
+      // Root `.alert` is suppressed while the compact sheet is presented; mirror inline.
+      model.askController.setActionError(error)
+      model.clearLastActionError()
+    }
+  }
+
   @ViewBuilder
   private func detailContent(for section: MobileShellSection) -> some View {
     switch section {
@@ -582,6 +671,7 @@ struct MobileShellView: View {
       List {
         mobileProSection
         autoRulesSection
+        externalAISection
         appearanceSection
         languageSection
         foundationSection
@@ -691,6 +781,49 @@ struct MobileShellView: View {
         L10n.string(
           "Configure rules to preview categories, labels, and directory presets before adding "
             + "transfers."
+        )
+      )
+    }
+  }
+
+  private var externalAISection: some View {
+    Section {
+      Button {
+        openAskPurePTEntry()
+      } label: {
+        Label(
+          model.hasProAccess
+            ? L10n.string("Ask PurePT")
+            : L10n.string("Ask PurePT (Pro)"),
+          systemImage: "sparkles"
+        )
+      }
+      if model.hasProAccess {
+        NavigationLink {
+          ExternalAIProviderSettingsView(
+            hasProAccess: model.hasProAccess,
+            configStore: model.externalAIConfigStore,
+            credentialStore: model.externalAICredentialStore,
+            httpTransport: model.externalAIHTTPTransport,
+            onOpenProOptions: { navigation.presentProUpgrade() }
+          )
+        } label: {
+          Label(L10n.string("External AI Providers"), systemImage: "cpu")
+        }
+      } else {
+        Button {
+          navigation.presentProUpgrade()
+        } label: {
+          Label(L10n.string("External AI Providers (Pro)"), systemImage: "cpu")
+        }
+      }
+    } header: {
+      Text(L10n.string("Ask PurePT"))
+    } footer: {
+      Text(
+        L10n.string(
+          "Opt-in Ollama or OpenAI-compatible models are off by default and require explicit "
+            + "approval before sharing minimized, redacted data."
         )
       )
     }

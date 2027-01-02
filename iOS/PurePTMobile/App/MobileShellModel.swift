@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PurePTCore
+import PurePTFoundationModels
 
 extension ServerProfile {
   var redactedDisplayName: String {
@@ -55,6 +56,7 @@ final class MobileShellModel {
   let fleetCoordinator: MobileFleetTransferCoordinator
   let taskController: RemoteTaskController
   let batchCoordinator: MobileBatchActionCoordinator
+  let askController: MobileAskPurePTController
   private(set) var autoCategoryRules: [MobileAutoCategoryRule] = []
   // Each WindowGroup scene keeps its token alive for the lifetime of its shell.
   final class InspectorOwner {}
@@ -92,6 +94,21 @@ final class MobileShellModel {
   /// True when Mobile Pro features (multi-server switching and combined view) are unlocked.
   var hasProAccess: Bool {
     purchaseState.hasProAccess
+  }
+
+  /// Non-secret config store for opt-in external AI providers (kept separate from StoreKit).
+  var externalAIConfigStore: AskPurePTExternalProviderConfigStore {
+    environment.externalAIConfigStore
+  }
+
+  /// Keychain-backed credential store for opt-in external AI provider API keys.
+  var externalAICredentialStore: AskPurePTExternalProviderCredentialStore {
+    environment.externalAICredentialStore
+  }
+
+  /// HTTP transport used for synthetic external provider connection tests.
+  var externalAIHTTPTransport: any AskPurePTExternalHTTPTransport {
+    environment.externalAIHTTPTransport
   }
 
   private(set) var resourceStatus: MobileCoreResourceStatus
@@ -227,6 +244,11 @@ final class MobileShellModel {
     )
     self.taskController = RemoteTaskController()
     self.batchCoordinator = MobileBatchActionCoordinator()
+    self.askController = MobileAskPurePTController(
+      store: environment.store,
+      backendFactory: environment.backendFactory,
+      hasProAccess: self.proEntitlement.snapshot.purchaseState.hasProAccess
+    )
     self.autoCategoryRules = Self.sortedRules(environment.store.loadMobileAutoCategoryRules())
     self.appVersion = Self.resolveAppVersion()
     self.operatingSystemName = CorePlatformAdapter.operatingSystemName
@@ -356,6 +378,7 @@ final class MobileShellModel {
   private func entitlementDidChange() {
     if hasProAccess { freeServerID = nil }
     scopeGeneration &+= 1
+    askController.handleEntitlementChange(hasProAccess: hasProAccess)
 
     if !hasProAccess {
       batchCoordinator.cancel()
@@ -374,6 +397,87 @@ final class MobileShellModel {
       } else if let inspected = inspectedTask, inspected.serverID != activeServerID {
         resetInspector()
       }
+    }
+    syncAskScope()
+  }
+
+  private func syncAskScope() {
+    let authorized = Set(savedServers.map(\.id))
+    let combined = isCombinedViewActive
+    let serverID = combined ? nil : activeServerID
+    let serverName = combined ? nil : savedServer?.redactedName
+    let serverTokens =
+      savedServers
+      .sorted { $0.id.uuidString < $1.id.uuidString }
+      .map { "\($0.id.uuidString):\($0.profile.fleetConnectionToken):\($0.redactedName)" }
+      .joined(separator: "|")
+    let policyJSON =
+      (try? JSONEncoder().encode(hitAndRunPolicy)).flatMap {
+        String(data: $0, encoding: .utf8)
+      } ?? ""
+    let fingerprint = "\(serverTokens)#\(policyJSON)"
+    askController.handleScopeChange(
+      serverID: serverID,
+      isCombined: combined,
+      serverName: serverName,
+      authorizedServerIDs: authorized,
+      connectionFingerprint: fingerprint
+    )
+  }
+
+  /// Applies a strictly read-only Ask PurePT card action and returns whether it succeeded.
+  @discardableResult
+  func applyAskPurePTAction(
+    _ action: MobileAskPurePTCardAction,
+    navigation: MobileShellNavigationState,
+    owner: InspectorOwner
+  ) -> Bool {
+    switch action {
+    case .openFilteredList(let filter, let searchText):
+      if isCombinedViewActive {
+        // Combined view does not support `.hitAndRun` filtering; route to Safety instead.
+        if filter == .hitAndRun {
+          navigation.selectSection(.safety)
+          return true
+        }
+        if let filter {
+          fleetCoordinator.setFilter(filter)
+        }
+        fleetCoordinator.setSearchQuery(searchText ?? "")
+      } else {
+        if let filter {
+          transferBrowser.setFilter(filter)
+        }
+        transferBrowser.setSearchQuery(searchText ?? "")
+      }
+      navigation.selectSection(.transfers)
+      return true
+    case .openTask(let scopedID):
+      guard inspectTask(serverID: scopedID.serverID, torrentID: scopedID.torrentID, owner: owner)
+      else {
+        reportActionError(
+          L10n.string(
+            "This task is not currently loaded. Refresh transfers and try again."
+          )
+        )
+        return false
+      }
+      navigation.selectSection(.transfers)
+      navigation.selectTask(scopedID)
+      return true
+    case .openSafety:
+      navigation.selectSection(.safety)
+      return true
+    case .applyStandardSearch(let query):
+      if isCombinedViewActive {
+        fleetCoordinator.setFilter(.all)
+        fleetCoordinator.setSearchQuery(query)
+      } else {
+        transferBrowser.setFilter(.all)
+        transferBrowser.setSearchQuery(query)
+      }
+      navigation.selectSection(.transfers)
+      return true
     }
   }
 
@@ -402,6 +506,7 @@ final class MobileShellModel {
     transferScope = .singleServer(id)
     syncTransferBrowserServer(resetPTSafeToUnchecked: true)
     syncSharedExtensionState()
+    syncAskScope()
     return true
   }
 
@@ -416,6 +521,7 @@ final class MobileShellModel {
     transferBrowser.configureServer(nil)
     transferBrowser.setSceneActivity(.inactive)
     fleetCoordinator.activate(servers: savedServers, sceneActivity: sceneActivity)
+    syncAskScope()
     return true
   }
 
@@ -860,6 +966,7 @@ final class MobileShellModel {
       transferBrowser.updateHitAndRunPolicy(policy)
       taskController.refreshPolicyPresentation()
       syncSharedExtensionState()
+      syncAskScope()
       return true
     } catch {
       lastActionError = SafetyRedactor.redactError(error)
@@ -1122,6 +1229,7 @@ final class MobileShellModel {
       syncTransferBrowserServer()
     }
     syncSharedExtensionState()
+    syncAskScope()
   }
 
   /// Re-evaluates `PurePTCore` localization and tracker error dictionary lookup.
@@ -1360,6 +1468,7 @@ final class MobileShellModel {
         )
       }
       syncSharedExtensionState()
+      syncAskScope()
     }
     return result
   }
@@ -1405,6 +1514,7 @@ final class MobileShellModel {
         syncTransferBrowserServer()
       }
       syncSharedExtensionState()
+      syncAskScope()
       return true
     } catch {
       let rawDetail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

@@ -184,10 +184,12 @@ public enum AskPurePTFallbackReason: Codable, Equatable, Hashable, Sendable {
   case manualFilter
 }
 
-/// Provenance indicating whether a response included local model output.
+/// Provenance indicating whether a response included local or external model output.
 public enum AskPurePTResponseSource: Codable, Equatable, Hashable, Sendable {
   /// Response combined authoritative tool facts with local model explanation.
   case localModel(modelName: String)
+  /// Response combined authoritative tool facts with an approved external provider explanation.
+  case externalProvider(providerID: String, modelName: String)
   /// Response returned structured tool facts without generated explanation.
   case fallbackStructured(reason: AskPurePTFallbackReason)
 }

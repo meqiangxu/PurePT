@@ -1055,6 +1055,14 @@ public struct AskPurePTGuardedDispatcher: Sendable {
     return try validateRequest(request, approved: approved)
   }
 
+  /// Returns the currently selected server profile ID from the backing store, if any.
+  public func selectedProfileID() throws -> UUID? {
+    if case .selected(let profile) = try store.readOnlySelection() {
+      return profile.id
+    }
+    return nil
+  }
+
   private func validateRequest(
     _ request: AskPurePTQueryRequest,
     approved: Set<UUID>
