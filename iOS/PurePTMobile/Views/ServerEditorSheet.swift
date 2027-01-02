@@ -383,7 +383,7 @@ struct ServerEditorSheet: View {
           LabeledContent(L10n.string("Version"), value: testSummary.daemonVersion)
             .font(.footnote)
           LabeledContent(L10n.string("PT Safe")) {
-            Label(ptSafe.badgeTitle, systemImage: ptSafe.symbolName)
+            MobileLabeledStatusValue(ptSafe.badgeTitle, systemImage: ptSafe.symbolName)
               .foregroundStyle(ptSafeForegroundColor(for: ptSafe.tone))
               .fixedSize(horizontal: false, vertical: true)
           }

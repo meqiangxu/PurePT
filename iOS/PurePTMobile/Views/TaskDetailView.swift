@@ -236,7 +236,7 @@ struct TaskDetailView: View {
           }
         }
         LabeledContent(L10n.string("Status")) {
-          Label(detail.stateLabel, systemImage: detail.stateSymbolName)
+          MobileLabeledStatusValue(detail.stateLabel, systemImage: detail.stateSymbolName)
             .foregroundStyle(
               detail.hasError
                 ? MobileTheme.dangerForeground.color(for: colorScheme)
