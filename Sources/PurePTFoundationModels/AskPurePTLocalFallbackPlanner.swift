@@ -229,16 +229,6 @@ public enum AskPurePTLocalFallbackPlanner: Sendable {
       )
     }
 
-    if lower.contains("server") || trimmed.contains("服务器") {
-      return .execute(
-        AskPurePTQueryRequest(
-          operation: AskPurePTQueryType.listServers.rawValue,
-          scope: scope.serverScope,
-          limit: AskPurePTQueryLimits.defaultLimit
-        )
-      )
-    }
-
     if lower.contains("status")
       || lower.contains("speed")
       || lower.contains("safety")
@@ -269,6 +259,18 @@ public enum AskPurePTLocalFallbackPlanner: Sendable {
             hitAndRunStatus: mentionsProtected ? "protected" : nil,
             limit: AskPurePTQueryLimits.defaultLimit
           )
+        )
+      )
+    }
+
+    // Check generic server wording after specific intents so phrases like
+    // "on this server" act as scope rather than forcing list_servers.
+    if lower.contains("server") || trimmed.contains("服务器") {
+      return .execute(
+        AskPurePTQueryRequest(
+          operation: AskPurePTQueryType.listServers.rawValue,
+          scope: scope.serverScope,
+          limit: AskPurePTQueryLimits.defaultLimit
         )
       )
     }
@@ -305,7 +307,12 @@ public enum AskPurePTLocalFallbackPlanner: Sendable {
       "发送给云端",
       "外部模型",
     ]
-    return chineseTokens.contains(where: { raw.contains($0) })
+    // Exclude the read-only state phrase "已暂停" when matching "暂停" so
+    // queries for already-paused tasks remain reachable (matching "pause ").
+    let rawForPauseCheck = raw.replacingOccurrences(of: "已暂停", with: "")
+    return chineseTokens.contains { token in
+      token == "暂停" ? rawForPauseCheck.contains(token) : raw.contains(token)
+    }
   }
 
   private static func ambiguousFilterClarification(isChinese: Bool) -> AskPurePTLocalToolPlan {
