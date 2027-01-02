@@ -481,14 +481,8 @@ final class MobileAskPurePTController {
   /// Refreshes on-device model availability and syncs fallback state.
   func refreshModelAvailability() {
     let latest = model.availability
-    let didChange = latest != modelAvailability
     modelAvailability = latest
     updateFallbackNoticeForAvailability()
-    if didChange, let session {
-      Task {
-        await session.setLocalModelEnabled(latest.isAvailable)
-      }
-    }
   }
 
   /// Synchronizes the active server scope and invalidates stale results if it changed.
@@ -769,7 +763,6 @@ final class MobileAskPurePTController {
     let task = Task { [weak self] in
       guard let self else { return }
       let activeSession = await self.ensureSession()
-      await activeSession.setLocalModelEnabled(self.modelAvailability.isAvailable)
       let locale = L10n.currentLocale
       let response = await activeSession.ask(trimmed, locale: locale)
       let followUpContext = await activeSession.currentFollowUpContext()
@@ -1171,7 +1164,7 @@ final class MobileAskPurePTController {
       dispatcher: dispatcher,
       initialScope: scope,
       model: model,
-      isLocalModelEnabled: modelAvailability.isAvailable,
+      isLocalModelEnabled: true,
       nowProvider: nowProvider
     )
     session = newSession

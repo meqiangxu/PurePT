@@ -65,6 +65,7 @@
 		A10000040000000000000399 /* Issue399MobileAskPurePTTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000399 /* Issue399MobileAskPurePTTests.swift */; };
 		A10000040000000000000707 /* Issue706ExternalAIAskPurePTTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000707 /* Issue706ExternalAIAskPurePTTests.swift */; };
 		A10000040000000000000708 /* Issue708AskPurePTStatusFallbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000708 /* Issue708AskPurePTStatusFallbackTests.swift */; };
+		A10000040000000000000716 /* Issue716AskPurePTAvailabilityReasonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000716 /* Issue716AskPurePTAvailabilityReasonTests.swift */; };
 		A10000040000000000000720 /* Issue720MobileInspectorAskGuardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000720 /* Issue720MobileInspectorAskGuardTests.swift */; };
 		A10000090000000000000010 /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
@@ -171,6 +172,7 @@
 		A10000030000000000000399 /* Issue399MobileAskPurePTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue399MobileAskPurePTTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000707 /* Issue706ExternalAIAskPurePTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue706ExternalAIAskPurePTTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000708 /* Issue708AskPurePTStatusFallbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue708AskPurePTStatusFallbackTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000716 /* Issue716AskPurePTAvailabilityReasonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue716AskPurePTAvailabilityReasonTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000720 /* Issue720MobileInspectorAskGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue720MobileInspectorAskGuardTests.swift; sourceTree = "<group>"; };
 		A10000090000000000000001 /* ShareExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShareExtension.xcconfig; sourceTree = "<group>"; };
 		A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionAttachmentLoader.swift; sourceTree = "<group>"; };
@@ -363,6 +365,7 @@
 				A10000030000000000000399 /* Issue399MobileAskPurePTTests.swift */,
 				A10000030000000000000707 /* Issue706ExternalAIAskPurePTTests.swift */,
 				A10000030000000000000708 /* Issue708AskPurePTStatusFallbackTests.swift */,
+				A10000030000000000000716 /* Issue716AskPurePTAvailabilityReasonTests.swift */,
 				A10000030000000000000720 /* Issue720MobileInspectorAskGuardTests.swift */,
 				A10000020000000000000011 /* Resources */,
 			);
@@ -586,6 +589,7 @@
 				A10000040000000000000399 /* Issue399MobileAskPurePTTests.swift in Sources */,
 				A10000040000000000000707 /* Issue706ExternalAIAskPurePTTests.swift in Sources */,
 				A10000040000000000000708 /* Issue708AskPurePTStatusFallbackTests.swift in Sources */,
+				A10000040000000000000716 /* Issue716AskPurePTAvailabilityReasonTests.swift in Sources */,
 				A10000040000000000000720 /* Issue720MobileInspectorAskGuardTests.swift in Sources */,
 				A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */,
 			);
