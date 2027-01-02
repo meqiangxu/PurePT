@@ -816,7 +816,7 @@ public struct MobileReadOnlyQueryService: Sendable {
 
   // MARK: - Error Classification
 
-  private static func classifyFailure(
+  internal static func classifyFailure(
     _ error: Error,
     observedURLErrorCode: Int? = nil
   ) -> MobileQueryAvailability {
