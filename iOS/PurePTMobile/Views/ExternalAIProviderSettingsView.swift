@@ -2,6 +2,135 @@ import PurePTCore
 import PurePTFoundationModels
 import SwiftUI
 
+/// Testable state container driving `ExternalAIProviderSettingsView` transitions.
+@MainActor
+struct ExternalAIProviderSettingsState {
+  var configuration: AskPurePTExternalProviderConfiguration
+  var lastSavedOrigin: String?
+  var hasUnsafeEndpointDraft: Bool = false
+  var hasStoredAPIKey: Bool = false
+  var statusBannerMessage: String?
+
+  init(configuration: AskPurePTExternalProviderConfiguration) {
+    self.configuration = configuration
+    self.lastSavedOrigin = configuration.normalizedOrigin
+    self.hasUnsafeEndpointDraft =
+      AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(
+        configuration.endpointURLString
+      )
+  }
+
+  mutating func reload(
+    configStore: AskPurePTExternalProviderConfigStore,
+    credentialStore: AskPurePTExternalProviderCredentialStore
+  ) {
+    let loaded = configStore.loadConfiguration()
+    configuration = loaded
+    lastSavedOrigin = loaded.normalizedOrigin
+    let isUnsafe = AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(
+      loaded.endpointURLString
+    )
+    hasUnsafeEndpointDraft = isUnsafe
+    hasStoredAPIKey =
+      isUnsafe
+      ? false
+      : credentialStore.hasAPIKey(
+        for: loaded.kind,
+        endpointOrigin: loaded.normalizedOrigin
+      )
+  }
+
+  mutating func handleKindChange(
+    _ newKind: AskPurePTExternalProviderKind,
+    configStore: AskPurePTExternalProviderConfigStore,
+    credentialStore: AskPurePTExternalProviderCredentialStore
+  ) {
+    statusBannerMessage = nil
+    hasUnsafeEndpointDraft = false
+    configuration.kind = newKind
+    configuration.isEnabled = false
+    configuration.endpointURLString = newKind.defaultEndpointURLString
+    lastSavedOrigin = configuration.normalizedOrigin
+    hasStoredAPIKey = credentialStore.hasAPIKey(
+      for: newKind,
+      endpointOrigin: configuration.normalizedOrigin
+    )
+    configStore.saveConfiguration(configuration)
+  }
+
+  mutating func handleEndpointChange(
+    _ newValue: String,
+    configStore: AskPurePTExternalProviderConfigStore,
+    credentialStore: AskPurePTExternalProviderCredentialStore
+  ) {
+    configuration.endpointURLString = newValue
+    statusBannerMessage = nil
+    if AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(newValue) {
+      configuration.isEnabled = false
+      hasStoredAPIKey = false
+      hasUnsafeEndpointDraft = true
+      statusBannerMessage = L10n.string(
+        "Do not embed credentials or query parameters in the endpoint URL."
+      )
+      configStore.persistDisabledState()
+      return
+    }
+    let newOrigin = configuration.normalizedOrigin
+    let shouldRefreshKey = newOrigin != lastSavedOrigin || hasUnsafeEndpointDraft
+    if newOrigin != lastSavedOrigin {
+      configuration.isEnabled = false
+      lastSavedOrigin = newOrigin
+    }
+    if shouldRefreshKey {
+      hasStoredAPIKey = credentialStore.hasAPIKey(
+        for: configuration.kind,
+        endpointOrigin: newOrigin
+      )
+    }
+    hasUnsafeEndpointDraft = false
+    configStore.saveConfiguration(configuration)
+  }
+
+  mutating func handleModelNameChange(configStore: AskPurePTExternalProviderConfigStore) {
+    if hasUnsafeEndpointDraft
+      || AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(
+        configuration.endpointURLString
+      )
+    {
+      hasUnsafeEndpointDraft = true
+      if statusBannerMessage == nil {
+        statusBannerMessage = L10n.string(
+          "Do not embed credentials or query parameters in the endpoint URL."
+        )
+      }
+      return
+    }
+    statusBannerMessage = nil
+    configStore.saveConfiguration(configuration)
+  }
+
+  mutating func handleEnabledChange(
+    _ isEnabled: Bool,
+    configStore: AskPurePTExternalProviderConfigStore
+  ) {
+    if AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(
+      configuration.endpointURLString
+    ) {
+      configuration.isEnabled = false
+      hasUnsafeEndpointDraft = true
+      if isEnabled || statusBannerMessage == nil {
+        statusBannerMessage = L10n.string(
+          "Do not embed credentials or query parameters in the endpoint URL."
+        )
+      }
+      configStore.persistDisabledState()
+      return
+    }
+    configuration.isEnabled = isEnabled
+    configStore.saveConfiguration(configuration)
+  }
+}
+
 /// Pro-gated iOS settings view for opt-in Ollama and OpenAI-compatible Ask PurePT providers.
 struct ExternalAIProviderSettingsView: View {
   @Environment(\.colorScheme) private var colorScheme
@@ -12,13 +141,10 @@ struct ExternalAIProviderSettingsView: View {
   let httpTransport: any AskPurePTExternalHTTPTransport
   let onOpenProOptions: () -> Void
 
-  @State private var configuration: AskPurePTExternalProviderConfiguration
-  @State private var lastSavedOrigin: String?
-  @State private var hasStoredAPIKey: Bool = false
+  @State private var settingsState: ExternalAIProviderSettingsState
   @State private var apiKeyInput: String = ""
   @State private var testTask: Task<Void, Never>?
   @State private var testState: ConnectionTestState = .idle
-  @State private var statusBannerMessage: String?
   @State private var isShowingDisconnectConfirmation = false
 
   private enum ConnectionTestState: Equatable {
@@ -42,8 +168,7 @@ struct ExternalAIProviderSettingsView: View {
     self.httpTransport = httpTransport
     self.onOpenProOptions = onOpenProOptions
     let loaded = configStore.loadConfiguration()
-    _configuration = State(initialValue: loaded)
-    _lastSavedOrigin = State(initialValue: loaded.normalizedOrigin)
+    _settingsState = State(initialValue: ExternalAIProviderSettingsState(configuration: loaded))
   }
 
   var body: some View {
@@ -67,44 +192,28 @@ struct ExternalAIProviderSettingsView: View {
     .onDisappear {
       cancelConnectionTest()
     }
-    .onChange(of: configuration.kind) { _, newKind in
-      resetTransientStateOnTargetChange()
-      configuration.isEnabled = false
-      configuration.endpointURLString = newKind.defaultEndpointURLString
-      lastSavedOrigin = configuration.normalizedOrigin
-      hasStoredAPIKey = credentialStore.hasAPIKey(
-        for: newKind,
-        endpointOrigin: configuration.normalizedOrigin
+    .onChange(of: settingsState.configuration.kind) { _, newKind in
+      resetConnectionTestState()
+      settingsState.handleKindChange(
+        newKind,
+        configStore: configStore,
+        credentialStore: credentialStore
       )
-      configStore.saveConfiguration(configuration)
     }
-    .onChange(of: configuration.endpointURLString) { _, newValue in
-      resetTransientStateOnTargetChange()
-      if AskPurePTExternalProviderConfiguration.containsUnsafeURLComponents(newValue) {
-        configuration.isEnabled = false
-        hasStoredAPIKey = false
-        statusBannerMessage = L10n.string(
-          "Do not embed credentials or query parameters in the endpoint URL."
-        )
-        return
-      }
-      let newOrigin = configuration.normalizedOrigin
-      if newOrigin != lastSavedOrigin {
-        configuration.isEnabled = false
-        lastSavedOrigin = newOrigin
-        hasStoredAPIKey = credentialStore.hasAPIKey(
-          for: configuration.kind,
-          endpointOrigin: newOrigin
-        )
-      }
-      configStore.saveConfiguration(configuration)
+    .onChange(of: settingsState.configuration.endpointURLString) { _, newValue in
+      resetConnectionTestState()
+      settingsState.handleEndpointChange(
+        newValue,
+        configStore: configStore,
+        credentialStore: credentialStore
+      )
     }
-    .onChange(of: configuration.modelName) { _, _ in
-      resetTransientStateOnTargetChange()
-      configStore.saveConfiguration(configuration)
+    .onChange(of: settingsState.configuration.modelName) { _, _ in
+      resetConnectionTestState()
+      settingsState.handleModelNameChange(configStore: configStore)
     }
-    .onChange(of: configuration.isEnabled) { _, _ in
-      configStore.saveConfiguration(configuration)
+    .onChange(of: settingsState.configuration.isEnabled) { _, newValue in
+      settingsState.handleEnabledChange(newValue, configStore: configStore)
     }
     .confirmationDialog(
       L10n.string("Disconnect External Provider?"),
@@ -160,7 +269,7 @@ struct ExternalAIProviderSettingsView: View {
 
   private var optInSection: some View {
     Section {
-      Toggle(isOn: $configuration.isEnabled) {
+      Toggle(isOn: $settingsState.configuration.isEnabled) {
         VStack(alignment: .leading, spacing: 2) {
           Text(L10n.string("Allow Opt-In External Provider"))
           Text(
@@ -173,16 +282,17 @@ struct ExternalAIProviderSettingsView: View {
           .fixedSize(horizontal: false, vertical: true)
         }
       }
+      .disabled(settingsState.hasUnsafeEndpointDraft)
     } header: {
       Text(L10n.string("External Processing"))
     } footer: {
-      Text(configuration.kind.billingNotice(locale: L10n.currentLocale))
+      Text(settingsState.configuration.kind.billingNotice(locale: L10n.currentLocale))
     }
   }
 
   private var endpointSection: some View {
     Section {
-      Picker(L10n.string("Provider Format"), selection: $configuration.kind) {
+      Picker(L10n.string("Provider Format"), selection: $settingsState.configuration.kind) {
         ForEach(AskPurePTExternalProviderKind.allCases) { kind in
           Text(kind.displayName).tag(kind)
         }
@@ -193,8 +303,8 @@ struct ExternalAIProviderSettingsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
         TextField(
-          configuration.kind.defaultEndpointURLString,
-          text: $configuration.endpointURLString
+          settingsState.configuration.kind.defaultEndpointURLString,
+          text: $settingsState.configuration.endpointURLString
         )
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -206,15 +316,18 @@ struct ExternalAIProviderSettingsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
         TextField(
-          configuration.kind == .ollama ? "llama3.2" : "gpt-4o-mini",
-          text: $configuration.modelName
+          settingsState.configuration.kind == .ollama ? "llama3.2" : "gpt-4o-mini",
+          text: $settingsState.configuration.modelName
         )
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
       }
 
-      if !configuration.redactedEndpointLabel.isEmpty {
-        LabeledContent(L10n.string("Destination"), value: configuration.redactedEndpointLabel)
+      if !settingsState.configuration.redactedEndpointLabel.isEmpty {
+        LabeledContent(
+          L10n.string("Destination"),
+          value: settingsState.configuration.redactedEndpointLabel
+        )
       }
     } header: {
       Text(L10n.string("Destination & Model"))
@@ -232,18 +345,18 @@ struct ExternalAIProviderSettingsView: View {
     Section {
       LabeledContent(L10n.string("Keychain API Key")) {
         MobileLabeledStatusValue(
-          hasStoredAPIKey ? L10n.string("Stored") : L10n.string("Not Set"),
-          systemImage: hasStoredAPIKey ? "lock.shield.fill" : "key.slash"
+          settingsState.hasStoredAPIKey ? L10n.string("Stored") : L10n.string("Not Set"),
+          systemImage: settingsState.hasStoredAPIKey ? "lock.shield.fill" : "key.slash"
         )
         .foregroundStyle(
-          hasStoredAPIKey
+          settingsState.hasStoredAPIKey
             ? MobileTheme.successForeground.color(for: colorScheme)
             : .secondary
         )
       }
 
       SecureField(
-        hasStoredAPIKey
+        settingsState.hasStoredAPIKey
           ? L10n.string("Enter new API key to replace")
           : L10n.string("Enter API key (stored in Keychain)"),
         text: $apiKeyInput
@@ -255,14 +368,14 @@ struct ExternalAIProviderSettingsView: View {
         saveAPIKey()
       } label: {
         Text(
-          hasStoredAPIKey
+          settingsState.hasStoredAPIKey
             ? L10n.string("Replace API Key")
             : L10n.string("Save API Key")
         )
       }
       .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-      if hasStoredAPIKey {
+      if settingsState.hasStoredAPIKey {
         Button(role: .destructive) {
           removeAPIKey()
         } label: {
@@ -270,7 +383,7 @@ struct ExternalAIProviderSettingsView: View {
         }
       }
 
-      if let statusBannerMessage {
+      if let statusBannerMessage = settingsState.statusBannerMessage {
         Text(statusBannerMessage)
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -368,95 +481,97 @@ struct ExternalAIProviderSettingsView: View {
   }
 
   private func reloadState() {
-    configuration = configStore.loadConfiguration()
-    lastSavedOrigin = configuration.normalizedOrigin
-    hasStoredAPIKey = credentialStore.hasAPIKey(
-      for: configuration.kind,
-      endpointOrigin: configuration.normalizedOrigin
-    )
+    settingsState.reload(configStore: configStore, credentialStore: credentialStore)
   }
 
-  private func resetTransientStateOnTargetChange() {
+  private func resetConnectionTestState() {
     cancelConnectionTest()
     if testState != .idle {
       testState = .idle
     }
-    statusBannerMessage = nil
   }
 
   private func saveAPIKey() {
     let candidate = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !candidate.isEmpty else { return }
-    let origin = configuration.normalizedOrigin
+    let origin = settingsState.configuration.normalizedOrigin
     guard origin != nil else {
-      statusBannerMessage = L10n.string(
+      settingsState.statusBannerMessage = L10n.string(
         "Enter a valid endpoint URL before saving an API key."
       )
       return
     }
     do {
-      if hasStoredAPIKey {
+      if settingsState.hasStoredAPIKey {
         try credentialStore.replaceAPIKey(
           candidate,
-          for: configuration.kind,
+          for: settingsState.configuration.kind,
           endpointOrigin: origin
         )
-        statusBannerMessage = L10n.string("API key replaced in Keychain.")
+        settingsState.statusBannerMessage = L10n.string("API key replaced in Keychain.")
       } else {
         try credentialStore.saveAPIKey(
           candidate,
-          for: configuration.kind,
+          for: settingsState.configuration.kind,
           endpointOrigin: origin
         )
-        statusBannerMessage = L10n.string("API key saved in Keychain.")
+        settingsState.statusBannerMessage = L10n.string("API key saved in Keychain.")
       }
       apiKeyInput = ""
-      hasStoredAPIKey = credentialStore.hasAPIKey(
-        for: configuration.kind,
+      settingsState.hasStoredAPIKey = credentialStore.hasAPIKey(
+        for: settingsState.configuration.kind,
         endpointOrigin: origin
       )
     } catch {
-      statusBannerMessage = AskPurePTTextSanitizer.sanitizeLogText(error.localizedDescription)
+      settingsState.statusBannerMessage = AskPurePTTextSanitizer.sanitizeLogText(
+        error.localizedDescription
+      )
     }
   }
 
   private func removeAPIKey() {
-    let origin = configuration.normalizedOrigin
+    let origin = settingsState.configuration.normalizedOrigin
     do {
-      try credentialStore.removeAPIKey(for: configuration.kind, endpointOrigin: origin)
-      hasStoredAPIKey = false
+      try credentialStore.removeAPIKey(
+        for: settingsState.configuration.kind,
+        endpointOrigin: origin
+      )
+      settingsState.hasStoredAPIKey = false
       apiKeyInput = ""
-      statusBannerMessage = L10n.string("API key removed from Keychain.")
+      settingsState.statusBannerMessage = L10n.string("API key removed from Keychain.")
     } catch {
-      statusBannerMessage = AskPurePTTextSanitizer.sanitizeLogText(error.localizedDescription)
+      settingsState.statusBannerMessage = AskPurePTTextSanitizer.sanitizeLogText(
+        error.localizedDescription
+      )
     }
   }
 
   private func disconnectProvider() {
     cancelConnectionTest()
     do {
-      configuration = try configStore.disconnect(credentialStore: credentialStore)
-      lastSavedOrigin = configuration.normalizedOrigin
-      hasStoredAPIKey = false
+      let reset = try configStore.disconnect(credentialStore: credentialStore)
+      settingsState.configuration = reset
+      settingsState.lastSavedOrigin = reset.normalizedOrigin
+      settingsState.hasUnsafeEndpointDraft = false
+      settingsState.hasStoredAPIKey = false
       apiKeyInput = ""
       testState = .idle
-      statusBannerMessage = L10n.string("Provider disconnected and stored keys removed.")
-    } catch {
-      configuration = configStore.loadConfiguration()
-      lastSavedOrigin = configuration.normalizedOrigin
-      hasStoredAPIKey = credentialStore.hasAPIKey(
-        for: configuration.kind,
-        endpointOrigin: configuration.normalizedOrigin
+      settingsState.statusBannerMessage = L10n.string(
+        "Provider disconnected and stored keys removed."
       )
+    } catch {
+      settingsState.reload(configStore: configStore, credentialStore: credentialStore)
       apiKeyInput = ""
       testState = .idle
-      statusBannerMessage = AskPurePTTextSanitizer.sanitizeLogText(error.localizedDescription)
+      settingsState.statusBannerMessage = AskPurePTTextSanitizer.sanitizeLogText(
+        error.localizedDescription
+      )
     }
   }
 
   private func startConnectionTest() {
     cancelConnectionTest()
-    let snapshot = configuration
+    let snapshot = settingsState.configuration
     let store = credentialStore
     let transport = httpTransport
     testState = .testing
