@@ -349,8 +349,10 @@ public actor FleetMonitor {
         forceSessionFetch || matchingState.needsSessionRefresh || previousSession == nil
       let newAttemptID = advanceAttemptID(for: profile.id)
       matchingState.latestAttemptID = newAttemptID
-      if fetchSession {
+      if fetchSession || inspectAllErrors {
         matchingState.foregroundAttemptID = newAttemptID
+      }
+      if fetchSession {
         matchingState.needsSessionRefresh = true
       }
       states[profile.id] = matchingState
