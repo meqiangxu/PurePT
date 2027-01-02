@@ -1024,7 +1024,7 @@ final class MobileAskPurePTController {
   private func applyExternalResponse(
     _ response: AskPurePTSessionResponse,
     explanation: String,
-    reviewAction: MobileAskPurePTCardAction,
+    reviewAction: MobileAskPurePTCardAction?,
     to cardID: UUID
   ) {
     let provenance = MobileAskPurePTProvenance.from(source: response.source)
@@ -1422,7 +1422,7 @@ final class MobileAskPurePTController {
     for kind: MobileAskPurePTCardKind,
     response: AskPurePTSessionResponse,
     question: String
-  ) async -> MobileAskPurePTCardAction {
+  ) async -> MobileAskPurePTCardAction? {
     if let firstTaskLink = response.reviewLinks.first(where: { $0.destination == .taskDetail }),
       let resolved = try? await references.resolveTask(
         firstTaskLink.opaqueRef,
@@ -1445,7 +1445,7 @@ final class MobileAskPurePTController {
     case .hitAndRun:
       return .openFilteredList(filter: .hitAndRun, searchText: nil)
     case .reclaimCandidates:
-      return .openFilteredList(filter: .seeding, searchText: nil)
+      return nil
     case .advancedFilter:
       let lower = question.lowercased()
       if lower.contains("stalled") || lower.contains("downloading") || question.contains("停滞") {
