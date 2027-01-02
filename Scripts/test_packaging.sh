@@ -773,11 +773,14 @@ test_appintents_const_values_cache() {
   mkdir -p \
     "${fx}/Scripts" \
     "${fx}/Sources/PurePTCore" \
+    "${fx}/Sources/PurePTFoundationModels" \
     "${fx}/Sources/PurePT" \
     "${stub_bin}" \
     "${fw_root}/Headers"
   cp "${BUNDLE_SCRIPT}" "${fx}/Scripts/bundle_app.sh"
   printf 'public struct CoreA {}\n' >"${fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'public struct FMA {}\n' \
+    >"${fx}/Sources/PurePTFoundationModels/FM.swift"
   printf 'struct AppA {}\n' >"${fx}/Sources/PurePT/AppA.swift"
   printf '// v1\n' >"${fw_root}/Headers/Sparkle.h"
   ln -s "B" "${fw_dir}/Sparkle.framework/Versions/Current"
@@ -835,10 +838,10 @@ EOF
       "${protocols}" "${out_file}" "${fx}"
   }
 
-  # 1. Cold miss runs swiftc (core + app) and populates cache.
+  # 1. Cold miss runs swiftc (core + fm + app) and populates cache.
   run_emit "run1" "${fw_dir}"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
-    "cache miss invokes swiftc twice"
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "cache miss invokes swiftc three times"
   assert_eq "const:run1" "$(cat "${out_file}")" "cache miss output"
 
   # 2. Warm hit skips swiftc and returns cached bytes.
@@ -857,7 +860,7 @@ EOF
   [[ -n "${cached}" && -s "${cached}" ]]
   : >"${cached}"
   run_emit "run3" "${fw_dir}"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "empty cache entry triggers recomputation"
   assert_eq "const:run3" "$(cat "${out_file}")" "recomputed output"
 
@@ -865,20 +868,28 @@ EOF
   : >"${calls_log}"
   printf 'struct AppA { let x = 1 }\n' >"${fx}/Sources/PurePT/AppA.swift"
   run_emit "run4" "${fw_dir}"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "source edit invalidates cache"
+
+  # 4b. PurePTFoundationModels source change invalidates cache.
+  : >"${calls_log}"
+  printf 'public struct FMA { let y = 2 }\n' \
+    >"${fx}/Sources/PurePTFoundationModels/FM.swift"
+  run_emit "run4b" "${fw_dir}"
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "FoundationModels edit invalidates cache"
 
   # 5. Sparkle header change invalidates cache.
   : >"${calls_log}"
   printf '// v2\n' >"${fw_root}/Headers/Sparkle.h"
   run_emit "run5" "${fw_dir}"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "Sparkle header edit invalidates cache"
 
   # 6. Swift compiler version change invalidates cache.
   : >"${calls_log}"
   run_emit "run6" "${fw_dir}" "6.2"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "swiftc version change invalidates cache"
 
   # 7. Identical Sparkle.framework at a different directory reuses cache.
@@ -894,7 +905,7 @@ EOF
   # 8. Missing Sparkle.framework invalidates cache.
   : >"${calls_log}"
   run_emit "run8" "" "6.2"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "removing Sparkle.framework invalidates cache"
 
   # 9. Empty/broken Sparkle.framework fails closed to uncached recomputation.
@@ -903,7 +914,7 @@ EOF
   : >"${calls_log}"
   local warn_log="${TEST_TMP_DIR}/empty-fw-warn.log"
   run_emit "run9" "${empty_fw_dir}" "6.2" 2>"${warn_log}"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "empty Sparkle.framework bypasses cache"
   assert_contains "${warn_log}" "unable to compute AppIntents cache key" \
     "empty Sparkle.framework emits cache key warning"
@@ -915,7 +926,7 @@ EOF
   : >"${calls_log}"
   : >"${warn_log}"
   run_emit "run10" "${bad_fw_dir}" "6.2" 2>"${warn_log}"
-  assert_eq "2" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "broken symlink Sparkle.framework bypasses cache"
   assert_contains "${warn_log}" "unable to compute AppIntents cache key" \
     "broken symlink Sparkle.framework emits cache key warning"
@@ -925,11 +936,14 @@ EOF
   mkdir -p \
     "${unwritable_fx}/Scripts" \
     "${unwritable_fx}/Sources/PurePTCore" \
+    "${unwritable_fx}/Sources/PurePTFoundationModels" \
     "${unwritable_fx}/Sources/PurePT" \
     "${unwritable_fx}/.build/bundle"
   cp "${BUNDLE_SCRIPT}" "${unwritable_fx}/Scripts/bundle_app.sh"
   printf 'public struct CoreA {}\n' \
     >"${unwritable_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'public struct FMA {}\n' \
+    >"${unwritable_fx}/Sources/PurePTFoundationModels/FM.swift"
   printf 'struct AppA {}\n' >"${unwritable_fx}/Sources/PurePT/AppA.swift"
   printf 'blocker\n' \
     >"${unwritable_fx}/.build/bundle/appintents-const-cache-arm64"
@@ -948,19 +962,23 @@ EOF
   assert_contains "${warn_log}" "failed to persist AppIntents const cache" \
     "cache mkdir failure logs non-fatal warning"
 
-  # 12. Prebuilt PurePTCore.swiftmodule reuse skips swiftc -emit-module.
+  # 12. Prebuilt modules reuse skips swiftc -emit-module.
   local reuse_fx="${TEST_TMP_DIR}/appintents-reuse-fx"
   local prebuilt_dir="${reuse_fx}/.build/arm64-apple-macosx/release/Modules"
   mkdir -p \
     "${reuse_fx}/Scripts" \
     "${reuse_fx}/Sources/PurePTCore" \
+    "${reuse_fx}/Sources/PurePTFoundationModels" \
     "${reuse_fx}/Sources/PurePT" \
     "${prebuilt_dir}"
   cp "${BUNDLE_SCRIPT}" "${reuse_fx}/Scripts/bundle_app.sh"
   printf 'public struct CoreA {}\n' \
     >"${reuse_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'public struct FMA {}\n' \
+    >"${reuse_fx}/Sources/PurePTFoundationModels/FM.swift"
   printf 'struct AppA {}\n' >"${reuse_fx}/Sources/PurePT/AppA.swift"
   printf 'mod\n' >"${prebuilt_dir}/PurePTCore.swiftmodule"
+  printf 'mod\n' >"${prebuilt_dir}/PurePTFoundationModels.swiftmodule"
   : >"${calls_log}"
   local reuse_out="${TEST_TMP_DIR}/reuse.log"
   PATH="${stub_bin}:${PATH}" \
@@ -985,7 +1003,40 @@ EOF
     "prebuilt module reuse logs message"
   assert_eq "const:run12" "$(cat "${out_file}")" "prebuilt module reuse output"
 
-  # 13. Incompatible prebuilt module falls back to -emit-module + -typecheck.
+  # 12b. Prebuilt dir missing PurePTFoundationModels.swiftmodule emits fresh.
+  local partial_fx="${TEST_TMP_DIR}/appintents-partial-fx"
+  local partial_prebuilt="${partial_fx}/.build/arm64-apple-macosx/release"
+  mkdir -p \
+    "${partial_fx}/Scripts" \
+    "${partial_fx}/Sources/PurePTCore" \
+    "${partial_fx}/Sources/PurePTFoundationModels" \
+    "${partial_fx}/Sources/PurePT" \
+    "${partial_prebuilt}"
+  cp "${BUNDLE_SCRIPT}" "${partial_fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreA {}\n' \
+    >"${partial_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'public struct FMA {}\n' \
+    >"${partial_fx}/Sources/PurePTFoundationModels/FM.swift"
+  printf 'struct AppA {}\n' >"${partial_fx}/Sources/PurePT/AppA.swift"
+  printf 'mod\n' >"${partial_prebuilt}/PurePTCore.swiftmodule"
+  : >"${calls_log}"
+  PATH="${stub_bin}:${PATH}" \
+    STUB_CONST_TAG="run12b" \
+    bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      APPINTENTS_PREBUILT_CORE_DIR="$2"
+      emit_appintents_const_values \
+        arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
+    ' _ "${partial_fx}/Scripts/bundle_app.sh" "${partial_prebuilt}" \
+    "${protocols}" "${out_file}" "${partial_fx}"
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "missing prebuilt FoundationModels emits both modules fresh"
+  assert_contains "${calls_log}" "-module-name PurePTFoundationModels" \
+    "partial prebuilt fallback emits PurePTFoundationModels"
+  assert_eq "const:run12b" "$(cat "${out_file}")" "run12b output"
+
+  # 13. Incompatible prebuilt modules fall back to emit + typecheck.
   local fb_stub="${TEST_TMP_DIR}/appintents-fb-stub"
   local fb_fx="${TEST_TMP_DIR}/appintents-fb-fx"
   local fb_prebuilt="${fb_fx}/.build/out/Products/Release"
@@ -993,10 +1044,14 @@ EOF
     "${fb_stub}" \
     "${fb_fx}/Scripts" \
     "${fb_fx}/Sources/PurePTCore" \
+    "${fb_fx}/Sources/PurePTFoundationModels" \
     "${fb_fx}/Sources/PurePT" \
-    "${fb_prebuilt}/PurePTCore.swiftmodule"
+    "${fb_prebuilt}/PurePTCore.swiftmodule" \
+    "${fb_prebuilt}/PurePTFoundationModels.swiftmodule"
   cp "${BUNDLE_SCRIPT}" "${fb_fx}/Scripts/bundle_app.sh"
   printf 'public struct CoreA {}\n' >"${fb_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'public struct FMA {}\n' \
+    >"${fb_fx}/Sources/PurePTFoundationModels/FM.swift"
   printf 'struct AppA {}\n' >"${fb_fx}/Sources/PurePT/AppA.swift"
   cat <<EOF >"${fb_stub}/swiftc"
 #!/usr/bin/env bash
@@ -1046,7 +1101,7 @@ EOF
         arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
     ' _ "${fb_fx}/Scripts/bundle_app.sh" "${fb_prebuilt}" \
     "${protocols}" "${out_file}" "${fb_fx}" 2>"${warn_log}"
-  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "4" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "incompatible prebuilt module falls back to emit + typecheck"
   if grep -F -- "-emit-const-values-path" "${calls_log}" \
     | grep -Fq -- "-I ${fb_prebuilt}"; then
@@ -1065,10 +1120,14 @@ EOF
     "${fb2_stub}" \
     "${fb2_fx}/Scripts" \
     "${fb2_fx}/Sources/PurePTCore" \
+    "${fb2_fx}/Sources/PurePTFoundationModels" \
     "${fb2_fx}/Sources/PurePT" \
-    "${fb2_prebuilt}/PurePTCore.swiftmodule"
+    "${fb2_prebuilt}/PurePTCore.swiftmodule" \
+    "${fb2_prebuilt}/PurePTFoundationModels.swiftmodule"
   cp "${BUNDLE_SCRIPT}" "${fb2_fx}/Scripts/bundle_app.sh"
   printf 'public struct CoreA {}\n' >"${fb2_fx}/Sources/PurePTCore/CoreA.swift"
+  printf 'public struct FMA {}\n' \
+    >"${fb2_fx}/Sources/PurePTFoundationModels/FM.swift"
   printf 'struct AppA {}\n' >"${fb2_fx}/Sources/PurePT/AppA.swift"
   cat <<EOF >"${fb2_stub}/swiftc"
 #!/usr/bin/env bash
@@ -1120,7 +1179,7 @@ EOF
         arm64 "/fake/sdk" "$3" "$4" "$5/Sources/PurePT/AppA.swift"
     ' _ "${fb2_fx}/Scripts/bundle_app.sh" "${fb2_prebuilt}" \
     "${protocols}" "${out_file}" "${fb2_fx}" 2>"${warn_log}"
-  assert_eq "4" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+  assert_eq "5" "$(wc -l <"${calls_log}" | tr -d ' ')" \
     "failing full typecheck after probe falls back cleanly"
   assert_contains "${warn_log}" "prebuilt PurePTCore.swiftmodule incompatible" \
     "failing full typecheck logs fallback notice"
@@ -1182,6 +1241,28 @@ EOF
       source "$1"
       resolve_prebuilt_core_module_dir "$2/PurePT" arm64 arm64
     ' _ "${reuse_fx}/Scripts/bundle_app.sh" "${reuse_fx}"
+
+  # Incomplete rel_dir/Modules (Core only) must fall through to bin_dir.
+  local fallthrough_fx="${TEST_TMP_DIR}/appintents-fallthrough-fx"
+  local ft_rel="${fallthrough_fx}/.build/arm64-apple-macosx/release/Modules"
+  local ft_bin="${fallthrough_fx}/.build/out/Products/Release"
+  mkdir -p "${fallthrough_fx}/Scripts" "${ft_rel}" "${ft_bin}"
+  cp "${BUNDLE_SCRIPT}" "${fallthrough_fx}/Scripts/bundle_app.sh"
+  printf 'mod\n' >"${ft_rel}/PurePTCore.swiftmodule"
+  printf 'mod\n' >"${ft_bin}/PurePTCore.swiftmodule"
+  printf 'mod\n' >"${ft_bin}/PurePTFoundationModels.swiftmodule"
+  local res_ft
+  res_ft="$(
+    bash -c '
+      source "$1"
+      resolve_prebuilt_core_module_dir \
+        "$2/.build/out/Products/Release/PurePT" universal arm64
+    ' _ "${fallthrough_fx}/Scripts/bundle_app.sh" "${fallthrough_fx}"
+  )"
+  local expected_ft
+  expected_ft="$(cd "${ft_bin}" && pwd -P)"
+  assert_eq "${expected_ft}" "${res_ft}" \
+    "resolve_prebuilt_core_module_dir falls through incomplete Modules/"
 
   # 15. Verify -num-threads and isolated -O/-Onone widget compilation.
   local wopt_fx="${TEST_TMP_DIR}/widget-opt-fx"
@@ -3919,6 +4000,143 @@ EOF
   "${altool_bin}" --exit-code 0 --log "${log_legacy}"
 }
 
+test_direct_swiftc_foundation_models() {
+  echo "==> Testing compile_swiftc_arch builds PurePTFoundationModels..."
+  local fx="${TEST_TMP_DIR}/direct-fm-fx"
+  local stub_bin="${TEST_TMP_DIR}/direct-fm-stub"
+  local calls_log="${TEST_TMP_DIR}/direct-fm-calls.log"
+  local out_bin="${TEST_TMP_DIR}/direct-fm-app"
+  mkdir -p \
+    "${fx}/Scripts" \
+    "${fx}/Sources/PurePTCore" \
+    "${fx}/Sources/PurePTFoundationModels" \
+    "${fx}/Sources/PurePT" \
+    "${stub_bin}"
+  cp "${BUNDLE_SCRIPT}" "${fx}/Scripts/bundle_app.sh"
+  printf 'public struct CoreD {}\n' >"${fx}/Sources/PurePTCore/CoreD.swift"
+  printf 'public struct FMD {}\n' \
+    >"${fx}/Sources/PurePTFoundationModels/FMD.swift"
+  printf 'struct AppD {}\n' >"${fx}/Sources/PurePT/AppD.swift"
+  : >"${calls_log}"
+
+  cat <<EOF >"${stub_bin}/swiftc"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "Apple Swift version 6.1"
+  exit 0
+fi
+printf '%s\n' "\$*" >>"${calls_log}"
+out=""
+mod=""
+while [[ "\$#" -gt 0 ]]; do
+  case "\$1" in
+    -o)
+      out="\$2"
+      shift 2
+      ;;
+    -emit-module-path)
+      mod="\$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [[ -n "\${mod}" ]]; then
+  mkdir -p "\$(dirname "\${mod}")"
+  printf 'mod\n' >"\${mod}"
+fi
+if [[ -n "\${out}" ]]; then
+  mkdir -p "\$(dirname "\${out}")"
+  printf 'bin\n' >"\${out}"
+fi
+EOF
+  chmod 755 "${stub_bin}/swiftc"
+
+  PATH="${stub_bin}:${PATH}" bash -c '
+    source "$1"
+    SPARKLE_FRAMEWORK_SEARCH_DIR=""
+    compile_swiftc_arch arm64 "/fake/sdk" "$2" "$3/Sources/PurePT/AppD.swift"
+  ' _ "${fx}/Scripts/bundle_app.sh" "${out_bin}" "${fx}"
+
+  assert_eq "3" "$(wc -l <"${calls_log}" | tr -d ' ')" \
+    "compile_swiftc_arch invokes swiftc for Core, FM, and app"
+  local line1 line2 line3
+  line1="$(sed -n '1p' "${calls_log}")"
+  line2="$(sed -n '2p' "${calls_log}")"
+  line3="$(sed -n '3p' "${calls_log}")"
+  local core_dir="${fx}/.build/bundle/purept-core-arm64"
+  local fm_dir="${fx}/.build/bundle/purept-foundation-models-arm64"
+  [[ "${line1}" == *"-module-name PurePTCore"* ]]
+  [[ "${line2}" == *"-module-name PurePTFoundationModels"* ]]
+  [[ "${line2}" == *"-I ${core_dir}"* ]]
+  [[ "${line3}" == *"-I ${core_dir}"* ]]
+  [[ "${line3}" == *"-I ${fm_dir}"* ]]
+  local expected_link="${fm_dir}/libPurePTFoundationModels.a"
+  expected_link="${expected_link} ${core_dir}/libPurePTCore.a"
+  [[ "${line3}" == *"${expected_link}"* ]]
+
+  # Empty PurePTFoundationModels fails closed in both paths.
+  rm -f "${fx}/Sources/PurePTFoundationModels/FMD.swift"
+  assert_fails "compile_swiftc_arch fails closed without FM sources" \
+    env PATH="${stub_bin}:${PATH}" bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      compile_swiftc_arch arm64 "/fake/sdk" "$2" "$3/Sources/PurePT/AppD.swift"
+    ' _ "${fx}/Scripts/bundle_app.sh" "${out_bin}" "${fx}"
+  assert_fails "emit_appintents fails closed without FM sources" \
+    env PATH="${stub_bin}:${PATH}" bash -c '
+      source "$1"
+      SPARKLE_FRAMEWORK_SEARCH_DIR=""
+      emit_appintents_const_values \
+        arm64 "/fake/sdk" "$2" "$3" "$4/Sources/PurePT/AppD.swift"
+    ' _ "${fx}/Scripts/bundle_app.sh" \
+    "${TEST_TMP_DIR}/direct-fm-protocols.json" \
+    "${TEST_TMP_DIR}/direct-fm.swiftconstvalues" "${fx}"
+}
+
+test_direct_swiftc_fallback_real() {
+  if [[ "${PUREPT_TEST_DIRECT_FALLBACK:-0}" != "1" ]]; then
+    return 0
+  fi
+  echo "==> Testing real direct swiftc & AppIntents fallback paths..."
+  local fx="${TEST_TMP_DIR}/direct-fallback-real-fx"
+  mkdir -p "${fx}/Scripts"
+  cp "${BUNDLE_SCRIPT}" "${fx}/Scripts/bundle_app.sh"
+  ln -s "${PROJECT_DIR}/Sources" "${fx}/Sources"
+
+  bash -c '
+    set -euo pipefail
+    source "$1"
+    SPARKLE_FRAMEWORK_SEARCH_DIR=""
+    APPINTENTS_PREBUILT_CORE_DIR=""
+    if [[ -n "${PUREPT_TEST_DIRECT_FALLBACK_SDK:-}" ]]; then
+      sdk_path="${PUREPT_TEST_DIRECT_FALLBACK_SDK}"
+    else
+      ensure_compatible_sdk
+      sdk_path="${RESOLVED_SDK_PATH}"
+    fi
+    host_arch="$(uname -m)"
+    sources=()
+    while IFS= read -r f; do
+      sources+=("${f}")
+    done < <(find "${PROJECT_DIR}/Sources/PurePT" -name "*.swift" | sort)
+    compile_swiftc_arch \
+      "${host_arch}" "${sdk_path}" "${BUILD_DIR}/PurePT" "${sources[@]}"
+    [[ -s "${BUILD_DIR}/PurePT" ]]
+    emit_appintents_const_values \
+      "${host_arch}" \
+      "${sdk_path}" \
+      "${BUILD_DIR}/protocols.json" \
+      "${BUILD_DIR}/PurePT.swiftconstvalues" \
+      "${sources[@]}"
+    [[ -s "${BUILD_DIR}/PurePT.swiftconstvalues" ]]
+  ' _ "${fx}/Scripts/bundle_app.sh"
+  echo "    Real direct swiftc & AppIntents fallback paths passed."
+}
+
 main() {
   trap cleanup EXIT
   TEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/purept-pkg-test.XXXXXX")"
@@ -3939,6 +4157,8 @@ main() {
   test_notarize_app_safeguards
   test_package_release_safeguards
   test_appintents_const_values_cache
+  test_direct_swiftc_foundation_models
+  test_direct_swiftc_fallback_real
   test_lint_script_hygiene
   test_install_hooks_in_repo_and_worktree
   test_workflow_yaml_and_hygiene

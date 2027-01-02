@@ -149,6 +149,7 @@ jobs:
       - name: Validate packaging, signing, and notarization scripts
         env:
           PUREPT_SKIP_FULL_LINT_IN_PKG_TEST: "1"
+          PUREPT_TEST_DIRECT_FALLBACK: "1"
         run: ./Scripts/test_packaging.sh
 
       - name: Run unit and integration tests
