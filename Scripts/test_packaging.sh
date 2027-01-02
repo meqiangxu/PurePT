@@ -3674,6 +3674,9 @@ with open(dest, "w", encoding="utf-8") as fh:
         upload["run"].include?(
           "PUREPT_IOS_SHARE_EXT_PROVISIONING_PROFILE_SPECIFIER="
         )
+    raise "upload step must verify altool exit status and output" unless
+      upload["run"].include?("./Scripts/verify_altool_upload.sh") &&
+        upload["run"].include?("PIPESTATUS[0]")
     pub = steps.find { |s| s["name"].to_s.include?("Publish GitHub Release") }
     raise "publish step missing --latest=false" unless
       pub && pub["run"].include?("--latest=false")
@@ -3870,6 +3873,50 @@ with open(p, "w", encoding="utf-8") as fh:
     cat "${fetch_err}" >&2
     return 1
   fi
+
+  # Verify altool upload verification catches silent exit-0 errors.
+  local altool_bin="${SCRIPT_DIR}/verify_altool_upload.sh"
+  local log_silent_err="${rc_dir}/altool-silent-err.log"
+  local log_empty="${rc_dir}/altool-empty.log"
+  local log_ok_uuid="${rc_dir}/altool-ok-uuid.log"
+  local log_mixed="${rc_dir}/altool-mixed.log"
+  local log_no_uuid="${rc_dir}/altool-no-uuid.log"
+  local log_legacy="${rc_dir}/altool-legacy.log"
+
+  printf '%s %s\n' \
+    "2027-01-02 03:28:36.822 ERROR: [altool.600002D8C4C0]" \
+    "Cannot determine the Apple ID from Bundle ID 'com.purept.ios'." \
+    >"${log_silent_err}"
+  : >"${log_empty}"
+  cat >"${log_ok_uuid}" <<'EOF'
+UPLOAD SUCCEEDED with no errors, 1 warning
+Delivery UUID: 13a59ea9-6da5-496d-bedf-a872ebee5b3a
+2027-01-02 03:50:14.251  WARN: [altool.600000EF04C0] SDK version issue.
+EOF
+  cat >"${log_mixed}" <<'EOF'
+UPLOAD SUCCEEDED with no errors
+Delivery UUID: 13a59ea9-6da5-496d-bedf-a872ebee5b3a
+2027-01-02 03:50:14.251 ERROR: [altool.600000EF04C0] upload failed.
+EOF
+  cat >"${log_no_uuid}" <<'EOF'
+UPLOAD SUCCEEDED with no errors
+EOF
+  cat >"${log_legacy}" <<'EOF'
+No errors uploading '/tmp/app.ipa'.
+EOF
+
+  assert_fails "altool verifier rejects exit 0 silent ERROR" \
+    "${altool_bin}" --exit-code 0 --log "${log_silent_err}"
+  assert_fails "altool verifier rejects empty log" \
+    "${altool_bin}" --exit-code 0 --log "${log_empty}"
+  assert_fails "altool verifier rejects non-zero exit code" \
+    "${altool_bin}" --exit-code 1 --log "${log_ok_uuid}"
+  assert_fails "altool verifier rejects mixed success and ERROR" \
+    "${altool_bin}" --exit-code 0 --log "${log_mixed}"
+  assert_fails "altool verifier rejects UPLOAD SUCCEEDED without UUID" \
+    "${altool_bin}" --exit-code 0 --log "${log_no_uuid}"
+  "${altool_bin}" --exit-code 0 --log "${log_ok_uuid}"
+  "${altool_bin}" --exit-code 0 --log "${log_legacy}"
 }
 
 main() {
