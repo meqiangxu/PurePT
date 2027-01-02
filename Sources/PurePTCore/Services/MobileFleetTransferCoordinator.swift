@@ -860,6 +860,13 @@ public final class MobileFleetTransferCoordinator {
       }
       if isActive {
         refreshServerStatesOnly(localeID: L10n.currentLocale)
+        if activeManualRefreshCount == 0,
+          sceneActivity == .active,
+          activeFilter == .errors,
+          !uninspectedScopedQBittorrentProfiles().isEmpty
+        {
+          scheduleErrorInspectionIfNeeded()
+        }
       }
     }
 
@@ -1145,7 +1152,10 @@ public final class MobileFleetTransferCoordinator {
 
   private func uninspectedScopedQBittorrentProfiles() -> [ServerProfile] {
     scopedQBittorrentServerIDs().compactMap { id in
-      guard let record = recordsByID[id], !record.didInspectTrackersForErrors else {
+      guard let record = recordsByID[id],
+        record.lastSnapshot?.isConnected == true,
+        !record.didInspectTrackersForErrors
+      else {
         return nil
       }
       return record.saved.profile

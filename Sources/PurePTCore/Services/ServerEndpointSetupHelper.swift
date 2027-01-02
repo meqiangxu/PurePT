@@ -82,6 +82,8 @@ public struct ParsedServerURL: Equatable, Sendable {
   public let strippedUserinfoUsername: String?
   /// True when URL userinfo contained a username or password that was stripped.
   public let hadStrippedCredentials: Bool
+  /// Whether the pasted URL explicitly included a TCP port.
+  public let hasExplicitPort: Bool
 
   /// Creates a parsed, password-free URL representation.
   public init(
@@ -92,7 +94,8 @@ public struct ParsedServerURL: Equatable, Sendable {
     useHTTPS: Bool,
     suggestedEngine: EngineKind?,
     strippedUserinfoUsername: String? = nil,
-    hadStrippedCredentials: Bool = false
+    hadStrippedCredentials: Bool = false,
+    hasExplicitPort: Bool = false
   ) {
     self.host = host
     self.port = port
@@ -102,6 +105,7 @@ public struct ParsedServerURL: Equatable, Sendable {
     self.suggestedEngine = suggestedEngine
     self.strippedUserinfoUsername = strippedUserinfoUsername
     self.hadStrippedCredentials = hadStrippedCredentials
+    self.hasExplicitPort = hasExplicitPort
   }
 }
 
@@ -194,6 +198,7 @@ public enum ServerEndpointSetupHelper: Sendable {
     }
 
     let useHTTPS = rawScheme == "https"
+    let hasExplicitPort = sanitized.port != nil
     let port: Int
     if let explicitPort = sanitized.port {
       guard (1...65535).contains(explicitPort) else {
@@ -260,7 +265,8 @@ public enum ServerEndpointSetupHelper: Sendable {
         useHTTPS: useHTTPS,
         suggestedEngine: suggestedEngine,
         strippedUserinfoUsername: safeUsername,
-        hadStrippedCredentials: hadCredentials
+        hadStrippedCredentials: hadCredentials,
+        hasExplicitPort: hasExplicitPort
       )
     )
   }
@@ -276,12 +282,20 @@ public enum ServerEndpointSetupHelper: Sendable {
     draft.useHTTPS = parsed.useHTTPS
     draft.host = parsed.host
     draft.portText = String(parsed.port)
+    draft.explicitPort = parsed.hasExplicitPort ? parsed.port : nil
 
     if parsed.hasExplicitPath || parsed.suggestedEngine != nil {
-      let normalizedPath =
-        (try? ServerEndpointDraft.normalizedRPCPath(parsed.basePath, engine: draft.engine))
-        ?? parsed.basePath
-      draft.basePath = normalizedPath
+      let pathWithoutQuery = parsed.basePath.prefix { $0 != "?" }
+      if parsed.hasExplicitPath && !pathWithoutQuery.isEmpty {
+        // Keep the pasted route verbatim until normalization/save so correcting
+        // an inferred engine never leaves a generated qBittorrent /api/v2 suffix.
+        draft.basePath = parsed.basePath
+      } else {
+        let normalizedPath =
+          (try? ServerEndpointDraft.normalizedRPCPath(parsed.basePath, engine: draft.engine))
+          ?? parsed.basePath
+        draft.basePath = normalizedPath
+      }
     } else {
       let trimmedExisting = draft.basePath.trimmingCharacters(in: .whitespacesAndNewlines)
       if trimmedExisting.isEmpty {
@@ -306,10 +320,12 @@ public enum ServerEndpointSetupHelper: Sendable {
       draft.useHTTPS = false
       draft.portText = String(draft.engine.defaultPort)
       draft.basePath = draft.engine.defaultRPCPath
+      draft.explicitPort = nil
     case .httpsReverseProxy:
       draft.useHTTPS = true
       draft.portText = "443"
       draft.basePath = draft.engine.defaultRPCPath
+      draft.explicitPort = nil
     }
   }
 
@@ -324,6 +340,7 @@ public enum ServerEndpointSetupHelper: Sendable {
     draft.portText = String(candidate.port)
     draft.basePath = candidate.rpcPath
     draft.useHTTPS = candidate.useHTTPS
+    draft.explicitPort = nil
   }
 
   private static func authoritySegment(of rawURL: String) -> Substring? {

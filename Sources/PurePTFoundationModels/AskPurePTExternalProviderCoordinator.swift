@@ -241,6 +241,7 @@ public actor AskPurePTExternalProviderCoordinator {
         transport: capturingTransport
       )
       let facts = Self.buildFacts(
+        queryType: verified.queryType,
         observedAt: pending.modelInput.observedAt,
         availability: verified.availability,
         coverage: verified.coverage,
@@ -249,6 +250,8 @@ public actor AskPurePTExternalProviderCoordinator {
         truncated: verified.truncated,
         protectedHitAndRunCount: verified.protectedHitAndRunCount,
         eligibleReclaimCount: verified.eligibleReclaimCount,
+        liveStatuses: verified.liveStatuses,
+        failedServerCount: verified.failedServerCount,
         locale: locale
       )
       let response = AskPurePTSessionResponse(
@@ -445,7 +448,14 @@ public actor AskPurePTExternalProviderCoordinator {
     reason: AskPurePTFallbackReason,
     locale: String
   ) -> AskPurePTSessionResponse {
+    let liveStatuses: [AskPurePTModelLiveStatus]
+    if case .liveStatus(let rows) = input.payload {
+      liveStatuses = rows
+    } else {
+      liveStatuses = []
+    }
     let facts = buildFacts(
+      queryType: input.queryType,
       observedAt: input.observedAt,
       availability: input.availability,
       coverage: input.coverage,
@@ -454,6 +464,8 @@ public actor AskPurePTExternalProviderCoordinator {
       truncated: input.truncated,
       protectedHitAndRunCount: protectedHitAndRunCount,
       eligibleReclaimCount: eligibleReclaimCount,
+      liveStatuses: liveStatuses,
+      failedServerCount: input.failedServerCount,
       locale: locale
     )
     return AskPurePTSessionResponse(
@@ -478,6 +490,7 @@ public actor AskPurePTExternalProviderCoordinator {
   }
 
   private static func buildFacts(
+    queryType: AskPurePTQueryType,
     observedAt: Date,
     availability: MobileQueryAvailability,
     coverage: AskPurePTCoverage,
@@ -486,6 +499,8 @@ public actor AskPurePTExternalProviderCoordinator {
     truncated: Bool,
     protectedHitAndRunCount: Int?,
     eligibleReclaimCount: Int?,
+    liveStatuses: [AskPurePTModelLiveStatus],
+    failedServerCount: Int,
     locale: String
   ) -> [AskPurePTFactItem] {
     let isChinese = locale.lowercased().hasPrefix("zh")
@@ -542,6 +557,18 @@ public actor AskPurePTExternalProviderCoordinator {
           label: isChinese ? "可回收候选数" : "Eligible reclaim count",
           value: "\(eligibleReclaimCount)"
         )
+      )
+    }
+    if queryType == .liveStatus {
+      AskPurePTLocalSession.appendLiveStatusFacts(
+        availability: availability,
+        coverage: coverage,
+        matchedCount: matchedCount,
+        truncated: truncated,
+        liveStatuses: liveStatuses,
+        failedServerCount: failedServerCount,
+        isChinese: isChinese,
+        into: &facts
       )
     }
     return facts
