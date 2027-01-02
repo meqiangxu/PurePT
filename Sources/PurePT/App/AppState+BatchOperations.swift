@@ -115,15 +115,18 @@ extension AppState {
   }
 
   /// Updates recorded item outcomes without throwing or repeating any server action on failure.
+  @discardableResult
   func updateBatchItems(
     recordID: UUID,
-    updates: [UUID: BatchOperationItemUpdate]
-  ) {
-    guard !updates.isEmpty else { return }
+    updates: [UUID: BatchOperationItemUpdate],
+    markUnknownOnFailure: Bool = true
+  ) -> Bool {
+    guard !updates.isEmpty else { return true }
     let now = nowProvider()
     let existingRecord = batchOperationRecords.first(where: { $0.id == recordID })
     var affectsSelectedServer = existingRecord?.serverID == selectedProfile.id
     var hasUncertainUpdate = updates.values.contains { $0.status.isUncertain }
+    let persisted: Bool
     do {
       try batchOperationLogStore.updateItemStatuses(
         recordID: recordID,
@@ -136,39 +139,49 @@ extension AppState {
         affectsSelectedServer =
           batchOperationRecords.first(where: { $0.id == recordID })?.serverID == selectedProfile.id
       }
+      persisted = true
     } catch {
-      hasUncertainUpdate = true
-      if existingRecord == nil {
-        affectsSelectedServer = true
-      }
       let detail = SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
       batchHistoryLastError = detail
-      // Flag missing post-submit evidence as unknown in memory so the UI never claims success.
-      if let index = batchOperationRecords.firstIndex(where: { $0.id == recordID }) {
-        var record = batchOperationRecords[index]
-        for itemIndex in record.items.indices {
-          let itemID = record.items[itemIndex].id
-          guard updates[itemID] != nil else { continue }
-          record.items[itemIndex].status = .unknown
-          record.items[itemIndex].failureCategory = .loggingFailed
-          record.items[itemIndex].updatedAt = now
+      if markUnknownOnFailure {
+        hasUncertainUpdate = true
+        if existingRecord == nil {
+          affectsSelectedServer = true
         }
-        record.updatedAt = now
-        batchOperationRecords[index] = record
+        // Flag missing post-submit evidence as unknown in memory so the UI never claims success.
+        if let index = batchOperationRecords.firstIndex(where: { $0.id == recordID }) {
+          var record = batchOperationRecords[index]
+          for itemIndex in record.items.indices {
+            let itemID = record.items[itemIndex].id
+            guard updates[itemID] != nil else { continue }
+            record.items[itemIndex].status = .unknown
+            record.items[itemIndex].failureCategory = .loggingFailed
+            record.items[itemIndex].updatedAt = now
+          }
+          record.updatedAt = now
+          batchOperationRecords[index] = record
+        }
+        showNotice(
+          L10n.format(
+            "Operation submitted, but failed to persist outcome (marked unknown): %@",
+            detail
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format("Could not persist operation history: %@", detail),
+          style: .warning
+        )
       }
-      showNotice(
-        L10n.format(
-          "Operation submitted, but failed to persist outcome (marked unknown): %@",
-          detail
-        ),
-        style: .warning
-      )
+      persisted = false
     }
     if hasUncertainUpdate && affectsSelectedServer {
       // Invalidate any in-flight refresh started before this uncertain outcome so reconciliation
       // cannot accept a pre-operation snapshot as post-operation evidence.
       refreshGeneration += 1
     }
+    return persisted
   }
 
   /// Builds a status update dictionary for all items in `record`.
@@ -1240,10 +1253,22 @@ extension AppState {
       }
     }
 
-    updateBatchItems(recordID: undoRecord.id, updates: undoUpdates)
-    if !originalUpdates.isEmpty {
-      updateBatchItems(recordID: originalRecord.id, updates: originalUpdates)
+    let undoPersisted = updateBatchItems(recordID: undoRecord.id, updates: undoUpdates)
+    let originalPersisted: Bool
+    if originalUpdates.isEmpty {
+      originalPersisted = true
+    } else if undoPersisted {
+      // Preserve the original record's confirmed status if only its undone marker fails to save.
+      originalPersisted = updateBatchItems(
+        recordID: originalRecord.id,
+        updates: originalUpdates,
+        markUnknownOnFailure: false
+      )
+    } else {
+      // Keep the unsaved undo outcome and error visible instead of overwriting with a reload.
+      originalPersisted = false
     }
+    let persistenceFailed = !undoPersisted || !originalPersisted
 
     if epoch == connectionEpoch && !stagedLabelsByID.isEmpty {
       var optimisticByID: [TorrentID: Torrent] = [:]
@@ -1258,7 +1283,9 @@ extension AppState {
       refreshGeneration += 1
     }
 
-    if !hadFailure && !stoppedEarly && epoch == connectionEpoch && !stagedLabelsByID.isEmpty {
+    if !hadFailure && !stoppedEarly && !persistenceFailed && epoch == connectionEpoch
+      && !stagedLabelsByID.isEmpty
+    {
       showNotice(
         L10n.format("Reverted labels on %lld torrent(s)", stagedLabelsByID.count),
         style: .success
@@ -1267,6 +1294,11 @@ extension AppState {
         await refresh(forceSessionFetch: false)
       }
       return true
+    } else if persistenceFailed {
+      if epoch == connectionEpoch && !stagedLabelsByID.isEmpty && labelMutationWaiters.isEmpty {
+        await refresh(forceSessionFetch: false)
+      }
+      return false
     } else if !stagedLabelsByID.isEmpty && epoch == connectionEpoch {
       showNotice(
         L10n.format(
