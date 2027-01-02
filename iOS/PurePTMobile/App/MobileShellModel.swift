@@ -759,13 +759,21 @@ final class MobileShellModel {
     )
   }
 
-  /// Returns allowlisted, redacted diagnostics suitable for display and bug reports.
-  var sanitizedDiagnostics: SanitizedDiagnostics {
-    let buildNumber =
-      (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
-      .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1"
-    let profile = savedServer?.profile
-    let profileKind: DaemonProfileKind = profile?.isLocal == true ? .local : .remote
+  /// Aligned PT Safe Mode policy and daemon status displayed in Settings → Diagnostics.
+  struct DiagnosticsPTSafeStatus: Equatable, Sendable {
+    let policyEnabled: Bool
+    let policyLabel: String
+    let policySymbolName: String
+    let daemonBadgeTitle: String
+    let daemonSymbolName: String
+    let isDaemonVerified: Bool
+    let isDaemonUnsafe: Bool
+  }
+
+  private func diagnosticsConnectionAndSafetyState() -> (
+    connectionKind: DiagnosticConnectionKind,
+    isDaemonPTSafe: Bool?
+  ) {
     let connectionKind: DiagnosticConnectionKind
     if isCheckingPTSafeMode || serverTestState == .testing {
       connectionKind = .connecting
@@ -780,6 +788,32 @@ final class MobileShellModel {
     case .unsafe: isDaemonPTSafe = false
     case .unavailable: isDaemonPTSafe = nil
     }
+    return (connectionKind, isDaemonPTSafe)
+  }
+
+  /// Returns PT Safe Mode policy and daemon status from the same state as `sanitizedDiagnostics`.
+  var diagnosticsPTSafeStatus: DiagnosticsPTSafeStatus {
+    let (connectionKind, _) = diagnosticsConnectionAndSafetyState()
+    let isChecking = connectionKind == .connecting
+    return DiagnosticsPTSafeStatus(
+      policyEnabled: ptSafeModeEnabled,
+      policyLabel: ptSafeModeEnabled ? L10n.string("Enabled") : L10n.string("Disabled"),
+      policySymbolName: ptSafeModeEnabled ? "lock.shield.fill" : "exclamationmark.shield",
+      daemonBadgeTitle: isChecking ? L10n.string("Checking...") : ptSafeAssessment.badgeTitle,
+      daemonSymbolName: isChecking ? "arrow.triangle.2.circlepath" : ptSafeAssessment.symbolName,
+      isDaemonVerified: isChecking ? false : ptSafeAssessment.isVerified,
+      isDaemonUnsafe: isChecking ? false : ptSafeAssessment.isUnsafe
+    )
+  }
+
+  /// Returns allowlisted, redacted diagnostics suitable for display and bug reports.
+  var sanitizedDiagnostics: SanitizedDiagnostics {
+    let buildNumber =
+      (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1"
+    let profile = savedServer?.profile
+    let profileKind: DaemonProfileKind = profile?.isLocal == true ? .local : .remote
+    let (connectionKind, isDaemonPTSafe) = diagnosticsConnectionAndSafetyState()
     let input = DiagnosticsInput(
       appVersion: appVersion,
       appBuildNumber: buildNumber.isEmpty ? "1" : buildNumber,

@@ -205,3 +205,23 @@ struct MobileAdaptiveStack<Content: View>: View {
     }
   }
 }
+
+/// Compact icon-and-text value for `LabeledContent` rows avoiding iOS 27 `Label` height glitches.
+struct MobileLabeledStatusValue: View {
+  let title: String
+  let systemImage: String
+
+  init(_ title: String, systemImage: String) {
+    self.title = title
+    self.systemImage = systemImage
+  }
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Image(systemName: systemImage)
+        .accessibilityHidden(true)
+      Text(title)
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
