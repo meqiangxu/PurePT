@@ -30,6 +30,7 @@ extension AppState {
   func refreshTrackerFailureGroups(now: Date? = nil) -> TrackerFailureIncidentSnapshot {
     let referenceNow = now ?? nowProvider()
     let profile = selectedProfile
+    let locale = L10n.currentLocale
     let inputs = torrents.map { torrent in
       TrackerFailureTaskInput(
         serverID: profile.id,
@@ -42,11 +43,88 @@ extension AppState {
       inputs: inputs,
       observedServerIDs: [profile.id],
       dictionary: TrackerErrorDictionary.shared,
-      locale: L10n.currentLocale,
+      locale: locale,
       now: referenceNow
     )
+    fleetBridge.lastTrackerFailureProfileID = profile.id
+    fleetBridge.lastTrackerFailureProfileName = profile.name
+    fleetBridge.lastTrackerFailureConnectionEpoch = connectionEpoch
+    fleetBridge.lastTrackerFailureLocale = locale
+    fleetBridge.lastSkippedTrackerFailureObservedAt = nil
+    fleetBridge.trackerFailureEvidenceDirty = false
+    fleetBridge.trackerFailureRebuildCountForTesting += 1
     fleetBridge.activeTrackerFailureSnapshot = snapshot
     return snapshot
+  }
+
+  /// Refreshes tracker failure groups only when evidence, scope, locale, or sheet state changes.
+  @discardableResult
+  func refreshTrackerFailureGroupsIfNeeded(now: Date? = nil) -> TrackerFailureIncidentSnapshot {
+    let referenceNow = now ?? nowProvider()
+    let profile = selectedProfile
+    let locale = L10n.currentLocale
+    let scopeChanged =
+      fleetBridge.lastTrackerFailureProfileID != profile.id
+      || fleetBridge.lastTrackerFailureProfileName != profile.name
+      || fleetBridge.lastTrackerFailureConnectionEpoch != connectionEpoch
+      || fleetBridge.lastTrackerFailureLocale != locale
+    if scopeChanged {
+      fleetBridge.lastSkippedTrackerFailureObservedAt = nil
+    }
+    let needsRefresh =
+      fleetBridge.trackerFailureEvidenceDirty
+      || fleetBridge.isTrackerFailureGroupsSheetPresented
+      || scopeChanged
+    guard needsRefresh else {
+      if let existing = fleetBridge.lastSkippedTrackerFailureObservedAt {
+        if referenceNow > existing {
+          fleetBridge.lastSkippedTrackerFailureObservedAt = referenceNow
+        }
+      } else {
+        fleetBridge.lastSkippedTrackerFailureObservedAt = referenceNow
+      }
+      return fleetBridge.activeTrackerFailureSnapshot
+    }
+    return refreshTrackerFailureGroups(now: referenceNow)
+  }
+
+  /// Credits healthy-only announce updates and pre-failure skipped timestamps incrementally.
+  func syncHealthyTrackerSuccessIfNeeded(
+    previous: Torrent,
+    current: Torrent,
+    evidenceMatches: Bool
+  ) {
+    let profileID = selectedProfile.id
+    guard fleetBridge.lastTrackerFailureProfileID == profileID,
+      fleetBridge.lastTrackerFailureConnectionEpoch == connectionEpoch
+    else {
+      return
+    }
+    if !evidenceMatches, let skippedAt = fleetBridge.lastSkippedTrackerFailureObservedAt {
+      fleetBridge.trackerFailureTracker.recordHealthyAnnounces(
+        serverID: profileID,
+        torrent: previous,
+        observedAt: skippedAt,
+        onlyMissingAnnounceTime: true
+      )
+    }
+    guard previous.trackerStats.count == current.trackerStats.count else { return }
+    for (left, right) in zip(previous.trackerStats, current.trackerStats) {
+      if right.hasAnnounced && right.lastAnnounceSucceeded
+        && right.lastAnnounceTime > 0
+        && (left.lastAnnounceTime != right.lastAnnounceTime
+          || !left.hasAnnounced
+          || !left.lastAnnounceSucceeded)
+      {
+        fleetBridge.trackerFailureTracker.recordHealthyAnnounce(
+          serverID: profileID,
+          torrentID: current.id,
+          primaryTrackerHost: current.primaryTrackerHost,
+          stat: right,
+          observedAt: Date(timeIntervalSince1970: right.lastAnnounceTime)
+        )
+      }
+    }
   }
 
   /// Opens the grouped tracker failures sheet and refreshes current failure evidence.

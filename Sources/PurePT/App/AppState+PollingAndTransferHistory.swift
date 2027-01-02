@@ -884,7 +884,7 @@ extension AppState {
       }
       let now = nowProvider()
       lastSuccessfulSyncAt = now
-      refreshTrackerFailureGroups(now: now)
+      refreshTrackerFailureGroupsIfNeeded(now: now)
       let refreshWidgetImmediately = wasDisconnected || deltaAgeExceeded
       if torrentsChanged || statsChanged || configChanged || refreshWidgetImmediately {
         syncDockTile()
