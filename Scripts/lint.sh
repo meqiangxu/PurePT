@@ -63,6 +63,13 @@ collect_swift_files() {
       find "${PROJECT_DIR}/Extensions/Widget" -name '*.swift' -type f | sort
     )
   fi
+  if [[ -d "${PROJECT_DIR}/Extensions/QuickLook" ]]; then
+    while IFS= read -r file; do
+      files+=("${file}")
+    done < <(
+      find "${PROJECT_DIR}/Extensions/QuickLook" -name '*.swift' -type f | sort
+    )
+  fi
   if [[ -d "${PROJECT_DIR}/iOS" ]]; then
     while IFS= read -r file; do
       files+=("${file}")
