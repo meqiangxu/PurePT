@@ -989,4 +989,65 @@ extension QBittorrentBackend {
     }
     return Array(Set(mapped)).sorted()
   }
+
+  /// Requests raw torrent metainfo bytes from qBittorrent without mutating daemon state.
+  public func exportTorrentFile(
+    id: TorrentID,
+    timeout: TimeInterval = 15,
+    expectedEpoch: UInt64? = nil
+  ) async throws -> TorrentExportResult {
+    guard id.isCanonicalInfoHash else {
+      return .conflict(
+        reason: L10n.string("Torrent identifier is not a canonical infohash.")
+      )
+    }
+    do {
+      let response = try await requestResponse(
+        endpoint: "torrents/export",
+        method: "GET",
+        queryItems: [URLQueryItem(name: "hash", value: id.rawValue)],
+        timeout: timeout,
+        expectedEpoch: expectedEpoch
+      )
+      guard !response.data.isEmpty else {
+        return .unavailable(reason: L10n.string("Backend returned an empty torrent export."))
+      }
+      return .exported(data: response.data, contentType: response.contentType)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch TransmissionRPCError.profileChanged {
+      throw TransmissionRPCError.profileChanged
+    } catch TransmissionRPCError.unauthorized, TransmissionRPCError.forbidden {
+      return .denied(
+        reason: L10n.string("qBittorrent denied permission to export this torrent file.")
+      )
+    } catch TransmissionRPCError.httpError(let statusCode, let message) {
+      let safeDetail = SensitiveTextRedactor.redactSensitiveText(message ?? "")
+      switch statusCode {
+      case 404:
+        return .missing(
+          reason: L10n.string("qBittorrent could not find the original torrent file.")
+        )
+      case 409:
+        let detail = safeDetail.isEmpty ? "Conflict" : safeDetail
+        return .conflict(
+          reason: L10n.format("qBittorrent reported a conflict exporting metadata: %@", detail)
+        )
+      case 405, 415, 501:
+        return .unsupported(
+          reason: L10n.string("This qBittorrent version does not support torrent export.")
+        )
+      default:
+        let detail =
+          safeDetail.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(safeDetail)"
+        return .unavailable(
+          reason: L10n.format("qBittorrent torrent export failed (%@).", detail)
+        )
+      }
+    } catch {
+      return .unavailable(
+        reason: SensitiveTextRedactor.redactSensitiveText(error.localizedDescription)
+      )
+    }
+  }
 }

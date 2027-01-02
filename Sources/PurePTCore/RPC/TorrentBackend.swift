@@ -104,6 +104,22 @@ public struct BackendProfileBinding: Equatable, Sendable {
 /// Revalidates a pending add immediately before each transmission, including retries.
 public typealias TorrentAddCheck = @Sendable () async -> Bool
 
+/// Outcome of requesting raw torrent metainfo bytes from a backend.
+public enum TorrentExportResult: Equatable, Sendable {
+  /// Backend returned raw bytes along with an optional HTTP content type header.
+  case exported(data: Data, contentType: String?)
+  /// Backend does not support direct HTTP torrent file export.
+  case unsupported(reason: String)
+  /// Backend refused the export request due to authorization failure.
+  case denied(reason: String)
+  /// Requested torrent metadata was not found on the backend.
+  case missing(reason: String)
+  /// Export response conflicted with the requested identity or backend state.
+  case conflict(reason: String)
+  /// Export could not be completed because the source was unavailable or failed.
+  case unavailable(reason: String)
+}
+
 /// Backend-agnostic BitTorrent daemon client interface.
 public protocol TorrentBackend: Actor {
   /// Daemon engine kind implemented by this backend.
@@ -301,12 +317,28 @@ public protocol TorrentBackend: Actor {
     fallbackUpdate: TorrentTrackerUpdate,
     preferTrackerList: Bool
   ) async throws
+
+  /// Requests raw torrent metainfo bytes for a single task without mutating the daemon.
+  func exportTorrentFile(
+    id: TorrentID,
+    timeout: TimeInterval,
+    expectedEpoch: UInt64?
+  ) async throws -> TorrentExportResult
 }
 
 extension TorrentBackend {
   /// Static capability flags derived from `engineKind` by default.
   public nonisolated var capabilities: BackendCapabilities {
     engineKind.capabilities
+  }
+
+  /// Returns an unsupported export result for backends without HTTP torrent export.
+  public func exportTorrentFile(
+    id: TorrentID,
+    timeout: TimeInterval = 15,
+    expectedEpoch: UInt64? = nil
+  ) async throws -> TorrentExportResult {
+    .unsupported(reason: L10n.string("This backend does not support direct torrent export."))
   }
 
   /// Enforces PT Safe Mode with a custom request timeout (defaults to `enforcePTSafeMode()`).

@@ -233,6 +233,26 @@ struct TorrentListView: View {
     VStack(spacing: 0) {
       listHeaderBar
 
+      if let bucket = appState.hitAndRunForecastFilterBucket {
+        Divider()
+        HStack(spacing: 8) {
+          Image(systemName: bucket.symbolName)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Color.accentColor)
+          Text(L10n.format("H&R Forecast: %@", bucket.localizedTitle))
+            .font(.caption.weight(.medium))
+          Spacer()
+          Button("Clear") {
+            appState.clearHitAndRunForecastFilter()
+          }
+          .buttonStyle(.link)
+          .font(.caption)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.08))
+      }
+
       Divider()
 
       Group {
@@ -945,6 +965,7 @@ struct TorrentListView: View {
         .foregroundStyle(.secondary)
 
       Button("Show All Torrents") {
+        appState.clearHitAndRunForecastFilter()
         appState.searchQuery = ""
         appState.sidebarFilter = .status(.all)
       }

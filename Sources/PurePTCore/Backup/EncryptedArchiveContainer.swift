@@ -181,6 +181,8 @@ public enum EncryptedArchiveContainer: Sendable {
   public static let currentFormatVersion = 1
   /// Default archive type identifier for macOS settings backups.
   public static let settingsBackupArchiveType = "settings-backup"
+  /// Archive type identifier for encrypted task metadata and original torrent backups.
+  public static let taskArchiveType = "task-metadata-backup"
   /// Default PBKDF2-HMAC-SHA256 iteration count.
   public static let defaultPBKDF2Iterations = 600_000
   /// Minimum allowed PBKDF2 iteration count for sealing or opening.
