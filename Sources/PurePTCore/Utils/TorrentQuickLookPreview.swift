@@ -938,14 +938,10 @@ public enum TorrentQuickLookPreviewBuilder {
   }
 
   private static func privateFlagLabel(for privateFlag: Bool?) -> String {
-    switch privateFlag {
-    case true:
-      return L10n.string("Private")
-    case false:
-      return L10n.string("Public")
-    case nil:
+    guard let privateFlag else {
       return L10n.string("Not specified")
     }
+    return privateFlag ? L10n.string("Private") : L10n.string("Public")
   }
 
   private static func escapeHTML(_ text: String) -> String {
