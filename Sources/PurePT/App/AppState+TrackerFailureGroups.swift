@@ -307,13 +307,30 @@ extension AppState {
     return preview
   }
 
-  /// Executes task-only removal (always keeping downloaded files) with a single #338 log record.
+  /// Executes task-only removal while keeping downloaded files and a single batch log record.
   @discardableResult
   func executeTrackerCleanupTaskOnlyRemoval(
     preview: TrackerCleanupRemovalPreview,
     retainedTaskIDs: Set<TrackerCleanupRemovalItem.ID> = [],
+    confirmedTaskIDs: Set<TrackerCleanupRemovalItem.ID>? = nil,
     archiveWasCancelled: Bool = false
   ) async -> TrackerCleanupRemovalResult {
+    // Freeze the exact IDs that were eligible and selected at confirmation time.
+    let eligibleSelectedIDs = Set(
+      preview.items.compactMap { item -> TrackerCleanupRemovalItem.ID? in
+        guard item.canRemoveTaskOnly, !retainedTaskIDs.contains(item.id) else {
+          return nil
+        }
+        return item.id
+      }
+    )
+    let frozenSelectedIDs: Set<TrackerCleanupRemovalItem.ID>
+    if let confirmedTaskIDs {
+      frozenSelectedIDs = eligibleSelectedIDs.intersection(confirmedTaskIDs)
+    } else {
+      frozenSelectedIDs = eligibleSelectedIDs
+    }
+
     // Cancelling archive creation must never advance to removal.
     if archiveWasCancelled {
       let outcomes = preview.items.map { item in
@@ -408,7 +425,34 @@ extension AppState {
     var toRemove: [(item: TrackerCleanupRemovalItem, torrent: Torrent)] = []
 
     for item in preview.items {
-      let isRetained = retainedTaskIDs.contains(item.id)
+      if let previewSkipReason = item.skipReason {
+        outcomes.append(
+          TrackerCleanupItemOutcome(
+            id: item.id,
+            serverID: item.serverID,
+            torrentID: item.torrentID,
+            torrentName: item.torrentName,
+            status: .skipped,
+            skipReason: previewSkipReason
+          )
+        )
+        continue
+      }
+      let isRetained = retainedTaskIDs.contains(item.id) || !frozenSelectedIDs.contains(item.id)
+      if isRetained {
+        outcomes.append(
+          TrackerCleanupItemOutcome(
+            id: item.id,
+            serverID: item.serverID,
+            torrentID: item.torrentID,
+            torrentName: item.torrentName,
+            status: .skipped,
+            skipReason: .userRetained
+          )
+        )
+        continue
+      }
+
       let liveTorrent = item.serverID == profile.id ? torrentsByID[item.torrentID] : nil
       let hrVerified = isHitAndRunVerified(for: liveTorrent)
       let hrProtected = isHitAndRunProtected(for: liveTorrent)
@@ -431,7 +475,7 @@ extension AppState {
         lastSucceededAt: nil,
         redactedEvidence: "",
         dictionaryEntryID: nil,
-        hasHealthyTracker: item.skipReason == .hasHealthyTracker
+        hasHealthyTracker: false
       )
 
       let skipReason = TrackerCleanupRemovalPolicy.evaluateSkipReason(
@@ -444,7 +488,7 @@ extension AppState {
         isStillFailing: stillEligibleKeys.contains(exactTaskID),
         hitAndRunProtected: hrProtected,
         hitAndRunVerified: hrVerified,
-        isUserRetained: isRetained,
+        isUserRetained: false,
         archiveWasCancelled: false
       )
 
