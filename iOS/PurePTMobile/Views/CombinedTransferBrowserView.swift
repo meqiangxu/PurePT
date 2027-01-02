@@ -18,7 +18,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
   @ViewBuilder let scopeMenu: () -> ScopeMenu
 
   @State private var isSelecting = false
-  @State private var selectedScopedIDs: Set<ScopedTorrentID> = []
+  @State private var selection = CombinedTransferSelection()
 
   init(
     coordinator: MobileFleetTransferCoordinator,
@@ -100,7 +100,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
             Button(isSelecting ? L10n.string("Done") : L10n.string("Select")) {
               if isSelecting {
                 isSelecting = false
-                selectedScopedIDs.removeAll()
+                selection.removeAll()
               } else if hasBatchAccess {
                 isSelecting = true
               } else {
@@ -125,13 +125,12 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
     .onChange(of: hasBatchAccess) { _, allowed in
       if !allowed && isSelecting {
         isSelecting = false
-        selectedScopedIDs.removeAll()
+        selection.removeAll()
       }
     }
     .onChange(of: coordinator.visibleRowsVersion) { _, _ in
-      guard isSelecting, !selectedScopedIDs.isEmpty else { return }
-      let valid = Set(coordinator.visibleRows.map(\.scopedID))
-      selectedScopedIDs = selectedScopedIDs.intersection(valid)
+      guard isSelecting, !selection.isEmpty else { return }
+      selection.prune(to: coordinator.visibleRows)
     }
   }
 
@@ -512,17 +511,13 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
       ForEach(coordinator.visibleRows) { row in
         let isSelected =
           isSelecting
-          ? selectedScopedIDs.contains(row.scopedID)
-          : (coordinator.selectedScopedID == row.scopedID)
+          ? selection.contains(row)
+          : (coordinator.selectedScopedID == row.scopedID && !row.isIdentityAmbiguous)
         Button {
           if isSelecting {
-            if selectedScopedIDs.contains(row.scopedID) {
-              selectedScopedIDs.remove(row.scopedID)
-            } else {
-              selectedScopedIDs.insert(row.scopedID)
-            }
+            selection.toggle(row)
           } else {
-            guard canInspectTask else { return }
+            guard canInspectTask, !row.isIdentityAmbiguous else { return }
             onInspectTask(row.scopedID)
           }
         } label: {
@@ -536,7 +531,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
           }
         }
         .buttonStyle(.plain)
-        .disabled(!isSelecting && !canInspectTask)
+        .disabled(!isSelecting && (!canInspectTask || row.isIdentityAmbiguous))
         .listRowBackground(
           isSelected
             ? MobileTheme.selectedRowSurface.color(for: colorScheme)
@@ -547,24 +542,33 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
   }
 
   private var batchActionBar: some View {
-    VStack(spacing: 8) {
+    let eligibleRows = selection.actionEligibleRows(in: coordinator.visibleRows)
+    let ambiguousCount = selection.ambiguousSelectedCount(in: coordinator.visibleRows)
+    let actionsDisabled = eligibleRows.isEmpty || ambiguousCount > 0
+    let allSelected = selection.isAllSelected(in: coordinator.visibleRows)
+
+    return VStack(spacing: 8) {
       HStack {
-        Text(L10n.format("%lld selected", selectedScopedIDs.count))
+        Text(L10n.format("%lld selected", selection.count))
           .font(.caption.weight(.semibold))
         Spacer()
         Button(
-          selectedScopedIDs.count == coordinator.visibleRows.count
-            && !coordinator.visibleRows.isEmpty
+          allSelected
             ? L10n.string("Clear")
             : L10n.string("Select All")
         ) {
-          if selectedScopedIDs.count == coordinator.visibleRows.count {
-            selectedScopedIDs.removeAll()
-          } else {
-            selectedScopedIDs = Set(coordinator.visibleRows.map(\.scopedID))
-          }
+          selection.toggleSelectAll(in: coordinator.visibleRows)
         }
         .font(.caption)
+      }
+      if ambiguousCount > 0 {
+        Label(
+          L10n.string("Actions disabled for duplicate task identities."),
+          systemImage: "exclamationmark.triangle.fill"
+        )
+        .font(.caption2)
+        .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
       HStack(spacing: 8) {
         Button {
@@ -590,7 +594,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
         .buttonStyle(.bordered)
       }
       .controlSize(.small)
-      .disabled(selectedScopedIDs.isEmpty)
+      .disabled(actionsDisabled)
     }
     .padding(.horizontal)
     .padding(.vertical, 10)
@@ -608,10 +612,10 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
   }
 
   private func triggerBatch(_ action: MobileBatchAction) {
-    guard let onRequestBatchAction, !selectedScopedIDs.isEmpty else { return }
-    let targets = coordinator.visibleRows.compactMap { row -> MobileBatchTarget? in
-      guard selectedScopedIDs.contains(row.scopedID) else { return nil }
-      return MobileBatchTarget(
+    guard let onRequestBatchAction, !selection.isEmpty else { return }
+    guard selection.ambiguousSelectedCount(in: coordinator.visibleRows) == 0 else { return }
+    let targets = selection.actionEligibleRows(in: coordinator.visibleRows).map { row in
+      MobileBatchTarget(
         serverID: row.serverID,
         torrentID: row.torrentID,
         name: row.name,
@@ -620,7 +624,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
     }
     guard !targets.isEmpty else { return }
     isSelecting = false
-    selectedScopedIDs.removeAll()
+    selection.removeAll()
     onRequestBatchAction(action, targets)
   }
 
@@ -771,6 +775,14 @@ private struct CombinedTransferRowView: View {
             .font(.caption2.weight(.semibold))
             .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
         }
+        if row.isIdentityAmbiguous {
+          Label(
+            row.summary.transmissionID.map { "#\($0)" } ?? L10n.string("Duplicate"),
+            systemImage: "exclamationmark.triangle.fill"
+          )
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(MobileTheme.warningForeground.color(for: colorScheme))
+        }
         Spacer(minLength: 4)
         if isSelected {
           Image(systemName: "checkmark.circle.fill")
@@ -836,7 +848,11 @@ private struct CombinedTransferRowView: View {
       .compactMap { $0 }
       .joined(separator: ", ")
     )
-    .accessibilityHint(L10n.string("Double tap to inspect details and controls."))
+    .accessibilityHint(
+      row.isIdentityAmbiguous
+        ? L10n.string("Actions disabled for duplicate task identities.")
+        : L10n.string("Double tap to inspect details and controls.")
+    )
   }
 
   private var statusColor: Color {
