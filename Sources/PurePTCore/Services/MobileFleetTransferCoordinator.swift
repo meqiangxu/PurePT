@@ -128,8 +128,12 @@ public struct CombinedServerState: Identifiable, Equatable, Sendable {
 
 /// Preformatted, server-scoped row displayed in the combined transfer list.
 public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable {
-  /// Stable composite identifier string.
-  public var id: String { scopedID.id }
+  /// Stable composite identifier string, disambiguated for same-server duplicate hashes.
+  public var id: String { rowID }
+  /// Disambiguated display row identifier used for SwiftUI identity and selection.
+  public let rowID: String
+  /// True when the owning server reports multiple entries sharing this `torrentID`.
+  public let isIdentityAmbiguous: Bool
   /// Server-scoped canonical identifier.
   public let scopedID: ScopedTorrentID
   /// Owning server profile UUID.
@@ -183,7 +187,9 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
   public init(
     summary: FleetTorrentSummary,
     server: CombinedServerState,
-    locale: String = L10n.currentLocale
+    locale: String = L10n.currentLocale,
+    rowID: String? = nil,
+    isIdentityAmbiguous: Bool = false
   ) {
     self.init(
       summary: summary,
@@ -192,6 +198,8 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
       engine: server.engine,
       serverHealth: server.health,
       isServerStale: server.isStale,
+      rowID: rowID,
+      isIdentityAmbiguous: isIdentityAmbiguous,
       previous: nil,
       locale: locale
     )
@@ -204,10 +212,15 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     engine: EngineKind,
     serverHealth: FleetHealthStatus,
     isServerStale: Bool,
+    rowID: String? = nil,
+    isIdentityAmbiguous: Bool = false,
     previous: CombinedTransferRowPresentation?,
     locale: String
   ) {
-    self.scopedID = ScopedTorrentID(serverID: serverID, torrentID: summary.id)
+    let resolvedScopedID = ScopedTorrentID(serverID: serverID, torrentID: summary.id)
+    self.scopedID = resolvedScopedID
+    self.rowID = rowID ?? resolvedScopedID.id
+    self.isIdentityAmbiguous = isIdentityAmbiguous
     self.serverID = serverID
     self.serverName = serverName
     self.engine = engine
@@ -282,6 +295,8 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     isServerStale: Bool
   ) -> CombinedTransferRowPresentation {
     CombinedTransferRowPresentation(
+      rowID: rowID,
+      isIdentityAmbiguous: isIdentityAmbiguous,
       scopedID: scopedID,
       serverID: serverID,
       serverName: serverName,
@@ -310,6 +325,8 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
   }
 
   private init(
+    rowID: String,
+    isIdentityAmbiguous: Bool,
     scopedID: ScopedTorrentID,
     serverID: UUID,
     serverName: String,
@@ -335,6 +352,8 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     labels: [String],
     summary: FleetTorrentSummary
   ) {
+    self.rowID = rowID
+    self.isIdentityAmbiguous = isIdentityAmbiguous
     self.scopedID = scopedID
     self.serverID = serverID
     self.serverName = serverName
@@ -359,6 +378,82 @@ public struct CombinedTransferRowPresentation: Identifiable, Equatable, Sendable
     self.primaryTrackerHost = primaryTrackerHost
     self.labels = labels
     self.summary = summary
+  }
+}
+
+/// Row-ID-based selection state for the combined multi-server transfer list.
+public struct CombinedTransferSelection: Equatable, Sendable {
+  /// Selected `CombinedTransferRowPresentation.id` values.
+  public private(set) var selectedRowIDs: Set<String>
+
+  /// Creates a selection state with the given row identifiers.
+  public init(selectedRowIDs: Set<String> = []) {
+    self.selectedRowIDs = selectedRowIDs
+  }
+
+  /// Number of selected rows.
+  public var count: Int { selectedRowIDs.count }
+
+  /// True when no rows are selected.
+  public var isEmpty: Bool { selectedRowIDs.isEmpty }
+
+  /// True when `row` is currently selected.
+  public func contains(_ row: CombinedTransferRowPresentation) -> Bool {
+    selectedRowIDs.contains(row.id)
+  }
+
+  /// True when every row in `visibleRows` is selected and `visibleRows` is non-empty.
+  public func isAllSelected(in visibleRows: [CombinedTransferRowPresentation]) -> Bool {
+    guard !visibleRows.isEmpty else { return false }
+    return visibleRows.allSatisfy { selectedRowIDs.contains($0.id) }
+  }
+
+  /// Toggles selection for a single row by its disambiguated `id`.
+  public mutating func toggle(_ row: CombinedTransferRowPresentation) {
+    if selectedRowIDs.contains(row.id) {
+      selectedRowIDs.remove(row.id)
+    } else {
+      selectedRowIDs.insert(row.id)
+    }
+  }
+
+  /// Selects all visible rows, or clears selection when all visible rows are selected.
+  public mutating func toggleSelectAll(in visibleRows: [CombinedTransferRowPresentation]) {
+    if isAllSelected(in: visibleRows) {
+      selectedRowIDs.removeAll()
+    } else {
+      selectedRowIDs = Set(visibleRows.map(\.id))
+    }
+  }
+
+  /// Drops any selected row IDs no longer present in `visibleRows`.
+  public mutating func prune(to visibleRows: [CombinedTransferRowPresentation]) {
+    guard !selectedRowIDs.isEmpty else { return }
+    let valid = Set(visibleRows.map(\.id))
+    selectedRowIDs = selectedRowIDs.intersection(valid)
+  }
+
+  /// Removes all selected row IDs.
+  public mutating func removeAll() {
+    selectedRowIDs.removeAll()
+  }
+
+  /// Returns selected rows whose identity is unambiguous and safe for batch actions.
+  public func actionEligibleRows(
+    in visibleRows: [CombinedTransferRowPresentation]
+  ) -> [CombinedTransferRowPresentation] {
+    visibleRows.filter { selectedRowIDs.contains($0.id) && !$0.isIdentityAmbiguous }
+  }
+
+  /// Count of selected rows whose identity is ambiguous on their owning server.
+  public func ambiguousSelectedCount(
+    in visibleRows: [CombinedTransferRowPresentation]
+  ) -> Int {
+    visibleRows.reduce(into: 0) { count, row in
+      if selectedRowIDs.contains(row.id) && row.isIdentityAmbiguous {
+        count += 1
+      }
+    }
   }
 }
 
@@ -1022,10 +1117,15 @@ public final class MobileFleetTransferCoordinator {
       nextSummariesRevision &+= 1
       record.summariesRevision = nextSummariesRevision
       record.cachedErrorCount = update.snapshot.errorTorrentCount
-      if let selectedScopedID, selectedScopedID.serverID == id,
-        !record.lastKnownSummaries.contains(where: { $0.id == selectedScopedID.torrentID })
-      {
-        self.selectedScopedID = nil
+      if let selectedScopedID, selectedScopedID.serverID == id {
+        var matchCount = 0
+        for summary in record.lastKnownSummaries where summary.id == selectedScopedID.torrentID {
+          matchCount += 1
+          if matchCount >= 2 { break }
+        }
+        if matchCount != 1 {
+          self.selectedScopedID = nil
+        }
       }
       record.lastSuccessfulUpdatedAt = update.snapshot.lastUpdatedAt ?? now()
       record.lastErrorMessage = nil
@@ -1575,6 +1675,7 @@ private actor CombinedTransferProjector {
         && summary.isActive == other.summary.isActive
         && presentation.name == other.presentation.name
         && presentation.scopedID.id == other.presentation.scopedID.id
+        && presentation.id == other.presentation.id
     }
 
     func withServerHeader(_ header: ServerHeader) -> PreparedTransferEntry {
@@ -1897,6 +1998,18 @@ private actor CombinedTransferProjector {
     }
 
     let summaries = input.summaries
+    var countByTorrentID: [TorrentID: Int] = [:]
+    var countByEntryKey: [EntryCacheKey: Int] = [:]
+    countByTorrentID.reserveCapacity(summaries.count)
+    for summary in summaries {
+      countByTorrentID[summary.id, default: 0] += 1
+    }
+    for summary in summaries where (countByTorrentID[summary.id] ?? 0) > 1 {
+      let key = EntryCacheKey(torrentID: summary.id, transmissionID: summary.transmissionID)
+      countByEntryKey[key, default: 0] += 1
+    }
+    var seenDuplicateKeyCount: [EntryCacheKey: Int] = [:]
+
     var canPreserveOrder =
       sameLocale
       && previous != nil
@@ -1924,6 +2037,26 @@ private actor CombinedTransferProjector {
         torrentID: summary.id,
         transmissionID: summary.transmissionID
       )
+      let isAmbiguous = (countByTorrentID[summary.id] ?? 0) > 1
+      let expectedRowID: String
+      let baseScopedID = ScopedTorrentID(serverID: input.header.id, torrentID: summary.id).id
+      if isAmbiguous {
+        let keyOccurrence = seenDuplicateKeyCount[key, default: 0]
+        seenDuplicateKeyCount[key] = keyOccurrence + 1
+        let keyRepeats = (countByEntryKey[key] ?? 0) > 1
+        if let txID = summary.transmissionID {
+          if keyRepeats {
+            expectedRowID = "\(baseScopedID)::tx:\(txID)::dup:\(keyOccurrence)"
+          } else {
+            expectedRowID = "\(baseScopedID)::tx:\(txID)"
+          }
+        } else {
+          expectedRowID = "\(baseScopedID)::dup:\(keyOccurrence)"
+        }
+      } else {
+        expectedRowID = baseScopedID
+      }
+
       var previousEntry: PreparedTransferEntry?
       var previousIndex: Int?
       if let indices = reusableIndicesByKey[key] {
@@ -1938,7 +2071,10 @@ private actor CombinedTransferProjector {
 
       let entry: PreparedTransferEntry
       if let previousEntry, sameLocale {
-        if previousEntry.summary == summary {
+        let identityUnchanged =
+          previousEntry.presentation.id == expectedRowID
+          && previousEntry.presentation.isIdentityAmbiguous == isAmbiguous
+        if previousEntry.summary == summary && identityUnchanged {
           if previous?.header == input.header {
             entry = previousEntry
           } else {
@@ -1969,6 +2105,8 @@ private actor CombinedTransferProjector {
             engine: input.header.engine,
             serverHealth: input.header.health,
             isServerStale: input.header.isStale,
+            rowID: expectedRowID,
+            isIdentityAmbiguous: isAmbiguous,
             previous: previousEntry.presentation,
             locale: localeID
           )
@@ -1990,6 +2128,8 @@ private actor CombinedTransferProjector {
           engine: input.header.engine,
           serverHealth: input.header.health,
           isServerStale: input.header.isStale,
+          rowID: expectedRowID,
+          isIdentityAmbiguous: isAmbiguous,
           previous: nil,
           locale: localeID
         )
@@ -2119,7 +2259,10 @@ private actor CombinedTransferProjector {
     if serverOrder != .orderedSame {
       return serverOrder == .orderedAscending
     }
-    return lhs.scopedID.id < rhs.scopedID.id
+    if lhs.scopedID.id != rhs.scopedID.id {
+      return lhs.scopedID.id < rhs.scopedID.id
+    }
+    return lhs.id < rhs.id
   }
 
   private static func mergeSortedRowLists(
