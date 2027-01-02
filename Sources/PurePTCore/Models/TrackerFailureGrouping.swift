@@ -788,6 +788,8 @@ public enum TrackerCleanupSkipReason: Equatable, Hashable, Sendable {
   case serverChanged
   /// Task is no longer present on the server.
   case torrentMissing
+  /// Task lacks a unique canonical v1 or v2 infohash required for cleanup.
+  case unresolvedIdentity
   /// Live task identity changed since preview.
   case identityChanged
   /// User chose to retain this task instead of removing it.
@@ -810,7 +812,7 @@ public enum TrackerCleanupSkipReason: Equatable, Hashable, Sendable {
       return .noChange
     case .hitAndRunProtected:
       return .hitAndRunProtected
-    case .hitAndRunUnverified:
+    case .hitAndRunUnverified, .unresolvedIdentity:
       return .unverifiedTarget
     case .serverChanged, .identityChanged:
       return .staleTarget
@@ -838,6 +840,8 @@ public enum TrackerCleanupSkipReason: Equatable, Hashable, Sendable {
       return L10n.string("Server connection changed")
     case .torrentMissing:
       return L10n.string("Task is no longer on server")
+    case .unresolvedIdentity:
+      return L10n.string("Unresolved Identity")
     case .identityChanged:
       return L10n.string("Task identity changed")
     case .userRetained:
@@ -1040,6 +1044,11 @@ public struct TrackerCleanupRemovalResult: Equatable, Sendable {
 
 /// Pure policy helpers for validating and partitioning task-only cleanup removal batches.
 public enum TrackerCleanupRemovalPolicy: Sendable {
+  /// Returns whether a torrent identifier is a canonical v1 or v2 infohash.
+  public static func hasCanonicalIdentity(_ id: TorrentID) -> Bool {
+    !id.isFallbackTransmissionID && id.isCanonicalInfoHash
+  }
+
   /// Evaluates whether a single candidate can proceed to task-only removal.
   public static func evaluateSkipReason(
     task: TrackerFailureTaskRecord,
@@ -1052,7 +1061,8 @@ public enum TrackerCleanupRemovalPolicy: Sendable {
     hitAndRunProtected: Bool,
     hitAndRunVerified: Bool,
     isUserRetained: Bool,
-    archiveWasCancelled: Bool
+    archiveWasCancelled: Bool,
+    hasUniqueLiveIdentity: Bool = true
   ) -> TrackerCleanupSkipReason? {
     if archiveWasCancelled {
       return .archiveCancelled
@@ -1066,6 +1076,12 @@ public enum TrackerCleanupRemovalPolicy: Sendable {
     }
     guard let liveTorrent else {
       return .torrentMissing
+    }
+    guard hasCanonicalIdentity(task.torrentID),
+      hasCanonicalIdentity(liveTorrent.id),
+      hasUniqueLiveIdentity
+    else {
+      return .unresolvedIdentity
     }
     guard liveTorrent.id == task.torrentID else {
       return .identityChanged
