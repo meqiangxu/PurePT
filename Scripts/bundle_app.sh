@@ -482,6 +482,47 @@ compile_swiftc_core_arch() {
   fi
 }
 
+compile_swiftc_foundation_models_arch() {
+  local target_arch="$1"
+  local sdk_path="$2"
+
+  local jobs
+  jobs="$(resolve_swiftc_threads)"
+  local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
+  local fm_dir="${BUILD_DIR}/purept-foundation-models-${target_arch}"
+  local fm_lib="${fm_dir}/libPurePTFoundationModels.a"
+  mkdir -p "${fm_dir}"
+
+  local -a fm_sources=()
+  local file
+  while IFS= read -r file; do
+    fm_sources+=("${file}")
+  done < <(
+    find "${PROJECT_DIR}/Sources/PurePTFoundationModels" \
+      -name '*.swift' | sort
+  )
+  if [[ "${#fm_sources[@]}" -eq 0 ]]; then
+    err "No Swift sources found in Sources/PurePTFoundationModels."
+    return 1
+  fi
+
+  swiftc \
+    -O \
+    -num-threads "${jobs}" \
+    -target "${target_arch}-apple-macosx14.0" \
+    -sdk "${sdk_path}" \
+    -swift-version 6 \
+    -parse-as-library \
+    -I "${core_dir}" \
+    -emit-module \
+    -emit-library \
+    -static \
+    -module-name PurePTFoundationModels \
+    -emit-module-path "${fm_dir}/PurePTFoundationModels.swiftmodule" \
+    "${fm_sources[@]}" \
+    -o "${fm_lib}" || return 1
+}
+
 compile_swiftc_arch() {
   local target_arch="$1"
   local sdk_path="$2"
@@ -490,9 +531,12 @@ compile_swiftc_arch() {
   local -a sources=("$@")
 
   compile_swiftc_core_arch "${target_arch}" "${sdk_path}"
+  compile_swiftc_foundation_models_arch "${target_arch}" "${sdk_path}"
 
   local core_dir="${BUILD_DIR}/purept-core-${target_arch}"
   local core_lib="${core_dir}/libPurePTCore.a"
+  local fm_dir="${BUILD_DIR}/purept-foundation-models-${target_arch}"
+  local fm_lib="${fm_dir}/libPurePTFoundationModels.a"
 
   local -a framework_flags=()
   if [[ -n "${SPARKLE_FRAMEWORK_SEARCH_DIR}" \
@@ -512,10 +556,12 @@ compile_swiftc_arch() {
     -swift-version 6 \
     -parse-as-library \
     -I "${core_dir}" \
+    -I "${fm_dir}" \
     -Xlinker -dead_strip \
     -module-name "${APP_NAME}" \
     ${framework_flags[@]+"${framework_flags[@]}"} \
     "${sources[@]}" \
+    "${fm_lib}" \
     "${core_lib}" \
     -o "${output_bin}"
 }
@@ -1350,7 +1396,8 @@ resolve_prebuilt_core_module_dir() {
 
   local dir
   for dir in "${candidates[@]}"; do
-    if [[ -e "${dir}/PurePTCore.swiftmodule" ]]; then
+    if [[ -e "${dir}/PurePTCore.swiftmodule" \
+      && -e "${dir}/PurePTFoundationModels.swiftmodule" ]]; then
       printf '%s\n' "${dir}"
       return 0
     fi
@@ -1398,6 +1445,19 @@ JSON
     core_sources+=("${core_file}")
   done < <(find "${PROJECT_DIR}/Sources/PurePTCore" -name '*.swift' | sort)
 
+  local -a fm_sources=()
+  local fm_file
+  while IFS= read -r fm_file; do
+    fm_sources+=("${fm_file}")
+  done < <(
+    find "${PROJECT_DIR}/Sources/PurePTFoundationModels" \
+      -name '*.swift' | sort
+  )
+  if [[ "${#fm_sources[@]}" -eq 0 ]]; then
+    err "No Swift sources found in Sources/PurePTFoundationModels."
+    return 1
+  fi
+
   local cache_dir="${BUILD_DIR}/appintents-const-cache-${const_arch}"
   local cache_key=""
   local cache_file=""
@@ -1408,6 +1468,7 @@ JSON
       "${sdk_path}" \
       "${protocols_json}" \
       ${core_sources[@]+"${core_sources[@]}"} \
+      ${fm_sources[@]+"${fm_sources[@]}"} \
       ${sources[@]+"${sources[@]}"}
   )"; then
     cache_file="${cache_dir}/${cache_key}.swiftconstvalues"
@@ -1439,11 +1500,13 @@ JSON
   const_vals_tmp="$(mktemp "${const_vals_file}.$$.XXXXXX")"
 
   if [[ -n "${prebuilt_dir}" \
-    && -e "${prebuilt_dir}/PurePTCore.swiftmodule" ]]; then
+    && -e "${prebuilt_dir}/PurePTCore.swiftmodule" \
+    && -e "${prebuilt_dir}/PurePTFoundationModels.swiftmodule" ]]; then
     local probe_dir=""
     local probe_ok=0
     if probe_dir="$(mktemp -d "${BUILD_DIR}/appintents-probe.$$.XXXXXX")" \
-      && printf 'import PurePTCore\n' >"${probe_dir}/probe.swift" \
+      && printf 'import PurePTCore\nimport PurePTFoundationModels\n' \
+        >"${probe_dir}/probe.swift" \
       && swiftc \
         -typecheck \
         -target "${const_arch}-apple-macosx14.0" \
@@ -1474,14 +1537,14 @@ JSON
         -emit-const-values-path "${const_vals_tmp}" \
         "${sources[@]}" >/dev/null 2>&1 \
       && [[ -s "${const_vals_tmp}" ]]; then
-      echo "    Reused SwiftPM PurePTCore.swiftmodule" \
-        "for AppIntents extraction."
+      echo "    Reused SwiftPM PurePTCore.swiftmodule and" \
+        "PurePTFoundationModels.swiftmodule for AppIntents extraction."
       emitted=1
     else
       rm -f "${const_vals_tmp}" 2>/dev/null || true
       const_vals_tmp="$(mktemp "${const_vals_file}.$$.XXXXXX")"
       err "    Note: prebuilt PurePTCore.swiftmodule incompatible;" \
-        "emitting module fresh."
+        "emitting modules fresh."
     fi
   fi
 
@@ -1496,6 +1559,22 @@ JSON
       -module-name PurePTCore \
       -emit-module-path "${core_const_dir}/PurePTCore.swiftmodule" \
       "${core_sources[@]}" >/dev/null; then
+      rm -f "${const_vals_tmp}" 2>/dev/null || true
+      return 1
+    fi
+
+    if ! swiftc \
+      -num-threads "${jobs}" \
+      -target "${const_arch}-apple-macosx14.0" \
+      -sdk "${sdk_path}" \
+      -swift-version 6 \
+      -parse-as-library \
+      -I "${core_const_dir}" \
+      -emit-module \
+      -module-name PurePTFoundationModels \
+      -emit-module-path \
+      "${core_const_dir}/PurePTFoundationModels.swiftmodule" \
+      "${fm_sources[@]}" >/dev/null; then
       rm -f "${const_vals_tmp}" 2>/dev/null || true
       return 1
     fi
