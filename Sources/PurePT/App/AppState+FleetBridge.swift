@@ -1299,12 +1299,14 @@ extension AppState {
       torrentID: torrent.id,
       disambiguator: disambiguator
     )
+    let nextPeersConnected: Int? =
+      torrent.hasPeerCountEvidence ? max(0, torrent.peersConnected) : nil
     return FleetBrowserRatePatch(
       rowID: rowID,
       rateDownload: torrent.rateDownload,
       rateUpload: torrent.rateUpload,
       percentDone: torrent.displayedProgress,
-      peersConnected: torrent.hasPeerCountEvidence ? max(0, torrent.peersConnected) : nil
+      peersConnected: .some(nextPeersConnected)
     )
   }
 

@@ -718,7 +718,7 @@ struct FleetBrowserTableView: View {
               L10n.string("Peers"),
               sortUsing: FleetBrowserSortComparator(column: .peers)
             ) { row in
-              Text(row.summary.peersConnected.map { "\($0)" } ?? "—")
+              Text(Self.peerCountDisplayText(row.summary.peersConnected))
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(row.summary.peersConnected == nil ? .tertiary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1009,6 +1009,10 @@ struct FleetBrowserTableView: View {
     .padding(.horizontal, 16)
     .padding(.vertical, 7)
     .background(ThemePalette.cardFill(for: colorScheme))
+  }
+
+  static func peerCountDisplayText(_ peersConnected: Int?) -> String {
+    peersConnected.map { "\($0)" } ?? "—"
   }
 
   private func availabilityColor(_ availability: FleetServerAvailability) -> Color {
