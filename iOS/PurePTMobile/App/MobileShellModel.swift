@@ -443,6 +443,7 @@ final class MobileShellModel {
           navigation.selectSection(.safety)
           return true
         }
+        fleetCoordinator.setServerFilter(nil)
         if let filter {
           fleetCoordinator.setFilter(filter)
         }
@@ -473,6 +474,7 @@ final class MobileShellModel {
       return true
     case .applyStandardSearch(let query):
       if isCombinedViewActive {
+        fleetCoordinator.setServerFilter(nil)
         fleetCoordinator.setFilter(.all)
         fleetCoordinator.setSearchQuery(query)
       } else {
