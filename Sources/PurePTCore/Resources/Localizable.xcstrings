@@ -72558,6 +72558,644 @@
           }
         }
       }
+    },
+    "Applied preset: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied preset: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preajuste aplicado: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已应用预设：%@"
+          }
+        }
+      }
+    },
+    "Check 401/403 auth, rpc-whitelist, CSRF headers, or reverse-proxy access rules.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check 401/403 auth, rpc-whitelist, CSRF headers, or reverse-proxy access rules."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa la autenticación 401/403, rpc-whitelist, las cabeceras CSRF o las reglas del proxy inverso."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查 401/403 认证、rpc-whitelist、CSRF 请求头或反向代理访问规则。"
+          }
+        }
+      }
+    },
+    "Connection List JSON": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection List JSON"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSON de lista de conexiones"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接列表 JSON"
+          }
+        }
+      }
+    },
+    "Could not parse a valid HTTP or HTTPS server URL.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not parse a valid HTTP or HTTPS server URL."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo analizar una URL de servidor HTTP o HTTPS válida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析有效的 HTTP 或 HTTPS 服务器 URL。"
+          }
+        }
+      }
+    },
+    "HTTPS Proxy (:443)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTPS Proxy (:443)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy HTTPS (:443)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTPS 反向代理 (:443)"
+          }
+        }
+      }
+    },
+    "If remote, verify Tailscale/VPN is active and the server port is reachable.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If remote, verify Tailscale/VPN is active and the server port is reachable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si es remoto, verifica que Tailscale/VPN esté activo y que el puerto del servidor sea accesible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果是远程连接，请确认 Tailscale/VPN 已开启且服务器端口可达。"
+          }
+        }
+      }
+    },
+    "Import Errors": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Errors"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Errores de importación"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入错误"
+          }
+        }
+      }
+    },
+    "Import from Mac": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import from Mac"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar desde Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 Mac 导入"
+          }
+        }
+      }
+    },
+    "Imported \"%@\". Enter password below if required.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported \"%@\". Enter password below if required."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se importó «%@». Introduce la contraseña abajo si es necesario."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入“%@”。如需密码请在下方输入。"
+          }
+        }
+      }
+    },
+    "LAN / Tailscale HTTP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAN / Tailscale HTTP"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAN / Tailscale HTTP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网 / Tailscale HTTP"
+          }
+        }
+      }
+    },
+    "Next step: Settings -> PurePT -> Local Network, then confirm same Wi-Fi.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next step: Settings -> PurePT -> Local Network, then confirm same Wi-Fi."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siguiente paso: Ajustes -> PurePT -> Red local y confirma que estás en la misma Wi-Fi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一步：前往“设置 -> PurePT -> 本地网络”开启权限，并确认处于同一 Wi-Fi。"
+          }
+        }
+      }
+    },
+    "Off-LAN? Connect Tailscale/VPN first, or switch to your HTTPS domain.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off-LAN? Connect Tailscale/VPN first, or switch to your HTTPS domain."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Fuera de la LAN? Conecta Tailscale/VPN primero o cambia a tu dominio HTTPS."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不在局域网内？请先连接 Tailscale/VPN，或改用 HTTPS 域名。"
+          }
+        }
+      }
+    },
+    "Only server name, engine, host, port, path, and HTTPS are imported. Passwords are never included and stay in this device’s Keychain.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only server name, engine, host, port, path, and HTTPS are imported. Passwords are never included and stay in this device’s Keychain."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo se importan el nombre, el motor, el host, el puerto, la ruta y HTTPS. Las contraseñas nunca se incluyen y permanecen en el Llavero de este dispositivo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅导入服务器名称、引擎、主机、端口、路径和 HTTPS 设置。密码不会被包含，始终仅保存在本机钥匙串中。"
+          }
+        }
+      }
+    },
+    "Paste & Preview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste & Preview"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pegar y previsualizar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴并预览"
+          }
+        }
+      }
+    },
+    "Paste a full http:// or https:// server URL.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste a full http:// or https:// server URL."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pega una URL completa de servidor http:// o https://."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请粘贴完整的 http:// 或 https:// 服务器 URL。"
+          }
+        }
+      }
+    },
+    "Paste a full server URL to auto-fill host, port, path, HTTPS, and engine. Embedded passwords are always removed.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste a full server URL to auto-fill host, port, path, HTTPS, and engine. Embedded passwords are always removed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pega una URL completa del servidor para rellenar automáticamente host, puerto, ruta, HTTPS y motor. Las contraseñas integradas siempre se eliminan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴完整的服务器 URL 可自动填充主机、端口、路径、HTTPS 和引擎类型。内嵌密码会被自动移除。"
+          }
+        }
+      }
+    },
+    "Quick Setup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Setup"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuración rápida"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速配置"
+          }
+        }
+      }
+    },
+    "Re-enter username and password below; never embed credentials in the URL.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-enter username and password below; never embed credentials in the URL."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuelve a introducir el usuario y la contraseña abajo; nunca incrustes credenciales en la URL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在下方重新输入用户名和密码；切勿将凭据内嵌在 URL 中。"
+          }
+        }
+      }
+    },
+    "Select a Server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a Server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleccionar un servidor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择服务器"
+          }
+        }
+      }
+    },
+    "Self-signed TLS? Install and trust your CA in iOS Settings, or use a valid cert.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Self-signed TLS? Install and trust your CA in iOS Settings, or use a valid cert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿TLS autofirmado? Instala y confía en tu CA en Ajustes de iOS o usa un certificado válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用自签名 TLS 证书？请在 iOS 设置中安装并信任你的 CA，或改用受信任的证书。"
+          }
+        }
+      }
+    },
+    "Skipped Entries": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped Entries"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entradas omitidas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过条目"
+          }
+        }
+      }
+    },
+    "The pasted URL does not contain a host.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The pasted URL does not contain a host."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La URL pegada no contiene un host."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴的 URL 不包含主机名。"
+          }
+        }
+      }
+    },
+    "URL applied. Confirm the selected engine type.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL applied. Confirm the selected engine type."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL aplicada. Confirma el tipo de motor seleccionado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已应用 URL，请确认所选引擎类型。"
+          }
+        }
+      }
+    },
+    "URL applied. Embedded credentials were removed — enter your password below.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL applied. Embedded credentials were removed — enter your password below."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL aplicada. Se eliminaron las credenciales integradas; introduce tu contraseña abajo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已应用 URL。内嵌凭据已被移除，请在下方输入密码。"
+          }
+        }
+      }
+    },
+    "URL applied. Engine set to %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL applied. Engine set to %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL aplicada. Motor establecido en %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已应用 URL，引擎已设为 %@。"
+          }
+        }
+      }
+    },
+    "https://host:port/path": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "https://host:port/path"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "https://host:puerto/ruta"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "https://主机:端口/路径"
+          }
+        }
+      }
+    },
+    "Clipboard is empty. Copy a connection list JSON first.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard is empty. Copy a connection list JSON first."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El portapapeles está vacío. Copia primero un JSON de lista de conexiones."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板为空。请先复制连接列表 JSON。"
+          }
+        }
+      }
+    },
+    "No servers found in this connection list.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No servers found in this connection list."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontraron servidores en esta lista de conexiones."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此连接列表中未找到任何服务器。"
+          }
+        }
+      }
+    },
+    "Remove embedded tokens, passkeys, or secrets from the URL path or query.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove embedded tokens, passkeys, or secrets from the URL path or query."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina tokens, claves de acceso o secretos de la ruta o consulta de la URL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请移除 URL 路径或查询参数中内嵌的令牌、passkey 或密钥。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

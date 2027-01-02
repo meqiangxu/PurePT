@@ -257,6 +257,38 @@ public struct ServerConnectionDiagnosis: LocalizedError, Equatable, Sendable {
     message
   }
 
+  /// Concise, actionable next-step hint tailored to this failure category.
+  public var quickNextStepHint: String? {
+    switch kind {
+    case .localNetworkPermissionDenied:
+      return L10n.string(
+        "Next step: Settings -> PurePT -> Local Network, then confirm same Wi-Fi."
+      )
+    case .unreachableHost:
+      return L10n.string(
+        "Off-LAN? Connect Tailscale/VPN first, or switch to your HTTPS domain."
+      )
+    case .timeout:
+      return L10n.string(
+        "If remote, verify Tailscale/VPN is active and the server port is reachable."
+      )
+    case .certificateFailure:
+      return L10n.string(
+        "Self-signed TLS? Install and trust your CA in iOS Settings, or use a valid cert."
+      )
+    case .invalidCredentials:
+      return L10n.string(
+        "Re-enter username and password below; never embed credentials in the URL."
+      )
+    case .accessForbidden:
+      return L10n.string(
+        "Check 401/403 auth, rpc-whitelist, CSRF headers, or reverse-proxy access rules."
+      )
+    case .invalidEndpoint, .daemonError, .unknown:
+      return nil
+    }
+  }
+
   /// Creates a redacted connectivity failure diagnosis.
   public init(
     kind: ServerConnectionFailureKind,
