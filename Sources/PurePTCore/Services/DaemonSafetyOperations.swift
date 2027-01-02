@@ -292,7 +292,8 @@ public enum DaemonSafetyOperations: Sendable {
     }
   }
 
-  static func hasTrackerHost(_ tracker: TrackerStat) -> Bool {
+  /// Returns whether a tracker stat provides a valid non-empty host.
+  public static func hasTrackerHost(_ tracker: TrackerStat) -> Bool {
     if tracker.announce.isEmpty {
       return !TrackerHitAndRunOverride.normalizeHost(tracker.host).isEmpty
     }

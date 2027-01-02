@@ -2440,7 +2440,8 @@ public enum FleetBatchExecutor: Sendable {
     )
   }
 
-  private static func hasSufficientHitAndRunEvidence(
+  /// Returns whether a torrent has sufficient telemetry to evaluate Hit & Run rules safely.
+  public static func hasSufficientHitAndRunEvidence(
     for live: Torrent,
     policy: HitAndRunPolicy,
     trackerProfiles: [TrackerProfile],

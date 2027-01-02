@@ -408,6 +408,7 @@ extension AppState {
       || isBatchHistorySheetPresented
       || fleetBridge.isFleetBatchSheetPresented
       || fleetBridge.isMultiServerImportSheetPresented
+      || fleetBridge.isTrackerFailureGroupsSheetPresented
       || isUpdateSheetPresented
       || isKeyboardShortcutsPresented
       || feedbackSheetKind != nil
