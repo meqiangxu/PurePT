@@ -407,6 +407,59 @@ extension AppState {
     }
 
     syncFleetConnectionGenerations()
+    let preProbeRefreshGeneration = refreshGeneration
+    let trackerEvidence = await refreshQBitTrackerEvidenceForCleanup(
+      preview: preview,
+      retainedTaskIDs: retainedTaskIDs,
+      frozenSelectedIDs: frozenSelectedIDs,
+      profileID: profile.id,
+      epoch: epoch,
+      expectedRefreshGeneration: preProbeRefreshGeneration
+    )
+    guard !trackerEvidence.serverChanged,
+      epoch == connectionEpoch,
+      selectedProfile.id == profile.id
+    else {
+      let skipped = preview.items.map { item in
+        TrackerCleanupItemOutcome(
+          id: item.id,
+          serverID: item.serverID,
+          torrentID: item.torrentID,
+          torrentName: item.torrentName,
+          status: .skipped,
+          skipReason: .serverChanged
+        )
+      }
+      let result = TrackerCleanupRemovalResult(
+        wasCancelledBeforeRemoval: false,
+        outcomes: skipped
+      )
+      fleetBridge.activeTrackerCleanupResult = result
+      return result
+    }
+    if trackerEvidence.staleRefresh || refreshGeneration != preProbeRefreshGeneration {
+      let skipped = preview.items.map { item in
+        TrackerCleanupItemOutcome(
+          id: item.id,
+          serverID: item.serverID,
+          torrentID: item.torrentID,
+          torrentName: item.torrentName,
+          status: .skipped,
+          skipReason: .rpcError(category: .staleTarget)
+        )
+      }
+      let result = TrackerCleanupRemovalResult(
+        wasCancelledBeforeRemoval: false,
+        outcomes: skipped
+      )
+      fleetBridge.activeTrackerCleanupResult = result
+      return result
+    }
+    if !trackerEvidence.verifiedByID.isEmpty {
+      let verifiedByID = trackerEvidence.verifiedByID
+      refreshGeneration += 1
+      torrents = torrents.map { verifiedByID[$0.id] ?? $0 }
+    }
     let now = nowProvider()
     let refreshed = refreshTrackerFailureGroups(now: now)
     let effectiveProfile = effectiveConnectionProfile(for: profile)
@@ -448,6 +501,19 @@ extension AppState {
             torrentName: item.torrentName,
             status: .skipped,
             skipReason: .userRetained
+          )
+        )
+        continue
+      }
+      if let evidenceSkipReason = trackerEvidence.skipReasonsByID[item.id] {
+        outcomes.append(
+          TrackerCleanupItemOutcome(
+            id: item.id,
+            serverID: item.serverID,
+            torrentID: item.torrentID,
+            torrentName: item.torrentName,
+            status: .skipped,
+            skipReason: evidenceSkipReason
           )
         )
         continue
@@ -638,6 +704,95 @@ extension AppState {
       outcomes: outcomes
     )
     fleetBridge.activeTrackerCleanupResult = result
+    return result
+  }
+
+  private struct TrackerEvidenceRefreshResult {
+    var verifiedByID: [TorrentID: Torrent] = [:]
+    var skipReasonsByID: [TrackerCleanupRemovalItem.ID: TrackerCleanupSkipReason] = [:]
+    var serverChanged = false
+    var staleRefresh = false
+  }
+
+  /// Fetches fresh, complete per-target tracker responses for qBittorrent cleanup candidates.
+  private func refreshQBitTrackerEvidenceForCleanup(
+    preview: TrackerCleanupRemovalPreview,
+    retainedTaskIDs: Set<TrackerCleanupRemovalItem.ID>,
+    frozenSelectedIDs: Set<TrackerCleanupRemovalItem.ID>,
+    profileID: UUID,
+    epoch: Int,
+    expectedRefreshGeneration: UInt64
+  ) async -> TrackerEvidenceRefreshResult {
+    guard client.engineKind == .qbittorrent else {
+      return TrackerEvidenceRefreshResult()
+    }
+    let candidates = preview.items.compactMap {
+      item -> (item: TrackerCleanupRemovalItem, torrent: Torrent)? in
+      guard item.skipReason == nil,
+        !retainedTaskIDs.contains(item.id),
+        frozenSelectedIDs.contains(item.id),
+        item.serverID == profileID,
+        let liveTorrent = torrentsByID[item.torrentID]
+      else {
+        return nil
+      }
+      return (item: item, torrent: liveTorrent)
+    }
+    guard !candidates.isEmpty else {
+      return TrackerEvidenceRefreshResult()
+    }
+    guard await syncClientProfileIfNeeded(for: epoch),
+      epoch == connectionEpoch,
+      selectedProfile.id == profileID
+    else {
+      return TrackerEvidenceRefreshResult(serverChanged: true)
+    }
+    guard refreshGeneration == expectedRefreshGeneration else {
+      return TrackerEvidenceRefreshResult(staleRefresh: true)
+    }
+
+    var result = TrackerEvidenceRefreshResult()
+    for candidate in candidates {
+      guard epoch == connectionEpoch, selectedProfile.id == profileID else {
+        return TrackerEvidenceRefreshResult(serverChanged: true)
+      }
+      guard refreshGeneration == expectedRefreshGeneration else {
+        return TrackerEvidenceRefreshResult(staleRefresh: true)
+      }
+      do {
+        let verified = try await withBoundClient(for: epoch) { boundClient in
+          try await DaemonSafetyOperations.loadFreshTorrentsWithTrackers(
+            [candidate.torrent],
+            using: boundClient,
+            includePaused: true
+          )
+        }
+        guard epoch == connectionEpoch, selectedProfile.id == profileID else {
+          return TrackerEvidenceRefreshResult(serverChanged: true)
+        }
+        guard refreshGeneration == expectedRefreshGeneration else {
+          return TrackerEvidenceRefreshResult(staleRefresh: true)
+        }
+        if let fresh = verified.first, verified.count == 1, fresh.id == candidate.torrent.id {
+          result.verifiedByID[fresh.id] = fresh
+        } else {
+          result.skipReasonsByID[candidate.item.id] = .rpcError(category: .unverifiedTarget)
+        }
+      } catch TransmissionRPCError.profileChanged {
+        return TrackerEvidenceRefreshResult(serverChanged: true)
+      } catch {
+        if epoch != connectionEpoch || selectedProfile.id != profileID {
+          return TrackerEvidenceRefreshResult(serverChanged: true)
+        }
+        if refreshGeneration != expectedRefreshGeneration {
+          return TrackerEvidenceRefreshResult(staleRefresh: true)
+        }
+        let classified = Self.classifyBatchOutcome(for: error)
+        result.skipReasonsByID[candidate.item.id] = .rpcError(
+          category: classified.failureCategory
+        )
+      }
+    }
     return result
   }
 
