@@ -379,14 +379,30 @@ public enum DaemonSafetyOperations: Sendable {
     public let appliedIDs: [TorrentID]
     /// Torrent identifiers skipped before writing with failure categories.
     public let skippedByID: [TorrentID: BatchFailureCategory]
+    /// Torrent identifiers whose write failed or only partially completed with failure categories.
+    public let incompleteByID: [TorrentID: BatchFailureCategory]
+    /// Whether the first write removed tags before a subsequent write failed.
+    public let removedTagsBeforeFailure: Bool
+    /// Tags removed before a subsequent write failed.
+    public let removedTags: [String]
+    /// Target tags that could not be added after tag removal.
+    public let failedAddTags: [String]
 
     /// Creates a verified label replacement result.
     public init(
       appliedIDs: [TorrentID],
-      skippedByID: [TorrentID: BatchFailureCategory]
+      skippedByID: [TorrentID: BatchFailureCategory],
+      incompleteByID: [TorrentID: BatchFailureCategory] = [:],
+      removedTagsBeforeFailure: Bool = false,
+      removedTags: [String] = [],
+      failedAddTags: [String] = []
     ) {
       self.appliedIDs = appliedIDs
       self.skippedByID = skippedByID
+      self.incompleteByID = incompleteByID
+      self.removedTagsBeforeFailure = removedTagsBeforeFailure
+      self.removedTags = removedTags
+      self.failedAddTags = failedAddTags
     }
   }
 

@@ -1062,6 +1062,10 @@ extension AppState {
     var undoUpdates: [UUID: BatchOperationItemUpdate] = [:]
     var originalUpdates: [UUID: BatchOperationItemUpdate] = [:]
     var stagedLabelsByID: [TorrentID: [String]] = [:]
+    var partialUpdatesByID: [TorrentID: (expected: [String], remaining: [String])] = [:]
+    var partialCount = 0
+    var partialRemovedTags = Set<String>()
+    var partialFailedAddTags = Set<String>()
     var hadFailure = !initialSkipped.isEmpty
     var stoppedEarly = false
     let undoneTimestamp = nowProvider()
@@ -1207,6 +1211,7 @@ extension AppState {
           continue
         }
         let appliedSet = Set(writeResult.appliedIDs)
+        let removedTagSet = Set(writeResult.removedTags)
         for entry in verifiedEntries {
           if let skipCategory = writeResult.skippedByID[entry.torrentID] {
             hadFailure = true
@@ -1214,6 +1219,36 @@ extension AppState {
               status: .skipped,
               failureCategory: skipCategory
             )
+            continue
+          }
+          if let incompleteCategory = writeResult.incompleteByID[entry.torrentID] {
+            hadFailure = true
+            if writeResult.removedTagsBeforeFailure {
+              partialCount += 1
+              partialRemovedTags.formUnion(writeResult.removedTags)
+              partialFailedAddTags.formUnion(writeResult.failedAddTags)
+              let remaining = entry.expectedCurrentLabels.filter {
+                !removedTagSet.contains($0)
+              }
+              partialUpdatesByID[entry.torrentID] = (
+                expected: entry.expectedCurrentLabels,
+                remaining: remaining
+              )
+              undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+                status: .unknown,
+                failureCategory: incompleteCategory
+              )
+            } else {
+              let status: BatchOutcomeStatus =
+                incompleteCategory.isUncertainAfterDispatch ? .unknown : .failed
+              undoUpdates[entry.undoItem.id] = BatchOperationItemUpdate(
+                status: status,
+                failureCategory: incompleteCategory
+              )
+            }
+            if incompleteCategory == .cancelled || incompleteCategory == .profileChanged {
+              stoppedEarly = true
+            }
             continue
           }
           guard appliedSet.contains(entry.torrentID) else {
@@ -1270,11 +1305,19 @@ extension AppState {
     }
     let persistenceFailed = !undoPersisted || !originalPersisted
 
-    if epoch == connectionEpoch && !stagedLabelsByID.isEmpty {
+    if epoch == connectionEpoch && (!stagedLabelsByID.isEmpty || !partialUpdatesByID.isEmpty) {
       var optimisticByID: [TorrentID: Torrent] = [:]
       for (id, labels) in stagedLabelsByID {
         if let live = torrentsByID[id] {
           optimisticByID[id] = live.updatingOptimisticFields(labels: labels)
+        }
+      }
+      for (id, partial) in partialUpdatesByID {
+        if let live = torrentsByID[id],
+          TorrentLabelUtility.normalizeList(live.labels)
+            == TorrentLabelUtility.normalizeList(partial.expected)
+        {
+          optimisticByID[id] = live.updatingOptimisticFields(labels: partial.remaining)
         }
       }
       if !optimisticByID.isEmpty {
@@ -1295,8 +1338,37 @@ extension AppState {
       }
       return true
     } else if persistenceFailed {
-      if epoch == connectionEpoch && !stagedLabelsByID.isEmpty && labelMutationWaiters.isEmpty {
-        await refresh(forceSessionFetch: false)
+      if epoch == connectionEpoch && (!stagedLabelsByID.isEmpty || partialCount > 0)
+        && labelMutationWaiters.isEmpty
+      {
+        await refresh(forceSessionFetch: false, forceFullSync: partialCount > 0)
+      }
+      return false
+    } else if partialCount > 0 && epoch == connectionEpoch {
+      let attentionLabels = partialFailedAddTags.union(partialRemovedTags).sorted()
+      let detail = SensitiveTextRedactor.redactSensitiveText(
+        attentionLabels.joined(separator: ", ")
+      )
+      if !detail.isEmpty {
+        showNotice(
+          L10n.format(
+            "Partially reverted labels on %lld torrent(s); check labels: %@",
+            partialCount,
+            detail
+          ),
+          style: .warning
+        )
+      } else {
+        showNotice(
+          L10n.format(
+            "Partially reverted labels on %lld torrent(s); check Operation History.",
+            partialCount
+          ),
+          style: .warning
+        )
+      }
+      if labelMutationWaiters.isEmpty {
+        await refresh(forceSessionFetch: false, forceFullSync: true)
       }
       return false
     } else if !stagedLabelsByID.isEmpty && epoch == connectionEpoch {
