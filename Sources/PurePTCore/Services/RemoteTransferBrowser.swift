@@ -60,35 +60,327 @@ public struct TransferRowPresentation: Equatable, Identifiable, Sendable {
     return title
   }
 
+  private static func sameDouble(_ lhs: Double, _ rhs: Double) -> Bool {
+    lhs == rhs || (lhs.isNaN && rhs.isNaN)
+  }
+
+  private static func isMetadataSizeMissing(
+    for torrent: Torrent,
+    hasAllFilesUnwanted: Bool
+  ) -> Bool {
+    torrent.totalSize == 0
+      && torrent.sizeWhenDone == 0
+      && !hasAllFilesUnwanted
+      && torrent.status != .check
+      && torrent.percentDone == 0
+  }
+
+  private static func hasSameHitAndRunInputs(
+    _ lhs: Torrent,
+    _ rhs: Torrent,
+    lhsAllFilesUnwanted: Bool,
+    rhsAllFilesUnwanted: Bool
+  ) -> Bool {
+    lhs.isPrivate == rhs.isPrivate
+      && lhs.isPrivateUnknown == rhs.isPrivateUnknown
+      && lhs.allTrackerHosts == rhs.allTrackerHosts
+      && lhs.secondsSeeding == rhs.secondsSeeding
+      && sameDouble(lhs.uploadRatio, rhs.uploadRatio)
+      && lhs.downloadedEver == rhs.downloadedEver
+      && lhsAllFilesUnwanted == rhsAllFilesUnwanted
+      && lhs.sizeWhenDone == rhs.sizeWhenDone
+      && lhs.totalSize == rhs.totalSize
+      && lhs.leftUntilDone == rhs.leftUntilDone
+      && lhs.doneDate == rhs.doneDate
+      && lhs.status == rhs.status
+      && sameDouble(lhs.percentDone, rhs.percentDone)
+  }
+
+  private static func hasSameErrorInputs(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    lhs.error == rhs.error
+      && lhs.errorString == rhs.errorString
+      && lhs.trackerStats == rhs.trackerStats
+  }
+
+  fileprivate static func reusing(
+    previous: TransferRowPresentation?,
+    previousTorrent: Torrent?,
+    torrent: Torrent,
+    hitAndRunPolicy: HitAndRunPolicy,
+    previousHitAndRunPolicy: HitAndRunPolicy?,
+    locale: String,
+    reusedPresentationCount: inout Int
+  ) -> TransferRowPresentation {
+    guard let previous, let previousTorrent else {
+      return TransferRowPresentation(
+        torrent: torrent,
+        hitAndRunPolicy: hitAndRunPolicy,
+        locale: locale
+      )
+    }
+
+    let samePolicy = previousHitAndRunPolicy == hitAndRunPolicy
+    if samePolicy && previousTorrent == torrent {
+      reusedPresentationCount += 1
+      return previous
+    }
+
+    let allFilesUnwanted = torrent.hasAllFilesUnwanted
+    let prevAllFilesUnwanted = previousTorrent.hasAllFilesUnwanted
+    let metadataSizeMissing = isMetadataSizeMissing(
+      for: torrent,
+      hasAllFilesUnwanted: allFilesUnwanted
+    )
+    let prevMetadataSizeMissing = isMetadataSizeMissing(
+      for: previousTorrent,
+      hasAllFilesUnwanted: prevAllFilesUnwanted
+    )
+
+    let sameNameInputs =
+      previousTorrent.name == torrent.name
+      && previousTorrent.telemetry.name == torrent.telemetry.name
+    let name = sameNameInputs ? previous.name : displayName(for: torrent, locale: locale)
+
+    let sameErrorInputs = hasSameErrorInputs(previousTorrent, torrent)
+    let hasError = sameErrorInputs ? previous.hasError : torrent.hasError
+    let redactedErrorMessage =
+      sameErrorInputs ? previous.redactedErrorMessage : torrent.displayErrorMessage
+
+    let sameStatusInputs =
+      previousTorrent.status == torrent.status
+      && previousTorrent.telemetry.status == torrent.telemetry.status
+    let stateLabel =
+      sameStatusInputs
+      ? previous.stateLabel
+      : (torrent.telemetry.status ? torrent.status.label(locale: locale) : "—")
+    let stateSymbolName =
+      (sameStatusInputs && previous.hasError == hasError)
+      ? previous.stateSymbolName
+      : (hasError
+        ? "exclamationmark.triangle.fill"
+        : (torrent.telemetry.status ? torrent.status.symbolName : "questionmark.circle"))
+
+    let effectiveBytes =
+      allFilesUnwanted
+      ? 0 : (torrent.sizeWhenDone > 0 ? torrent.sizeWhenDone : torrent.totalSize)
+    let prevEffectiveBytes =
+      prevAllFilesUnwanted
+      ? 0
+      : (previousTorrent.sizeWhenDone > 0
+        ? previousTorrent.sizeWhenDone : previousTorrent.totalSize)
+    let isSizeKnown = !metadataSizeMissing
+    let sizeText =
+      (prevMetadataSizeMissing == metadataSizeMissing && prevEffectiveBytes == effectiveBytes)
+      ? previous.sizeText
+      : (metadataSizeMissing ? "—" : Formatters.compactBytes(effectiveBytes))
+
+    let metrics = torrent.telemetry
+    let prevMetrics = previousTorrent.telemetry
+    let hasProgress = torrent.status == .check ? metrics.recheck : metrics.progress
+    let prevHasProgress =
+      previousTorrent.status == .check ? prevMetrics.recheck : prevMetrics.progress
+    let rawProgress = torrent.status == .check ? torrent.recheckProgress : torrent.percentDone
+    let prevRawProgress =
+      previousTorrent.status == .check
+      ? previousTorrent.recheckProgress : previousTorrent.percentDone
+    let sameProgressInputs =
+      prevMetadataSizeMissing == metadataSizeMissing
+      && prevHasProgress == hasProgress
+      && previousTorrent.status == torrent.status
+      && prevAllFilesUnwanted == allFilesUnwanted
+      && sameDouble(prevRawProgress, rawProgress)
+    let progress: Double?
+    let progressText: String
+    if sameProgressInputs {
+      progress = previous.progress
+      progressText = previous.progressText
+    } else if metadataSizeMissing || !hasProgress {
+      progress = nil
+      progressText = "—"
+    } else {
+      let displayed: Double
+      if !rawProgress.isFinite || (torrent.status != .check && allFilesUnwanted) {
+        displayed = 0
+      } else {
+        displayed = min(max(rawProgress, 0), 1)
+      }
+      progress = displayed
+      progressText = Formatters.percent(displayed)
+    }
+
+    let downloadRateText =
+      (prevMetrics.download == metrics.download
+        && previousTorrent.rateDownload == torrent.rateDownload)
+      ? previous.downloadRateText
+      : (metrics.download ? Formatters.compactSpeed(torrent.rateDownload) : "—")
+    let uploadRateText =
+      (prevMetrics.upload == metrics.upload && previousTorrent.rateUpload == torrent.rateUpload)
+      ? previous.uploadRateText
+      : (metrics.upload ? Formatters.compactSpeed(torrent.rateUpload) : "—")
+
+    let sameRatioInputs =
+      prevMetrics.ratio == metrics.ratio
+      && sameDouble(previousTorrent.uploadRatio, torrent.uploadRatio)
+    let ratio: Double?
+    let ratioText: String
+    if sameRatioInputs {
+      ratio = previous.ratio
+      ratioText = previous.ratioText
+    } else if torrent.uploadRatio == -2 || torrent.uploadRatio == .infinity {
+      ratio = .infinity
+      ratioText = "∞"
+    } else if !metrics.ratio || torrent.uploadRatio.isNaN || torrent.uploadRatio < 0 {
+      ratio = nil
+      ratioText = "—"
+    } else {
+      ratio = torrent.uploadRatio
+      ratioText = Formatters.ratio(torrent.uploadRatio)
+    }
+
+    let etaSeconds: Int64?
+    let etaText: String
+    if previousTorrent.eta == torrent.eta {
+      etaSeconds = previous.etaSeconds
+      etaText = previous.etaText
+    } else if torrent.eta < 0 {
+      etaSeconds = nil
+      etaText = "—"
+    } else {
+      etaSeconds = torrent.eta
+      etaText = Formatters.eta(torrent.eta)
+    }
+
+    let evaluation =
+      (samePolicy
+        && hasSameHitAndRunInputs(
+          previousTorrent,
+          torrent,
+          lhsAllFilesUnwanted: prevAllFilesUnwanted,
+          rhsAllFilesUnwanted: allFilesUnwanted
+        ))
+      ? previous.hitAndRunEvaluation
+      : hitAndRunPolicy.evaluate(for: torrent)
+
+    reusedPresentationCount += 1
+    return TransferRowPresentation(
+      id: torrent.id,
+      name: name,
+      status: torrent.status,
+      stateLabel: stateLabel,
+      stateSymbolName: stateSymbolName,
+      hasError: hasError,
+      redactedErrorMessage: redactedErrorMessage,
+      progress: progress,
+      progressText: progressText,
+      rateDownload: torrent.rateDownload,
+      rateUpload: torrent.rateUpload,
+      downloadRateText: downloadRateText,
+      uploadRateText: uploadRateText,
+      ratio: ratio,
+      ratioText: ratioText,
+      etaSeconds: etaSeconds,
+      etaText: etaText,
+      isSizeKnown: isSizeKnown,
+      sizeText: sizeText,
+      primaryTrackerHost: torrent.primaryTrackerHost,
+      addedDate: torrent.addedDate,
+      hitAndRunEvaluation: evaluation
+    )
+  }
+
+  private init(
+    id: TorrentID,
+    name: String,
+    status: TorrentStatus,
+    stateLabel: String,
+    stateSymbolName: String,
+    hasError: Bool,
+    redactedErrorMessage: String?,
+    progress: Double?,
+    progressText: String,
+    rateDownload: Int64,
+    rateUpload: Int64,
+    downloadRateText: String,
+    uploadRateText: String,
+    ratio: Double?,
+    ratioText: String,
+    etaSeconds: Int64?,
+    etaText: String,
+    isSizeKnown: Bool,
+    sizeText: String,
+    primaryTrackerHost: String?,
+    addedDate: TimeInterval,
+    hitAndRunEvaluation: HitAndRunEvaluation
+  ) {
+    self.id = id
+    self.name = name
+    self.status = status
+    self.stateLabel = stateLabel
+    self.stateSymbolName = stateSymbolName
+    self.hasError = hasError
+    self.redactedErrorMessage = redactedErrorMessage
+    self.progress = progress
+    self.progressText = progressText
+    self.rateDownload = rateDownload
+    self.rateUpload = rateUpload
+    self.downloadRateText = downloadRateText
+    self.uploadRateText = uploadRateText
+    self.ratio = ratio
+    self.ratioText = ratioText
+    self.etaSeconds = etaSeconds
+    self.etaText = etaText
+    self.isSizeKnown = isSizeKnown
+    self.sizeText = sizeText
+    self.primaryTrackerHost = primaryTrackerHost
+    self.addedDate = addedDate
+    self.hitAndRunEvaluation = hitAndRunEvaluation
+  }
+
   /// Builds a row presentation from a `Torrent` model value and optional H&R policy.
   public init(torrent: Torrent, hitAndRunPolicy: HitAndRunPolicy = HitAndRunPolicy()) {
+    self.init(torrent: torrent, hitAndRunPolicy: hitAndRunPolicy, locale: L10n.currentLocale)
+  }
+
+  fileprivate init(
+    torrent: Torrent,
+    hitAndRunPolicy: HitAndRunPolicy,
+    locale: String
+  ) {
     self.id = torrent.id
-    self.name = Self.displayName(for: torrent, locale: L10n.currentLocale)
+    self.name = Self.displayName(for: torrent, locale: locale)
     self.status = torrent.status
     self.hasError = torrent.hasError
     self.redactedErrorMessage = torrent.displayErrorMessage
-    self.stateLabel = torrent.telemetry.status ? torrent.status.label : "—"
+    self.stateLabel = torrent.telemetry.status ? torrent.status.label(locale: locale) : "—"
     self.stateSymbolName =
       torrent.hasError
       ? "exclamationmark.triangle.fill"
       : (torrent.telemetry.status ? torrent.status.symbolName : "questionmark.circle")
 
-    let metadataSizeMissing =
-      torrent.totalSize == 0
-      && torrent.sizeWhenDone == 0
-      && !torrent.hasAllFilesUnwanted
-      && torrent.status != .check
-      && torrent.percentDone == 0
+    let allFilesUnwanted = torrent.hasAllFilesUnwanted
+    let metadataSizeMissing = Self.isMetadataSizeMissing(
+      for: torrent,
+      hasAllFilesUnwanted: allFilesUnwanted
+    )
 
     self.isSizeKnown = !metadataSizeMissing
-    self.sizeText = metadataSizeMissing ? "—" : Formatters.compactBytes(torrent.effectiveTotalBytes)
+    let effectiveBytes =
+      allFilesUnwanted
+      ? 0 : (torrent.sizeWhenDone > 0 ? torrent.sizeWhenDone : torrent.totalSize)
+    self.sizeText = metadataSizeMissing ? "—" : Formatters.compactBytes(effectiveBytes)
     let metrics = torrent.telemetry
     let hasProgress = torrent.status == .check ? metrics.recheck : metrics.progress
     if metadataSizeMissing || !hasProgress {
       self.progress = nil
       self.progressText = "—"
     } else {
-      let displayed = torrent.displayedProgress
+      let rawProgress = torrent.status == .check ? torrent.recheckProgress : torrent.percentDone
+      let displayed: Double
+      if !rawProgress.isFinite || (torrent.status != .check && allFilesUnwanted) {
+        displayed = 0
+      } else {
+        displayed = min(max(rawProgress, 0), 1)
+      }
       self.progress = displayed
       self.progressText = Formatters.percent(displayed)
     }
@@ -423,6 +715,9 @@ public final class RemoteTransferBrowser {
   private var summedDownloadSpeed: Int64?
   private var summedUploadSpeed: Int64?
   private var presentationsByID: [TorrentID: TransferRowPresentation] = [:]
+  private var presentationsLocaleID: String = L10n.currentLocale
+  private var presentationsHitAndRunPolicy: HitAndRunPolicy
+  private var localizationEpoch: UInt64 = 0
   private var searchIndex = TransferSearchIndex()
   private var searchIndexGeneration: UInt64 = 0
   private var searchIndexBuildLocale: String?
@@ -431,9 +726,15 @@ public final class RemoteTransferBrowser {
   private var pendingSearchIndexUpdates: [TorrentID: Torrent] = [:]
   private var pendingSearchIndexRemovals: Set<TorrentID> = []
   @ObservationIgnored private var searchIndexBuildTask: Task<Void, Never>?
+  @ObservationIgnored private var fullSyncPrepareWorkers:
+    [UUID: Task<PreparedFullSyncSnapshot?, Never>] = [:]
   @ObservationIgnored
   var searchIndexBuilderForTesting:
     (@Sendable ([Torrent], String, AppLanguageMode) async -> TransferSearchIndex?)?
+  @ObservationIgnored
+  var fullSyncPreparationHookForTesting: (@Sendable (String, Int) async -> Void)?
+  @ObservationIgnored private(set) var lastFullSyncReusedPresentationCountForTesting: Int = 0
+  @ObservationIgnored private(set) var lastFullSyncPrepareCountForTesting: Int = 0
   @ObservationIgnored private(set) var searchIndexBuildCountForTesting: Int = 0
   @ObservationIgnored private(set) var searchIndexIncrementalUpdateCountForTesting: Int = 0
   var isSearchIndexBuiltForTesting: Bool { searchIndex.isBuilt }
@@ -510,12 +811,14 @@ public final class RemoteTransferBrowser {
     self.now = now
     self.sleepOperation = sleepOperation
     self.hitAndRunPolicy = hitAndRunPolicy
+    self.presentationsHitAndRunPolicy = hitAndRunPolicy
     self.filterCounts = Self.emptyFilterCounts()
   }
 
   deinit {
     pollingLoopTask?.cancel()
     searchIndexBuildTask?.cancel()
+    for worker in fullSyncPrepareWorkers.values { worker.cancel() }
   }
 
   /// Currently selected transfer presentation, if still present in `torrents`.
@@ -542,6 +845,8 @@ public final class RemoteTransferBrowser {
       )
     }
     presentationsByID = nextPresentations
+    presentationsLocaleID = L10n.currentLocale
+    presentationsHitAndRunPolicy = policy
     recomputeFilterCountsAndRates()
     recomputeVisibleRows(didSnapshotOrPresentationChange: true)
   }
@@ -549,6 +854,7 @@ public final class RemoteTransferBrowser {
   /// Rebuilds cached row presentations and search text for the active `L10n.currentLocale` while
   /// preserving the active filter, search query, and selected transfer.
   public func refreshLocalization() {
+    localizationEpoch &+= 1
     if let localizedFailure, let profile = serverProfile,
       case .stale(let date, .refreshFailed(_, let failures, let delay)) = freshnessState
     {
@@ -578,6 +884,8 @@ public final class RemoteTransferBrowser {
       )
     }
     presentationsByID = nextPresentations
+    presentationsLocaleID = localeID
+    presentationsHitAndRunPolicy = hitAndRunPolicy
     let indexLocaleMismatch = searchIndex.isBuilt && searchIndex.localeIdentifier != localeID
     let buildLocaleMismatch = searchIndexBuildTask != nil && searchIndexBuildLocale != localeID
     if indexLocaleMismatch || buildLocaleMismatch {
@@ -654,6 +962,8 @@ public final class RemoteTransferBrowser {
     manualRefreshes.removeAll()
     isRefreshing = false
     cancelInFlightSearchIndexBuild()
+    for worker in fullSyncPrepareWorkers.values { worker.cancel() }
+    fullSyncPrepareWorkers.removeAll()
   }
 
   private func resetServerState() {
@@ -663,6 +973,8 @@ public final class RemoteTransferBrowser {
     torrents = []
     visibleRows = []
     presentationsByID = [:]
+    presentationsLocaleID = L10n.currentLocale
+    presentationsHitAndRunPolicy = hitAndRunPolicy
     identityIndex = nil
     invalidateSearchIndex()
     filterCounts = Self.emptyFilterCounts()
@@ -953,13 +1265,13 @@ public final class RemoteTransferBrowser {
           return true
         }
 
-        lastAppliedSequence = sequence
-        lastAppliedFullSyncSequence = sequence
-        if let lastSyncedSession, lastSyncedSession != session { onSessionChange?() }
-        lastSyncedSession = session
-        deltasSinceFullSync = 0
-        commitFullSync(response, didInspectAllErrors: inspectAllErrors)
-        return true
+        return await prepareAndCommitFullSync(
+          response,
+          session: session,
+          expectedGeneration: expectedGeneration,
+          sequence: sequence,
+          didInspectAllErrors: inspectAllErrors
+        )
       } catch is CancellationError {
         restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: expectedGeneration)
         return false
@@ -1097,18 +1409,304 @@ public final class RemoteTransferBrowser {
     }
   }
 
-  private func commitFullSync(_ response: TorrentDeltaResponse, didInspectAllErrors: Bool) {
-    torrents = response.torrents
-    identityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
+  private struct PreparedFullSyncSnapshot: Sendable {
+    let torrents: [Torrent]
+    let identityIndex: TorrentDeltaIdentityIndex
+    let presentationsByID: [TorrentID: TransferRowPresentation]
+    let filterCounts: [TorrentFilter: Int]
+    let summedDownloadSpeed: Int64?
+    let summedUploadSpeed: Int64?
+    let visibleRows: [TransferRowPresentation]?
+    let viewState: TransferListViewState?
+    let localeID: String
+    let languageMode: AppLanguageMode
+    let localizationEpoch: UInt64
+    let hitAndRunPolicy: HitAndRunPolicy
+    let activeFilter: TorrentFilter
+    let searchQuery: String
+    let needsErrorTrackerInspection: Bool
+    let reusedPresentationCount: Int
+  }
+
+  private static let maxFullSyncPrepareRetries: Int = 2
+
+  private func prepareAndCommitFullSync(
+    _ response: TorrentDeltaResponse,
+    session: BackendSessionSyncState,
+    expectedGeneration: UInt64,
+    sequence: UInt64,
+    didInspectAllErrors: Bool
+  ) async -> Bool {
+    // `fetchDelta` already advanced stateful backend cursors (e.g. qBittorrent `rid`).
+    // Mark `needsFullSync = true` before suspending so any cancellation, superseding delta,
+    // or retry exhaustion forces a full resync instead of applying a delta on stale rows.
+    if expectedGeneration == serverGeneration && sequence > lastAppliedFullSyncSequence {
+      needsFullSync = true
+    }
+    var remainingRetries = Self.maxFullSyncPrepareRetries
+
+    while true {
+      guard expectedGeneration == serverGeneration,
+        sequence > lastAppliedSequence,
+        !Task.isCancelled
+      else {
+        if Task.isCancelled {
+          restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: expectedGeneration)
+        }
+        return false
+      }
+
+      let localeID = L10n.currentLocale
+      let languageMode = L10n.languageMode
+      let expectedLocalizationEpoch = localizationEpoch
+      let policy = hitAndRunPolicy
+      let filter = activeFilter
+      let query = searchQuery
+      let nextNeedsErrorInspection =
+        didInspectAllErrors ? false : needsErrorTrackerInspection
+      let canReusePrevious = presentationsLocaleID == localeID && !presentationsByID.isEmpty
+      let previousTorrents = canReusePrevious ? torrents : []
+      let previousPresentations = canReusePrevious ? presentationsByID : [:]
+      let previousPolicy = canReusePrevious ? presentationsHitAndRunPolicy : nil
+      let hook = fullSyncPreparationHookForTesting
+      let snapshotTorrents = response.torrents
+      let workerID = UUID()
+
+      lastFullSyncPrepareCountForTesting += 1
+      let worker = Task.detached(priority: .userInitiated) { () -> PreparedFullSyncSnapshot? in
+        guard !Task.isCancelled else { return nil }
+        if let hook {
+          await hook(localeID, snapshotTorrents.count)
+          guard !Task.isCancelled else { return nil }
+        }
+        return L10n.withLanguageMode(languageMode) {
+          Self.prepareFullSyncSnapshot(
+            torrents: snapshotTorrents,
+            previousTorrents: previousTorrents,
+            previousPresentations: previousPresentations,
+            previousHitAndRunPolicy: previousPolicy,
+            localeID: localeID,
+            languageMode: languageMode,
+            localizationEpoch: expectedLocalizationEpoch,
+            hitAndRunPolicy: policy,
+            activeFilter: filter,
+            searchQuery: query,
+            needsErrorTrackerInspection: nextNeedsErrorInspection
+          )
+        }
+      }
+      fullSyncPrepareWorkers[workerID] = worker
+
+      let prepared = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: {
+        worker.cancel()
+      }
+
+      fullSyncPrepareWorkers.removeValue(forKey: workerID)
+
+      guard expectedGeneration == serverGeneration,
+        sequence > lastAppliedSequence,
+        !Task.isCancelled,
+        let prepared
+      else {
+        if Task.isCancelled {
+          restoreInitialViewStateOnCancelIfNeeded(expectedGeneration: expectedGeneration)
+        }
+        return false
+      }
+
+      let localeChanged =
+        L10n.currentLocale != prepared.localeID
+        || L10n.languageMode != prepared.languageMode
+        || localizationEpoch != prepared.localizationEpoch
+      let policyChanged = hitAndRunPolicy != prepared.hitAndRunPolicy
+      if localeChanged || policyChanged {
+        if remainingRetries > 0 {
+          remainingRetries -= 1
+          continue
+        }
+        return false
+      }
+
+      lastAppliedSequence = sequence
+      lastAppliedFullSyncSequence = sequence
+      if let lastSyncedSession, lastSyncedSession != session { onSessionChange?() }
+      lastSyncedSession = session
+      deltasSinceFullSync = 0
+      commitPreparedFullSync(
+        prepared,
+        response: response,
+        didInspectAllErrors: didInspectAllErrors
+      )
+      return true
+    }
+  }
+
+  private nonisolated static func prepareFullSyncSnapshot(
+    torrents: [Torrent],
+    previousTorrents: [Torrent],
+    previousPresentations: [TorrentID: TransferRowPresentation],
+    previousHitAndRunPolicy: HitAndRunPolicy?,
+    localeID: String,
+    languageMode: AppLanguageMode,
+    localizationEpoch: UInt64,
+    hitAndRunPolicy: HitAndRunPolicy,
+    activeFilter: TorrentFilter,
+    searchQuery: String,
+    needsErrorTrackerInspection: Bool
+  ) -> PreparedFullSyncSnapshot? {
+    var previousTorrentsByID: [TorrentID: Torrent] = [:]
+    if !previousPresentations.isEmpty && !previousTorrents.isEmpty {
+      previousTorrentsByID.reserveCapacity(previousTorrents.count)
+      for (index, torrent) in previousTorrents.enumerated() {
+        if index & 63 == 0 && Task.isCancelled {
+          return nil
+        }
+        previousTorrentsByID[torrent.id] = torrent
+      }
+    }
+
+    let nextIdentityIndex = TorrentDeltaIdentityIndex(torrents: torrents)
     var nextPresentations: [TorrentID: TransferRowPresentation] = [:]
     nextPresentations.reserveCapacity(torrents.count)
-    for torrent in torrents {
-      nextPresentations[torrent.id] = TransferRowPresentation(
+    var download: Int64? = 0
+    var upload: Int64? = 0
+    var counts = emptyFilterCounts()
+    counts[.all] = torrents.count
+    var reusedCount = 0
+
+    let locale = Locale(identifier: localeID)
+    let preparedQuery = TransferSearchIndex.prepareQuery(searchQuery, locale: locale)
+    let shouldComputeVisibleRows = preparedQuery.isEmpty
+    var matched: [TransferRowPresentation]? = shouldComputeVisibleRows ? [] : nil
+    matched?.reserveCapacity(torrents.count)
+
+    for (index, torrent) in torrents.enumerated() {
+      if index & 63 == 0 && Task.isCancelled {
+        return nil
+      }
+
+      let presentation = TransferRowPresentation.reusing(
+        previous: previousPresentations[torrent.id],
+        previousTorrent: previousTorrentsByID[torrent.id],
         torrent: torrent,
-        hitAndRunPolicy: hitAndRunPolicy
+        hitAndRunPolicy: hitAndRunPolicy,
+        previousHitAndRunPolicy: previousHitAndRunPolicy,
+        locale: localeID,
+        reusedPresentationCount: &reusedCount
       )
+      nextPresentations[torrent.id] = presentation
+
+      download = torrent.telemetry.download ? download.map { $0 &+ torrent.rateDownload } : nil
+      upload = torrent.telemetry.upload ? upload.map { $0 &+ torrent.rateUpload } : nil
+      if torrent.isActive {
+        counts[.active, default: 0] += 1
+      }
+      if torrent.status.isDownloadingGroup {
+        counts[.downloading, default: 0] += 1
+      }
+      if torrent.status.isSeedingGroup {
+        counts[.seeding, default: 0] += 1
+      }
+      if presentation.hitAndRunEvaluation.isProtected {
+        counts[.hitAndRun, default: 0] += 1
+      }
+      if torrent.telemetry.status && torrent.status.isPaused {
+        counts[.paused, default: 0] += 1
+      }
+      if presentation.hasError {
+        counts[.errors, default: 0] += 1
+      }
+
+      if shouldComputeVisibleRows {
+        let matchesFilter: Bool
+        switch activeFilter {
+        case .all:
+          matchesFilter = true
+        case .active:
+          matchesFilter = torrent.isActive
+        case .downloading:
+          matchesFilter = torrent.status.isDownloadingGroup
+        case .seeding:
+          matchesFilter = torrent.status.isSeedingGroup
+        case .hitAndRun:
+          matchesFilter = presentation.hitAndRunEvaluation.isProtected
+        case .paused:
+          matchesFilter = torrent.telemetry.status && torrent.status.isPaused
+        case .errors:
+          matchesFilter = presentation.hasError
+        }
+        if matchesFilter {
+          matched?.append(presentation)
+        }
+      }
     }
-    presentationsByID = nextPresentations
+
+    if Task.isCancelled {
+      return nil
+    }
+
+    let computedViewState: TransferListViewState?
+    if var sortedRows = matched {
+      sortedRows.sort { lhs, rhs in
+        if lhs.addedDate != rhs.addedDate {
+          return lhs.addedDate > rhs.addedDate
+        }
+        let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+        if nameOrder != .orderedSame {
+          return nameOrder == .orderedAscending
+        }
+        return lhs.id.rawValue < rhs.id.rawValue
+      }
+      if Task.isCancelled {
+        return nil
+      }
+      matched = sortedRows
+      if sortedRows.isEmpty, activeFilter == .errors, needsErrorTrackerInspection {
+        computedViewState = .loading
+      } else if torrents.isEmpty {
+        computedViewState = .empty
+      } else if sortedRows.isEmpty {
+        computedViewState = .noResults(totalCount: torrents.count)
+      } else {
+        computedViewState = .populated
+      }
+    } else {
+      computedViewState = nil
+    }
+
+    return PreparedFullSyncSnapshot(
+      torrents: torrents,
+      identityIndex: nextIdentityIndex,
+      presentationsByID: nextPresentations,
+      filterCounts: counts,
+      summedDownloadSpeed: download,
+      summedUploadSpeed: upload,
+      visibleRows: matched,
+      viewState: computedViewState,
+      localeID: localeID,
+      languageMode: languageMode,
+      localizationEpoch: localizationEpoch,
+      hitAndRunPolicy: hitAndRunPolicy,
+      activeFilter: activeFilter,
+      searchQuery: searchQuery,
+      needsErrorTrackerInspection: needsErrorTrackerInspection,
+      reusedPresentationCount: reusedCount
+    )
+  }
+
+  private func commitPreparedFullSync(
+    _ prepared: PreparedFullSyncSnapshot,
+    response: TorrentDeltaResponse,
+    didInspectAllErrors: Bool
+  ) {
+    torrents = prepared.torrents
+    identityIndex = prepared.identityIndex
+    presentationsByID = prepared.presentationsByID
+    presentationsLocaleID = prepared.localeID
+    presentationsHitAndRunPolicy = prepared.hitAndRunPolicy
+    lastFullSyncReusedPresentationCountForTesting = prepared.reusedPresentationCount
     invalidateSearchIndex()
     if didInspectAllErrors {
       needsErrorTrackerInspection = false
@@ -1117,7 +1715,38 @@ public final class RemoteTransferBrowser {
     hasCompletedInitialFullSync = true
     needsFullSync = needsErrorTrackerInspection
     lastInitialFailureMessage = nil
-    finalizeCommittedSync(didDataChange: true, response: response)
+
+    if let selectedID = selectedTorrentID, presentationsByID[selectedID] == nil {
+      selectedTorrentID = nil
+    }
+
+    summedDownloadSpeed = prepared.summedDownloadSpeed
+    summedUploadSpeed = prepared.summedUploadSpeed
+    filterCounts = prepared.filterCounts
+
+    let rates = response.rateAvailability
+    aggregateDownloadSpeed =
+      (rates.download ? response.sessionStats?.downloadSpeed : nil) ?? summedDownloadSpeed
+    aggregateUploadSpeed =
+      (rates.upload ? response.sessionStats?.uploadSpeed : nil) ?? summedUploadSpeed
+
+    backoffPolicy.recordSuccess()
+    let updatedAt = now()
+    lastUpdated = updatedAt
+    localizedFailure = nil
+    freshnessState = .fresh(lastUpdated: updatedAt)
+
+    if let preparedRows = prepared.visibleRows,
+      let preparedViewState = prepared.viewState,
+      activeFilter == prepared.activeFilter,
+      searchQuery == prepared.searchQuery,
+      needsErrorTrackerInspection == prepared.needsErrorTrackerInspection
+    {
+      visibleRows = preparedRows
+      viewState = preparedViewState
+    } else {
+      recomputeVisibleRows(didSnapshotOrPresentationChange: true)
+    }
   }
 
   private func commitDeltaMerge(
@@ -1671,7 +2300,7 @@ public final class RemoteTransferBrowser {
     inFlightPeriodicFetchTask = nil
   }
 
-  private static func emptyFilterCounts() -> [TorrentFilter: Int] {
+  private nonisolated static func emptyFilterCounts() -> [TorrentFilter: Int] {
     var counts: [TorrentFilter: Int] = [:]
     for filter in TorrentFilter.mobileCases {
       counts[filter] = 0
