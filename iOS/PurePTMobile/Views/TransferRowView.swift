@@ -48,19 +48,27 @@ struct TransferRowView: View {
           .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 44, alignment: .trailing)
       }
 
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 10) {
-          state
-          rates
-          Spacer(minLength: 4)
-          ratioAndETA
-        }
-        .fixedSize(horizontal: true, vertical: false)
-
+      if dynamicTypeSize.isAccessibilitySize {
         VStack(alignment: .leading, spacing: 4) {
           state
           adaptivePair { rates }
           adaptivePair { ratioAndETA }
+        }
+      } else {
+        // Keep metadata on two fixed rows so changing speeds, ratio, or ETA never flip the row
+        // height between one line and three lines during refresh ticks.
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 8) {
+            state
+              .lineLimit(1)
+            Spacer(minLength: 4)
+            ratioAndETA
+              .lineLimit(1)
+          }
+          HStack(spacing: 10) {
+            rates
+              .lineLimit(1)
+          }
         }
       }
 

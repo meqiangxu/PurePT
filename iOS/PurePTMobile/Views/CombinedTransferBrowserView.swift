@@ -139,11 +139,18 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
       let summary = coordinator.aggregateSummary
       MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
         HStack(spacing: 6) {
-          if coordinator.isRefreshing {
-            ProgressView()
-              .controlSize(.small)
-              .accessibilityLabel(L10n.string("Refreshing transfers"))
-          }
+          // Reserve the spinner's intrinsic slot so toggling refresh never shifts online counts.
+          ProgressView()
+            .controlSize(.small)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay {
+              if coordinator.isRefreshing {
+                ProgressView()
+                  .controlSize(.small)
+                  .accessibilityLabel(L10n.string("Refreshing transfers"))
+              }
+            }
           Label(
             L10n.format(
               "%lld/%lld online",
@@ -153,7 +160,7 @@ struct CombinedTransferBrowserView<ScopeMenu: View>: View {
             systemImage: summary.offlineServerCount > 0
               ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
           )
-          .font(.caption2.weight(.semibold))
+          .font(.caption2.monospacedDigit().weight(.semibold))
           .foregroundStyle(
             summary.offlineServerCount > 0
               ? MobileTheme.warningForeground.color(for: colorScheme)
@@ -813,16 +820,20 @@ private struct CombinedTransferRowView: View {
         Text(row.stateLabel)
           .font(.caption.weight(.medium))
           .foregroundStyle(row.isServerStale ? .secondary : statusColor)
+          .lineLimit(1)
         Text("↓ \(row.downloadRateText)")
           .font(.caption.monospacedDigit())
           .foregroundStyle(row.rateDownload > 0 && !row.isServerStale ? .primary : .secondary)
+          .lineLimit(1)
         Text("↑ \(row.uploadRateText)")
           .font(.caption.monospacedDigit())
           .foregroundStyle(row.rateUpload > 0 && !row.isServerStale ? .primary : .secondary)
+          .lineLimit(1)
         Spacer(minLength: 4)
         Text(row.sizeText)
           .font(.caption.monospacedDigit())
           .foregroundStyle(.secondary)
+          .lineLimit(1)
       }
 
       if row.hasError, let errorMessage = row.redactedErrorMessage {
