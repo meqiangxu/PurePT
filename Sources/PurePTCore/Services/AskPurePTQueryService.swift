@@ -906,6 +906,11 @@ public struct AskPurePTQueryService: Sendable {
       return trimmed.isEmpty ? nil : trimmed
     }
     let searchFilter = filter.search?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let needsCompleteTrackers =
+      normalizedStatus == .error
+      || filter.hasError != nil
+      || trackerFilter != nil
+      || !(searchFilter?.isEmpty ?? true)
 
     let now = nowProvider()
     let navRef = Self.navigationRef(for: .taskList, scope: scope)
@@ -960,8 +965,12 @@ public struct AskPurePTQueryService: Sendable {
               return try await automationService.reportTorrents(
                 using: resolvedBackend,
                 policy: policySnapshot.policy,
-                trackerProfiles: policySnapshot.profiles
+                trackerProfiles: policySnapshot.profiles,
+                requireCompleteTrackers: needsCompleteTrackers
               )
+            }
+            if needsCompleteTrackers {
+              return try await automationService.completeTrackerTorrents(using: resolvedBackend)
             }
             return try await resolvedBackend.getTorrents()
           }
@@ -978,7 +987,8 @@ public struct AskPurePTQueryService: Sendable {
               Self.hasIncompleteTrackerMetadata(
                 torrents: torrents,
                 policy: $0.policy,
-                trackerProfiles: $0.profiles
+                trackerProfiles: $0.profiles,
+                requireCompleteTrackers: needsCompleteTrackers
               )
             } ?? true
           let incompleteHitAndRunTelemetry =
@@ -1759,13 +1769,14 @@ public struct AskPurePTQueryService: Sendable {
   private static func hasIncompleteTrackerMetadata(
     torrents: [Torrent],
     policy: HitAndRunPolicy,
-    trackerProfiles: [TrackerProfile]
+    trackerProfiles: [TrackerProfile],
+    requireCompleteTrackers: Bool = false
   ) -> Bool {
     let hasApplicableOverrides =
       policy.isEnabled
       && (!policy.trackerOverrides.isEmpty
         || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil }))
-    guard hasApplicableOverrides else { return false }
+    guard hasApplicableOverrides || requireCompleteTrackers else { return false }
     return torrents.contains {
       !$0.telemetry.trackerStats
         || !$0.trackerStats.allSatisfy(DaemonSafetyOperations.hasTrackerHost)

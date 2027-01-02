@@ -1740,18 +1740,45 @@ public struct PurePTAutomationService: Sendable {
   internal func reportTorrents(
     using backend: any TorrentBackend,
     policy: HitAndRunPolicy,
-    trackerProfiles: [TrackerProfile]
+    trackerProfiles: [TrackerProfile],
+    requireCompleteTrackers: Bool = false
   ) async throws -> [Torrent] {
-    guard backend.engineKind == .qbittorrent, policy.isEnabled,
-      !policy.trackerOverrides.isEmpty
-        || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil })
-    else { return try await backend.getTorrents() }
-    if let qb = backend as? QBittorrentBackend {
-      return try await qb.ruleReportTorrents()
+    guard backend.engineKind == .qbittorrent else {
+      return try await backend.getTorrents()
     }
-    let torrents = try await backend.getTorrents()
+    let needsPolicyTrackers =
+      policy.isEnabled
+      && (!policy.trackerOverrides.isEmpty
+        || trackerProfiles.contains(where: { $0.linkedHitAndRunOverrideID != nil }))
+    guard needsPolicyTrackers || requireCompleteTrackers else {
+      return try await backend.getTorrents()
+    }
+    if needsPolicyTrackers {
+      if let qb = backend as? QBittorrentBackend {
+        return try await qb.ruleReportTorrents()
+      }
+      let torrents = try await backend.getTorrents()
+      return try await DaemonSafetyOperations.loadTargetsWithTrackers(
+        torrents, using: backend, includePaused: true
+      )
+    }
+    return try await completeTrackerTorrents(using: backend)
+  }
+
+  internal func completeTrackerTorrents(
+    using backend: any TorrentBackend
+  ) async throws -> [Torrent] {
+    guard backend.engineKind == .qbittorrent else {
+      return try await backend.getTorrents()
+    }
+    // The ordinary qB list probes only a subset of trackers. Read the inventory
+    // once and verify every tracker without fetching unrelated inspector fields.
+    if let qb = backend as? QBittorrentBackend {
+      return try await qb.mobileErrorTorrents()
+    }
+    let rows = try await backend.getTorrents()
     return try await DaemonSafetyOperations.loadTargetsWithTrackers(
-      torrents, using: backend, includePaused: true
+      rows, using: backend, includePaused: true
     )
   }
 
@@ -2113,17 +2140,10 @@ public struct PurePTAutomationService: Sendable {
   ) async throws -> ErrorDiagnosisBreakdown {
     let resolvedBackend = await backend(for: profile)
     let torrents = try await Self.withOptionalTimeout(timeout) {
-      guard requireCompleteTrackers, resolvedBackend.engineKind == .qbittorrent else {
+      guard requireCompleteTrackers else {
         return try await resolvedBackend.getTorrents()
       }
-      // The ordinary qB list probes only a subset of trackers. Read the inventory
-      // once and verify every tracker without fetching unrelated inspector fields.
-      if let qb = resolvedBackend as? QBittorrentBackend {
-        return try await qb.mobileErrorTorrents()
-      }
-      let rows = try await resolvedBackend.getTorrents()
-      return try await DaemonSafetyOperations.loadTargetsWithTrackers(
-        rows, using: resolvedBackend, includePaused: true)
+      return try await self.completeTrackerTorrents(using: resolvedBackend)
     }
     let observedAt = nowProvider()
 
