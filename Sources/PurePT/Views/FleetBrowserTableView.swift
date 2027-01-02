@@ -159,6 +159,10 @@ struct FleetBrowserTableView: View {
             profileID: profileID
           )
         },
+        consumePendingRatePatches: {
+          guard appState.fleetBrowserRateRevision != startRateRevision else { return [] }
+          return appState.consumeActiveFleetRatePatches()
+        },
         onCommitted: {
           if appState.fleetBrowserRateRevision == startRateRevision {
             appState.clearPendingFleetRateChanges()
@@ -183,7 +187,7 @@ struct FleetBrowserTableView: View {
     }
     .onChange(of: appState.fleetBrowserRateRevision) { _, _ in
       guard appState.isFleetOverviewActive, appState.fleetOverviewTab == .torrents else { return }
-      guard coordinator.lastDatasetKey != nil else { return }
+      guard coordinator.lastDatasetKey != nil || coordinator.isLoading else { return }
       coordinator.applyRatePatches(
         appState.consumeActiveFleetRatePatches(),
         filter: filter,
