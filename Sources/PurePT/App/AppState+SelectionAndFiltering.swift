@@ -149,6 +149,7 @@ extension AppState {
     _ = sidebarFilter
     _ = hitAndRunForecastFilterBucket
     _ = hitAndRunForecastFilterIDs
+    _ = askPurePTFilterState
     _ = searchQuery
     _ = sortOption
     _ = sortAscending
@@ -233,6 +234,12 @@ extension AppState {
     if let forecastIDs = hitAndRunForecastFilterIDs, !forecastIDs.contains(torrent.id) {
       return false
     }
+    if let askState = askPurePTFilterState,
+      askState.serverID == selectedProfileID,
+      !askState.torrentIDs.contains(torrent.id)
+    {
+      return false
+    }
     switch sidebarFilter {
     case .status(.hitAndRun):
       return hitAndRunEvaluation(for: torrent).isProtected
@@ -297,6 +304,7 @@ extension AppState {
     _ = sidebarFilter
     _ = hitAndRunForecastFilterBucket
     _ = hitAndRunForecastFilterIDs
+    _ = askPurePTFilterState
     _ = searchQuery
     _ = sortOption
     _ = sortAscending
@@ -313,6 +321,7 @@ extension AppState {
     _ = sidebarFilter
     _ = hitAndRunForecastFilterBucket
     _ = hitAndRunForecastFilterIDs
+    _ = askPurePTFilterState
     _ = searchQuery
     _ = sortOption
     _ = sortAscending
@@ -400,6 +409,7 @@ extension AppState {
       || isMoveDataSheetPresented
       || isDiskReclaimerPresented
       || isHitAndRunForecastPresented
+      || isAskPurePTSheetPresented
       || isCreateTorrentSheetPresented
       || isKeychainRecoverySheetPresented
       || isRSSManagerPresented
@@ -765,6 +775,7 @@ extension AppState {
     moveDataTargetIDs = []
     isDiskReclaimerPresented = false
     isHitAndRunForecastPresented = false
+    isAskPurePTSheetPresented = false
     isCreateTorrentSheetPresented = false
     isKeychainRecoverySheetPresented = false
     isRSSManagerPresented = false
@@ -851,6 +862,10 @@ extension AppState {
       isBatchTrackerReplaceSheetPresented = true
     case .batchHistory:
       openBatchHistorySheet()
+    case .trackerFailureGroups:
+      openTrackerFailureGroupsSheet()
+    case .hitAndRunForecast:
+      openHitAndRunForecastSheet()
     case .fleetBatchAction:
       if fleetBridge.activeFleetBatchPreview != nil || fleetBridge.activeFleetBatchResult != nil {
         fleetBridge.isFleetBatchSheetPresented = true

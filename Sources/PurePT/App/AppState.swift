@@ -413,6 +413,9 @@ final class AppState {
           hitAndRunForecastFilterBucket = nil
           hitAndRunForecastFilterIDs = nil
         }
+        if !isApplyingAskPurePTFilter {
+          askPurePTFilterState = nil
+        }
         pendingJumpTarget = nil
         isFleetOverviewActive = false
         invalidateFilteredTorrentsCache()
@@ -858,6 +861,35 @@ final class AppState {
   var hitAndRunForecastFilterBucket: HitAndRunForecastBucket?
   var hitAndRunForecastFilterIDs: Set<TorrentID>?
   @ObservationIgnored var isApplyingHitAndRunForecastFilter = false
+  var isAskPurePTSheetPresented = false
+  var askPurePTFilterState: AskPurePTFilterState?
+  var pendingAskPurePTNavigation: PendingAskPurePTNavigation?
+  @ObservationIgnored var isApplyingAskPurePTFilter = false
+  @ObservationIgnored private var askPurePTStorage: AskPurePTStore?
+  var askPurePT: AskPurePTStore {
+    if let existing = askPurePTStorage {
+      return existing
+    }
+    let created = AskPurePTStore(
+      userDefaults: userDefaults,
+      profileStore: profileStore,
+      authorizedProfilesProvider: { [weak self] in
+        self?.profiles ?? []
+      },
+      activeProfileIDProvider: { [weak self] in
+        self?.selectedProfileID ?? UUID()
+      },
+      nowProvider: nowProvider
+    )
+    askPurePTStorage = created
+    return created
+  }
+
+  /// Replaces the Ask PurePT store with a configured instance for isolated tests.
+  func configureAskPurePTForTesting(_ store: AskPurePTStore) {
+    askPurePTStorage = store
+    store.syncLiveAuthorization()
+  }
   var removalSafetyRevision: UInt64 {
     get { removalReclaimer.removalSafetyRevision }
     set { removalReclaimer.removalSafetyRevision = newValue }
