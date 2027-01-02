@@ -85,23 +85,127 @@ public enum MobileImportTempFileCleaner: Sendable {
   }
 }
 
+/// Precomputed non-padding file metadata prepared once per `.torrent` source.
+public struct MobileImportPayloadIndex: Equatable, Sendable {
+  /// Non-padding files in original metadata order.
+  public let payloadFiles: [TorrentParsedFile]
+  /// Valid file indices belonging to `payloadFiles`.
+  public let payloadIndices: Set<Int>
+  /// Non-negative byte length lookup keyed by payload file index.
+  public let fileLengthsByIndex: [Int: Int64]
+  /// Saturating sum of bytes across all payload files.
+  public let totalBytes: Int64
+  /// Number of BEP 47 padding files excluded from `payloadFiles`.
+  public let paddingExcludedCount: Int
+
+  /// Builds a payload index from parsed torrent files in a single pass.
+  public init(files: [TorrentParsedFile]) {
+    var payload: [TorrentParsedFile] = []
+    var indices = Set<Int>()
+    var lengths: [Int: Int64] = [:]
+    var total: Int64 = 0
+    var paddingCount = 0
+    payload.reserveCapacity(files.count)
+    indices.reserveCapacity(files.count)
+    lengths.reserveCapacity(files.count)
+    for file in files {
+      if file.isPadding {
+        paddingCount += 1
+        continue
+      }
+      let length = max(0, file.length)
+      payload.append(file)
+      indices.insert(file.index)
+      lengths[file.index] = length
+      total = total.saturatingAdding(length)
+    }
+    self.payloadFiles = payload
+    self.payloadIndices = indices
+    self.fileLengthsByIndex = lengths
+    self.totalBytes = total
+    self.paddingExcludedCount = paddingCount
+  }
+
+  /// Computes selected payload file count and saturating byte total for `selection`.
+  public func totals(for selection: MobileImportFileSelection) -> (count: Int, bytes: Int64) {
+    if selection.baseWanted.isEmpty && selection.toggledIndices.isEmpty {
+      return (0, 0)
+    }
+    var count = 0
+    var bytes: Int64 = 0
+    if selection.toggledIndices.isEmpty {
+      for index in selection.baseWanted {
+        guard let length = fileLengthsByIndex[index] else { continue }
+        count += 1
+        bytes = bytes.saturatingAdding(length)
+      }
+      return (count, bytes)
+    }
+    for index in selection.baseWanted where !selection.toggledIndices.contains(index) {
+      guard let length = fileLengthsByIndex[index] else { continue }
+      count += 1
+      bytes = bytes.saturatingAdding(length)
+    }
+    for index in selection.toggledIndices where !selection.baseWanted.contains(index) {
+      guard let length = fileLengthsByIndex[index] else { continue }
+      count += 1
+      bytes = bytes.saturatingAdding(length)
+    }
+    return (count, bytes)
+  }
+}
+
 /// Per-file wanted state and download priority selection for a `.torrent` import.
 public struct MobileImportFileSelection: Equatable, Sendable {
-  /// Indices of files currently selected for download.
-  public private(set) var wantedIndices: Set<Int>
+  fileprivate var baseWanted: Set<Int>
+  fileprivate var toggledIndices: Set<Int>
   /// Explicit priorities assigned per file index (omitted entries default to `.normal`).
   public private(set) var priorities: [Int: TorrentFilePriority]
 
+  /// Indices of files currently selected for download.
+  public var wantedIndices: Set<Int> {
+    if toggledIndices.isEmpty {
+      return baseWanted
+    }
+    return baseWanted.symmetricDifference(toggledIndices)
+  }
+
   /// Creates a selection with all non-padding files wanted at `.normal` priority.
   public init(files: [TorrentParsedFile]) {
-    self.wantedIndices = Set(files.filter { !$0.isPadding }.map(\.index))
+    self.baseWanted = Set(files.filter { !$0.isPadding }.map(\.index))
+    self.toggledIndices = []
     self.priorities = [:]
   }
 
   /// Creates an explicit selection state.
   public init(wantedIndices: Set<Int>, priorities: [Int: TorrentFilePriority] = [:]) {
-    self.wantedIndices = wantedIndices
+    self.baseWanted = wantedIndices
+    self.toggledIndices = []
     self.priorities = priorities
+  }
+
+  fileprivate init(
+    baseWanted: Set<Int>,
+    toggledIndices: Set<Int>,
+    priorities: [Int: TorrentFilePriority]
+  ) {
+    self.baseWanted = baseWanted
+    self.toggledIndices = toggledIndices
+    self.priorities = priorities
+  }
+
+  /// Compares two selections by their logical wanted set and explicit priorities.
+  public static func == (lhs: MobileImportFileSelection, rhs: MobileImportFileSelection) -> Bool {
+    if lhs.priorities != rhs.priorities {
+      return false
+    }
+    if lhs.toggledIndices.isEmpty && rhs.toggledIndices.isEmpty {
+      return lhs.baseWanted == rhs.baseWanted
+    }
+    if lhs.baseWanted == rhs.baseWanted {
+      return lhs.toggledIndices == rhs.toggledIndices
+    }
+    return lhs.wantedIndices == rhs.wantedIndices
   }
 
   /// Empty selection state used when file metadata is unavailable (such as magnets).
@@ -109,35 +213,41 @@ public struct MobileImportFileSelection: Equatable, Sendable {
 
   /// Returns whether the file at `index` is selected for download.
   public func isWanted(_ index: Int) -> Bool {
-    wantedIndices.contains(index)
+    baseWanted.contains(index) != toggledIndices.contains(index)
   }
 
-  /// Updates whether the file at `index` is wanted.
+  /// Updates whether the file at `index` is wanted in O(1) without copying `baseWanted`.
   public mutating func setWanted(_ wanted: Bool, for index: Int) {
-    if wanted {
-      wantedIndices.insert(index)
+    if wanted == baseWanted.contains(index) {
+      toggledIndices.remove(index)
     } else {
-      wantedIndices.remove(index)
+      toggledIndices.insert(index)
     }
   }
 
   /// Updates whether all supplied file indices are wanted.
   public mutating func setWanted(_ wanted: Bool, for indices: some Sequence<Int>) {
-    if wanted {
-      for index in indices { wantedIndices.insert(index) }
-    } else {
-      for index in indices { wantedIndices.remove(index) }
+    for index in indices {
+      setWanted(wanted, for: index)
     }
   }
 
   /// Selects all non-padding files in `files`.
   public mutating func selectAll(files: [TorrentParsedFile]) {
-    wantedIndices = Set(files.filter { !$0.isPadding }.map(\.index))
+    baseWanted = Set(files.filter { !$0.isPadding }.map(\.index))
+    toggledIndices = []
+  }
+
+  /// Selects all precomputed payload file indices without rescanning file metadata.
+  public mutating func selectAll(payloadIndices: Set<Int>) {
+    baseWanted = payloadIndices
+    toggledIndices = []
   }
 
   /// Deselects every file.
   public mutating func deselectAll() {
-    wantedIndices.removeAll()
+    baseWanted = []
+    toggledIndices = []
   }
 
   /// Returns the priority for `index`, defaulting to `.normal`.
@@ -157,14 +267,14 @@ public struct MobileImportFileSelection: Equatable, Sendable {
   /// Sorted file indices excluded from download across `allFiles`.
   public func unwantedIndices(allFiles: [TorrentParsedFile]) -> [Int] {
     allFiles.compactMap { file in
-      wantedIndices.contains(file.index) ? nil : file.index
+      isWanted(file.index) ? nil : file.index
     }.sorted()
   }
 
   /// Wanted non-padding file indices grouped by non-default priority (`.high`, `.low`).
   public func nonDefaultPriorities(allFiles: [TorrentParsedFile]) -> [TorrentFilePriority: [Int]] {
     var grouped: [TorrentFilePriority: [Int]] = [:]
-    for file in allFiles where !file.isPadding && wantedIndices.contains(file.index) {
+    for file in allFiles where !file.isPadding && isWanted(file.index) {
       let level = priority(for: file.index)
       if level != .normal {
         grouped[level, default: []].append(file.index)
@@ -178,25 +288,25 @@ public struct MobileImportFileSelection: Equatable, Sendable {
 
   /// True when at least one non-padding file is selected.
   public func hasSelectedPayloadFile(allFiles: [TorrentParsedFile]) -> Bool {
-    allFiles.contains { !$0.isPadding && wantedIndices.contains($0.index) }
+    allFiles.contains { !$0.isPadding && isWanted($0.index) }
   }
 
   /// True when at least one non-padding file is deselected.
   public func isPartialSelection(allFiles: [TorrentParsedFile]) -> Bool {
-    allFiles.contains { !$0.isPadding && !wantedIndices.contains($0.index) }
+    allFiles.contains { !$0.isPadding && !isWanted($0.index) }
   }
 
   /// Number of selected non-padding files.
   public func selectedFileCount(allFiles: [TorrentParsedFile]) -> Int {
     allFiles.reduce(0) { count, file in
-      count + (!file.isPadding && wantedIndices.contains(file.index) ? 1 : 0)
+      count + (!file.isPadding && isWanted(file.index) ? 1 : 0)
     }
   }
 
   /// Saturating sum of bytes for selected non-padding files.
   public func selectedBytes(allFiles: [TorrentParsedFile]) -> Int64 {
     allFiles.reduce(0) { total, file in
-      guard !file.isPadding && wantedIndices.contains(file.index) else { return total }
+      guard !file.isPadding && isWanted(file.index) else { return total }
       return total.saturatingAdding(max(0, file.length))
     }
   }
@@ -207,15 +317,29 @@ public struct MobileImportFileSelection: Equatable, Sendable {
     supportedPriorities: [TorrentFilePriority]
   ) -> MobileImportFileSelection {
     let payloadIndices = Set(files.filter { !$0.isPadding }.map(\.index))
-    let supported = Set(supportedPriorities)
-    let filteredWanted = wantedIndices.intersection(payloadIndices)
+    return compatible(
+      with: payloadIndices,
+      supportedPriorities: Set(supportedPriorities)
+    )
+  }
+
+  /// Returns a selection filtered to precomputed payload indices and target-supported priorities.
+  public func compatible(
+    with payloadIndices: Set<Int>,
+    supportedPriorities: Set<TorrentFilePriority>
+  ) -> MobileImportFileSelection {
+    let filteredBase = baseWanted.intersection(payloadIndices)
+    let filteredToggled = toggledIndices.filter { payloadIndices.contains($0) }
     var filteredPriorities: [Int: TorrentFilePriority] = [:]
     for (index, priority) in priorities
-    where payloadIndices.contains(index) && priority != .normal && supported.contains(priority) {
+    where payloadIndices.contains(index) && priority != .normal
+      && supportedPriorities.contains(priority)
+    {
       filteredPriorities[index] = priority
     }
     return MobileImportFileSelection(
-      wantedIndices: filteredWanted,
+      baseWanted: filteredBase,
+      toggledIndices: filteredToggled,
       priorities: filteredPriorities
     )
   }
@@ -341,6 +465,8 @@ public struct MobileImportPreparedSource: Equatable, Sendable {
   public let magnetPendingMetadataNotice: String?
   /// Number of BEP 47 padding files excluded by default from selection.
   public let paddingExcludedCount: Int
+  /// Precomputed non-padding file metadata prepared once per `.torrent` source.
+  public let payloadIndex: MobileImportPayloadIndex?
 
   var hybridInfoHashV2: String? {
     metadata?.hybridInfoHashV2
@@ -371,7 +497,8 @@ public struct MobileImportPreparedSource: Equatable, Sendable {
     supportsFileSelection: Bool,
     supportsFilePriorities: Bool,
     magnetPendingMetadataNotice: String?,
-    paddingExcludedCount: Int
+    paddingExcludedCount: Int,
+    payloadIndex: MobileImportPayloadIndex? = nil
   ) {
     self.source = source
     self.metadata = metadata
@@ -383,6 +510,9 @@ public struct MobileImportPreparedSource: Equatable, Sendable {
     self.supportsFilePriorities = supportsFilePriorities
     self.magnetPendingMetadataNotice = magnetPendingMetadataNotice
     self.paddingExcludedCount = paddingExcludedCount
+    self.payloadIndex =
+      payloadIndex
+      ?? (supportsFileSelection ? metadata.map { MobileImportPayloadIndex(files: $0.files) } : nil)
   }
 
   /// Returns a copy with `displayName` re-redacted for `secrets` without re-parsing metadata.
@@ -411,7 +541,8 @@ public struct MobileImportPreparedSource: Equatable, Sendable {
       supportsFileSelection: supportsFileSelection,
       supportsFilePriorities: supportsFilePriorities,
       magnetPendingMetadataNotice: magnetPendingMetadataNotice,
-      paddingExcludedCount: paddingExcludedCount
+      paddingExcludedCount: paddingExcludedCount,
+      payloadIndex: payloadIndex
     )
   }
 }
@@ -432,8 +563,17 @@ public struct MobileImportPreview: Equatable, Sendable {
   public let startImmediately: Bool
   /// Per-file wanted state and priority selection (for `.torrent` imports).
   public let fileSelection: MobileImportFileSelection
+  /// Cached number of selected non-padding files.
+  public let selectedFileCount: Int
+  /// Cached saturating sum of bytes for selected non-padding files.
+  public let selectedBytes: Int64
   /// File download priorities supported by the target backend engine.
   public let supportedFilePriorities: [TorrentFilePriority]
+
+  /// True when at least one non-padding file is selected.
+  public var hasSelectedPayloadFile: Bool {
+    selectedFileCount > 0
+  }
   /// Explanation of backend or source capability limitations, if any.
   public let capabilitiesNotice: String?
   /// Automatic rule preview evaluating categories, labels, and presets for this import.
@@ -462,6 +602,8 @@ public struct MobileImportPreview: Equatable, Sendable {
     existingTaskMatch: ExistingTorrentMatch?,
     startImmediately: Bool,
     fileSelection: MobileImportFileSelection,
+    selectedFileCount: Int? = nil,
+    selectedBytes: Int64? = nil,
     supportedFilePriorities: [TorrentFilePriority] = TorrentFilePriority.allCases,
     capabilitiesNotice: String?,
     autoClassification: MobileAutoCategoryPreview = .none,
@@ -480,6 +622,20 @@ public struct MobileImportPreview: Equatable, Sendable {
     self.existingTaskMatch = existingTaskMatch
     self.startImmediately = startImmediately
     self.fileSelection = fileSelection
+    if let selectedFileCount, let selectedBytes {
+      self.selectedFileCount = selectedFileCount
+      self.selectedBytes = selectedBytes
+    } else if let payloadIndex = prepared.payloadIndex {
+      let totals = payloadIndex.totals(for: fileSelection)
+      self.selectedFileCount = totals.count
+      self.selectedBytes = totals.bytes
+    } else if let files = prepared.metadata?.files {
+      self.selectedFileCount = fileSelection.selectedFileCount(allFiles: files)
+      self.selectedBytes = fileSelection.selectedBytes(allFiles: files)
+    } else {
+      self.selectedFileCount = 0
+      self.selectedBytes = 0
+    }
     self.supportedFilePriorities = supportedFilePriorities
     self.capabilitiesNotice = capabilitiesNotice
     self.autoClassification = autoClassification
@@ -513,6 +669,8 @@ public struct MobileImportPreview: Equatable, Sendable {
       existingTaskMatch: existingTaskMatch,
       startImmediately: startImmediately,
       fileSelection: fileSelection,
+      selectedFileCount: selectedFileCount,
+      selectedBytes: selectedBytes,
       supportedFilePriorities: supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
@@ -536,6 +694,8 @@ public struct MobileImportPreview: Equatable, Sendable {
       existingTaskMatch: existingTaskMatch,
       startImmediately: start,
       fileSelection: fileSelection,
+      selectedFileCount: selectedFileCount,
+      selectedBytes: selectedBytes,
       supportedFilePriorities: supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
@@ -548,7 +708,7 @@ public struct MobileImportPreview: Equatable, Sendable {
     )
   }
 
-  /// Returns a copy with an updated file selection and priority map.
+  /// Returns a copy with an updated file selection and recomputed totals.
   public func withFileSelection(_ selection: MobileImportFileSelection) -> MobileImportPreview {
     MobileImportPreview(
       binding: binding,
@@ -559,6 +719,35 @@ public struct MobileImportPreview: Equatable, Sendable {
       existingTaskMatch: existingTaskMatch,
       startImmediately: startImmediately,
       fileSelection: selection,
+      supportedFilePriorities: supportedFilePriorities,
+      capabilitiesNotice: capabilitiesNotice,
+      autoClassification: autoClassification,
+      selectedCategory: selectedCategory,
+      selectedLabels: selectedLabels,
+      isCategoryOverridden: isCategoryOverridden,
+      isLabelsOverridden: isLabelsOverridden,
+      isDestinationOverridden: isDestinationOverridden,
+      isDestinationExplicitOrPreset: isDestinationExplicitOrPreset
+    )
+  }
+
+  /// Returns a copy with an updated file selection and precomputed cached totals.
+  public func withFileSelection(
+    _ selection: MobileImportFileSelection,
+    selectedFileCount: Int,
+    selectedBytes: Int64
+  ) -> MobileImportPreview {
+    MobileImportPreview(
+      binding: binding,
+      prepared: prepared,
+      safetyReport: safetyReport,
+      destinationDir: destinationDir,
+      directorySuggestions: directorySuggestions,
+      existingTaskMatch: existingTaskMatch,
+      startImmediately: startImmediately,
+      fileSelection: selection,
+      selectedFileCount: selectedFileCount,
+      selectedBytes: selectedBytes,
       supportedFilePriorities: supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
@@ -584,6 +773,8 @@ public struct MobileImportPreview: Equatable, Sendable {
       existingTaskMatch: existingTaskMatch,
       startImmediately: startImmediately,
       fileSelection: fileSelection,
+      selectedFileCount: selectedFileCount,
+      selectedBytes: selectedBytes,
       supportedFilePriorities: supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
@@ -607,6 +798,8 @@ public struct MobileImportPreview: Equatable, Sendable {
       existingTaskMatch: existingTaskMatch,
       startImmediately: startImmediately,
       fileSelection: fileSelection,
+      selectedFileCount: selectedFileCount,
+      selectedBytes: selectedBytes,
       supportedFilePriorities: supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
@@ -881,10 +1074,23 @@ public enum MobileTorrentImporter: Sendable {
     )
     let existingMatch = matchedTorrent.map { existingMatchSummary($0, secrets: secrets) }
     let fileSelection: MobileImportFileSelection
-    if let metadata = prepared.metadata, prepared.supportsFileSelection {
+    let initialSelectedCount: Int
+    let initialSelectedBytes: Int64
+    if let payloadIndex = prepared.payloadIndex, prepared.supportsFileSelection {
+      fileSelection = MobileImportFileSelection(
+        wantedIndices: payloadIndex.payloadIndices,
+        priorities: [:]
+      )
+      initialSelectedCount = payloadIndex.payloadFiles.count
+      initialSelectedBytes = payloadIndex.totalBytes
+    } else if let metadata = prepared.metadata, prepared.supportsFileSelection {
       fileSelection = MobileImportFileSelection(files: metadata.files)
+      initialSelectedCount = fileSelection.selectedFileCount(allFiles: metadata.files)
+      initialSelectedBytes = fileSelection.selectedBytes(allFiles: metadata.files)
     } else {
       fileSelection = .empty
+      initialSelectedCount = 0
+      initialSelectedBytes = 0
     }
 
     let autoClassification: MobileAutoCategoryPreview
@@ -954,6 +1160,8 @@ public enum MobileTorrentImporter: Sendable {
       existingTaskMatch: existingMatch,
       startImmediately: startImmediately,
       fileSelection: fileSelection,
+      selectedFileCount: initialSelectedCount,
+      selectedBytes: initialSelectedBytes,
       supportedFilePriorities: backend.capabilities.supportedFilePriorities,
       capabilitiesNotice: capabilitiesNotice,
       autoClassification: autoClassification,
@@ -1578,7 +1786,9 @@ public enum MobileTorrentImporter: Sendable {
     try validatePreparedTorrentMetadata(metadata)
     let safeTitle = SafetyRedactor.sharedTitle(metadata.name, secrets: secrets)
     let hasFiles = metadata.hasKnownFileLayout && !metadata.files.isEmpty
-    let paddingCount = metadata.files.filter(\.isPadding).count
+    let payloadIndex = hasFiles ? MobileImportPayloadIndex(files: metadata.files) : nil
+    let paddingCount =
+      payloadIndex?.paddingExcludedCount ?? metadata.files.filter(\.isPadding).count
     return MobileImportPreparedSource(
       source: .torrentFile(metadata),
       metadata: metadata,
@@ -1589,7 +1799,8 @@ public enum MobileTorrentImporter: Sendable {
       supportsFileSelection: hasFiles,
       supportsFilePriorities: hasFiles,
       magnetPendingMetadataNotice: nil,
-      paddingExcludedCount: paddingCount
+      paddingExcludedCount: paddingCount,
+      payloadIndex: payloadIndex
     )
   }
 
@@ -1725,6 +1936,9 @@ public final class MobileTorrentImportCoordinator {
     /// Validation or submission failed with a redacted user-facing error.
     case failed(MobileImportValidationError)
   }
+
+  /// Monotonic revision incremented when a preview's file selection is initialized or updated.
+  public private(set) var fileSelectionRevision: UInt64 = 0
 
   /// Current import state.
   public private(set) var state: State = .idle
@@ -1881,12 +2095,12 @@ public final class MobileTorrentImportCoordinator {
       var adjustedPreview = preview
       if let fileSelection,
         adjustedPreview.prepared.supportsFileSelection,
-        let metadata = adjustedPreview.prepared.metadata
+        let payloadIndex = adjustedPreview.prepared.payloadIndex
       {
         adjustedPreview = adjustedPreview.withFileSelection(
           fileSelection.compatible(
-            with: metadata.files,
-            supportedPriorities: adjustedPreview.supportedFilePriorities
+            with: payloadIndex.payloadIndices,
+            supportedPriorities: Set(adjustedPreview.supportedFilePriorities)
           )
         )
       }
@@ -1896,6 +2110,7 @@ public final class MobileTorrentImportCoordinator {
       {
         adjustedPreview = adjustedPreview.withStartImmediately(false)
       }
+      fileSelectionRevision &+= 1
       state = .preview(adjustedPreview)
     } catch let error as MobileImportValidationError {
       guard currentGen == generation else { return }
@@ -1947,7 +2162,26 @@ public final class MobileTorrentImportCoordinator {
   public func updateFileSelection(_ selection: MobileImportFileSelection) {
     guard case .preview(let preview) = state else { return }
     lastError = nil
+    fileSelectionRevision &+= 1
     state = .preview(preview.withFileSelection(selection))
+  }
+
+  /// Updates the file selection and precomputed cached totals on the active preview.
+  public func updateFileSelection(
+    _ selection: MobileImportFileSelection,
+    selectedFileCount: Int,
+    selectedBytes: Int64
+  ) {
+    guard case .preview(let preview) = state else { return }
+    lastError = nil
+    fileSelectionRevision &+= 1
+    state = .preview(
+      preview.withFileSelection(
+        selection,
+        selectedFileCount: selectedFileCount,
+        selectedBytes: selectedBytes
+      )
+    )
   }
 
   /// Overrides the category choice on the active preview before submitting.

@@ -17,7 +17,7 @@ struct MobileShellView: View {
   @State private var removalActiveID: UUID?
   @State private var removalTarget: SavedServerState?
   @State private var inspectorOwner: MobileShellModel.InspectorOwner
-  @State private var isDetailOnlyVisible = false
+  @State private var isDetailOnlyVisible: Bool?
 
   let model: MobileShellModel
 
@@ -343,26 +343,43 @@ struct MobileShellView: View {
 
   @ViewBuilder
   private var splitTaskDetailPlaceholder: some View {
-    let showRevealAction = navigation.shouldOfferShowTransfersAction || isDetailOnlyVisible
+    let detailOnly = isDetailOnlyVisible == true
+    let showRevealAction = navigation.shouldOfferShowTransfersAction || detailOnly
+    let showSetupPrompt = navigation.shouldShowDetailSetupPrompt(
+      isDetailOnlyVisible: isDetailOnlyVisible
+    )
     Group {
       switch MobileDetailPlaceholderState.resolve(
         hasSavedServers: !model.savedServers.isEmpty,
         configurationError: detailConfigurationError
       ) {
       case .noServer:
-        ContentUnavailableView {
-          Label(L10n.string("No Server Configured"), systemImage: "server.rack")
-        } description: {
-          Text(
-            L10n.string(
-              "Add a Transmission or qBittorrent server to browse and filter remote transfers."
+        if showSetupPrompt {
+          ContentUnavailableView {
+            Label(L10n.string("No Server Configured"), systemImage: "server.rack")
+          } description: {
+            Text(
+              L10n.string(
+                "Add a Transmission or qBittorrent server to browse and filter remote transfers."
+              )
+            )
+          } actions: {
+            Button(L10n.string("Add Server")) {
+              handleAddServerTap()
+            }
+            .mobilePrimaryProminentButton()
+          }
+          .background(
+            MobileSetupPromptProbeView(
+              heading: L10n.string("No Server Configured"),
+              actionTitle: L10n.string("Add Server")
             )
           )
-        } actions: {
-          Button(L10n.string("Add Server")) {
-            handleAddServerTap()
-          }
-          .mobilePrimaryProminentButton()
+        } else {
+          // Transfer column already renders the setup prompt; keep the detail pane clear so
+          // portrait overlay and side-by-side iPad layouts do not show a clipped duplicate.
+          Color.clear
+            .accessibilityHidden(true)
         }
 
       case .serverAttention(let message):
@@ -392,7 +409,7 @@ struct MobileShellView: View {
         } actions: {
           if showRevealAction {
             Button(L10n.string("Show Transfers")) {
-              navigation.showTransferList(isContentActuallyHidden: isDetailOnlyVisible)
+              navigation.showTransferList(isContentActuallyHidden: detailOnly)
             }
             .mobilePrimaryProminentButton()
           }
@@ -400,12 +417,20 @@ struct MobileShellView: View {
       }
     }
     .background(
-      SplitViewDisplayModeObserver { isDetailOnly in
+      SplitViewDisplayModeObserver(
+        observationKey: navigation.columnVisibility
+      ) { isDetailOnly in
         if isDetailOnlyVisible != isDetailOnly {
           isDetailOnlyVisible = isDetailOnly
         }
       }
     )
+    .onChange(of: navigation.columnVisibility) { _, _ in
+      isDetailOnlyVisible = nil
+    }
+    .onDisappear {
+      isDetailOnlyVisible = nil
+    }
     .navigationTitle(L10n.string("Task Details"))
     .navigationBarTitleDisplayMode(.inline)
   }
@@ -1195,36 +1220,49 @@ struct MobileShellView: View {
 /// Observes the enclosing `UISplitViewController` display mode so the detail placeholder can
 /// offer a reveal action whenever the system hides the other columns.
 private struct SplitViewDisplayModeObserver: UIViewControllerRepresentable {
+  let observationKey: NavigationSplitViewVisibility
   let onDetailOnlyChange: @MainActor (Bool) -> Void
 
   func makeUIViewController(context: Context) -> ObserverController {
     let controller = ObserverController()
+    controller.observationKey = observationKey
     controller.onDetailOnlyChange = onDetailOnlyChange
     return controller
   }
 
   func updateUIViewController(_ uiViewController: ObserverController, context: Context) {
     uiViewController.onDetailOnlyChange = onDetailOnlyChange
+    if uiViewController.observationKey != observationKey {
+      uiViewController.observationKey = observationKey
+      uiViewController.resetLastReported()
+    }
     uiViewController.reportCurrentMode()
   }
 
   final class ObserverController: UIViewController {
+    var observationKey: NavigationSplitViewVisibility = .automatic
     var onDetailOnlyChange: (@MainActor (Bool) -> Void)?
     private var lastReported: Bool?
 
     override func didMove(toParent parent: UIViewController?) {
       super.didMove(toParent: parent)
+      resetLastReported()
       reportCurrentMode()
     }
 
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
+      resetLastReported()
       reportCurrentMode()
     }
 
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
       reportCurrentMode()
+    }
+
+    func resetLastReported() {
+      lastReported = nil
     }
 
     func reportCurrentMode() {
@@ -1237,5 +1275,37 @@ private struct SplitViewDisplayModeObserver: UIViewControllerRepresentable {
         callback?(isDetailOnly)
       }
     }
+  }
+}
+
+final class MobileSetupPromptProbeUIView: UIView {
+  var heading: String
+  var actionTitle: String
+
+  init(heading: String, actionTitle: String) {
+    self.heading = heading
+    self.actionTitle = actionTitle
+    super.init(frame: .zero)
+    isUserInteractionEnabled = false
+    accessibilityElementsHidden = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+}
+
+struct MobileSetupPromptProbeView: UIViewRepresentable {
+  let heading: String
+  let actionTitle: String
+
+  func makeUIView(context: Context) -> MobileSetupPromptProbeUIView {
+    MobileSetupPromptProbeUIView(heading: heading, actionTitle: actionTitle)
+  }
+
+  func updateUIView(_ uiView: MobileSetupPromptProbeUIView, context: Context) {
+    uiView.heading = heading
+    uiView.actionTitle = actionTitle
   }
 }

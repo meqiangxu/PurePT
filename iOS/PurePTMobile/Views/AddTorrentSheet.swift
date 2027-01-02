@@ -623,9 +623,9 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
     metadata: TorrentFileMetadata,
     preview: MobileImportPreview
   ) -> some View {
-    let payloadFiles = metadata.files.filter { !$0.isPadding }
-    let selectedCount = preview.fileSelection.selectedFileCount(allFiles: metadata.files)
-    let selectedBytes = preview.fileSelection.selectedBytes(allFiles: metadata.files)
+    let payloadFiles = preview.prepared.payloadIndex?.payloadFiles ?? []
+    let selectedCount = preview.selectedFileCount
+    let selectedBytes = preview.selectedBytes
 
     return Section {
       MobileAdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
@@ -826,8 +826,8 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
   }
 
   private func canSubmit(_ preview: MobileImportPreview) -> Bool {
-    if let metadata = preview.prepared.metadata, preview.prepared.supportsFileSelection {
-      return preview.fileSelection.hasSelectedPayloadFile(allFiles: metadata.files)
+    if preview.prepared.metadata != nil, preview.prepared.supportsFileSelection {
+      return preview.hasSelectedPayloadFile
     }
     return true
   }
