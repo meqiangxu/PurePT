@@ -785,8 +785,8 @@ public struct HitAndRunPolicy: Codable, Equatable, Hashable, Sendable {
     return firstResult ?? evaluate(for: torrent)
   }
 
-  /// Returns active rules that apply to `torrent` using the same precedence as `evaluate`.
-  func applicableRules(
+  /// Returns active rules that apply to the torrent using evaluate precedence.
+  public func applicableRules(
     for torrent: Torrent,
     trackerProfiles: [TrackerProfile]
   ) -> [HitAndRunRule] {

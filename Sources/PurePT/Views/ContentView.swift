@@ -187,6 +187,20 @@ struct ContentView: View {
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
     .sheet(
+      isPresented: $state.isTrackerFailureGroupsSheetPresented,
+      onDismiss: {
+        Task { @MainActor in
+          appState.handleModalSheetDismissed()
+        }
+      }
+    ) {
+      TrackerFailureGroupsSheet()
+        .environment(appState)
+        .environment(\.locale, appState.languageMode.effectiveLocale)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .interactiveDismissDisabled(appState.isTrackerCleanupRunning)
+    }
+    .sheet(
       isPresented: $state.isCreateTorrentSheetPresented,
       onDismiss: {
         Task { @MainActor in
@@ -1016,6 +1030,16 @@ private struct MainWindowToolbar: ToolbarContent {
       .help("Seeding Statistics (⌘⇧S)")
 
       DiskReclaimerToolbarButton()
+
+      Button {
+        appState.openTrackerFailureGroupsSheet()
+      } label: {
+        Label(
+          L10n.string("Grouped Tracker Failures"),
+          systemImage: "antenna.radiowaves.left.and.right.slash"
+        )
+      }
+      .help(L10n.string("Grouped Tracker Failures"))
 
       Button {
         appState.openHitAndRunForecastSheet()
