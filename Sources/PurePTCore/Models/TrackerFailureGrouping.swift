@@ -413,6 +413,83 @@ public struct TrackerFailureTracker: Sendable {
     activeGroupKeys.removeAll()
   }
 
+  /// Returns true when two torrent snapshots contribute identical tracker-failure evidence.
+  public static func evidenceMatches(_ lhs: Torrent, _ rhs: Torrent) -> Bool {
+    guard lhs.id == rhs.id,
+      lhs.name == rhs.name,
+      lhs.error == rhs.error,
+      lhs.errorString == rhs.errorString,
+      lhs.primaryTrackerHost == rhs.primaryTrackerHost,
+      lhs.trackerStats.count == rhs.trackerStats.count
+    else {
+      return false
+    }
+    for (left, right) in zip(lhs.trackerStats, rhs.trackerStats) {
+      let bothHealthy =
+        left.hasAnnounced && left.lastAnnounceSucceeded
+        && right.hasAnnounced && right.lastAnnounceSucceeded
+      guard left.hasAnnounced == right.hasAnnounced,
+        left.lastAnnounceSucceeded == right.lastAnnounceSucceeded,
+        bothHealthy || left.lastAnnounceTime == right.lastAnnounceTime,
+        left.lastAnnounceResult == right.lastAnnounceResult,
+        left.host == right.host,
+        left.announce == right.announce
+      else {
+        return false
+      }
+    }
+    return true
+  }
+
+  /// Updates the last-success timestamp for a single healthy tracker stat.
+  public mutating func recordHealthyAnnounce(
+    serverID: UUID,
+    torrentID: TorrentID,
+    primaryTrackerHost: String?,
+    stat: TrackerStat,
+    observedAt: Date
+  ) {
+    guard stat.hasAnnounced && stat.lastAnnounceSucceeded else { return }
+    let host = normalizedSite(stat.displayHost, fallback: primaryTrackerHost)
+    let successKey = SiteSuccessKey(
+      serverID: serverID,
+      torrentID: torrentID,
+      site: host
+    )
+    let announceDate =
+      stat.lastAnnounceTime > 0
+      ? Date(timeIntervalSince1970: stat.lastAnnounceTime)
+      : observedAt
+    if let existing = lastSuccessBySite[successKey] {
+      if announceDate > existing {
+        lastSuccessBySite[successKey] = announceDate
+      }
+    } else {
+      lastSuccessBySite[successKey] = announceDate
+    }
+  }
+
+  /// Updates last-success timestamps for one torrent's healthy trackers without rebuilding groups.
+  public mutating func recordHealthyAnnounces(
+    serverID: UUID,
+    torrent: Torrent,
+    observedAt: Date,
+    onlyMissingAnnounceTime: Bool = false
+  ) {
+    for stat in torrent.trackerStats where stat.hasAnnounced && stat.lastAnnounceSucceeded {
+      if onlyMissingAnnounceTime && stat.lastAnnounceTime > 0 {
+        continue
+      }
+      recordHealthyAnnounce(
+        serverID: serverID,
+        torrentID: torrent.id,
+        primaryTrackerHost: torrent.primaryTrackerHost,
+        stat: stat,
+        observedAt: observedAt
+      )
+    }
+  }
+
   /// Evaluates an observation batch and updates active groups only for observed servers.
   public mutating func recordObservation(
     inputs: [TrackerFailureTaskInput],

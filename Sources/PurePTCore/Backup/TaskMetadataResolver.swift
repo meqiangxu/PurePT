@@ -153,6 +153,7 @@ public enum TaskMetadataFolderScanner: Sendable {
     for root in metadataRoots {
       try Task.checkCancellation()
       let standardized = root.standardizedFileURL
+      let resolvedRootPath = standardized.resolvingSymlinksInPath().path
       var isDirectory: ObjCBool = false
       guard fileManager.fileExists(atPath: standardized.path, isDirectory: &isDirectory),
         isDirectory.boolValue
@@ -162,15 +163,19 @@ public enum TaskMetadataFolderScanner: Sendable {
         )
         continue
       }
-      scannedRootCount += 1
 
+      let rootErrorCounter = ErrorCounterBox()
       guard
         let enumerator = fileManager.enumerator(
           at: standardized,
           includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
           options: [.skipsHiddenFiles],
-          errorHandler: { _, _ in
+          errorHandler: { failingURL, _ in
             errorCounter.increment()
+            let failingPath = failingURL.resolvingSymlinksInPath().standardizedFileURL.path
+            if failingPath == resolvedRootPath {
+              rootErrorCounter.increment()
+            }
             return true
           }
         )
@@ -263,6 +268,14 @@ public enum TaskMetadataFolderScanner: Sendable {
             candidatesByIdentity[identity] = list
           }
         }
+      }
+
+      if rootErrorCounter.current() > 0 {
+        unavailableRoots.append(
+          SensitiveTextRedactor.redactSensitiveText(standardized.lastPathComponent)
+        )
+      } else {
+        scannedRootCount += 1
       }
     }
 
@@ -1396,9 +1409,21 @@ public enum TaskMetadataResolver: Sendable {
       if candidates.isEmpty {
         if let exportErrorResult {
           entries.append(TaskResolvedEntry(result: exportErrorResult, candidate: nil))
-        } else if folderIndex?.hasUnavailableCoverage == true,
-          (folderIndex?.scannedRootCount ?? 0) == 0
+        } else if (folderIndex?.hasUnavailableCoverage == true
+          && (folderIndex?.scannedRootCount ?? 0) == 0)
+          || (folderIndex?.readFailureCount ?? 0) > 0
         {
+          let allUnavailable =
+            folderIndex?.hasUnavailableCoverage == true
+            && (folderIndex?.scannedRootCount ?? 0) == 0
+          let reason =
+            allUnavailable
+            ? "All configured metadata folders are unavailable or unmounted."
+            : "One or more metadata files or folders could not be read."
+          let nextAction =
+            allUnavailable
+            ? "Mount the metadata folder and run discovery again."
+            : "Check metadata folder permissions and run discovery again."
           entries.append(
             TaskResolvedEntry(
               result: TaskOriginalResolutionResult(
@@ -1406,8 +1431,8 @@ public enum TaskMetadataResolver: Sendable {
                 status: .unavailableSource,
                 confirmation: .rejected,
                 provenance: .approvedMetadataFolder,
-                reason: "All configured metadata folders are unavailable or unmounted.",
-                nextAction: "Mount the metadata folder and run discovery again."
+                reason: reason,
+                nextAction: nextAction
               ),
               candidate: nil
             )

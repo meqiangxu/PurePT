@@ -536,6 +536,8 @@ extension AppState {
     // Compare rows during indexing. A hash alone may identify multiple Transmission rows.
     var reuseDirectories = previous.count == torrents.count
     var reuseCategories = previous.count == torrents.count
+    var reuseTrackerFailureEvidence =
+      previous.count == torrents.count && torrentsByID.count == previous.count
     for (offset, torrent) in torrents.enumerated() {
       index[torrent.id] = torrent
       if change != .payload {
@@ -550,6 +552,22 @@ extension AppState {
       if reuseCategories && previous[offset].category != torrent.category {
         reuseCategories = false
       }
+      let prevTorrent: Torrent? =
+        previous.count == torrents.count ? previous[offset] : torrentsByID[torrent.id]
+      if let prevTorrent {
+        let matchesTrackerEvidence = TrackerFailureTracker.evidenceMatches(prevTorrent, torrent)
+        syncHealthyTrackerSuccessIfNeeded(
+          previous: prevTorrent,
+          current: torrent,
+          evidenceMatches: matchesTrackerEvidence
+        )
+        if reuseTrackerFailureEvidence && !matchesTrackerEvidence {
+          reuseTrackerFailureEvidence = false
+        }
+      }
+    }
+    if !reuseTrackerFailureEvidence {
+      fleetBridge.trackerFailureEvidenceDirty = true
     }
     untrackedTorrents = torrents
     invalidateReclaimCaches(for: index.count == torrents.count ? change : .payload)
@@ -895,6 +913,8 @@ extension AppState {
     var activityChanged = false
     var reuseDirectories = hasUniqueIndexAndStableCount
     var reuseCategories = hasUniqueIndexAndStableCount
+    var trackerFailureEvidenceChanged =
+      !removedIDs.isEmpty || hadDuplicateTorrentIDs || previousCount != merged.count
     var searchableUpdated: [Torrent] = []
     if shouldUpdateSearchIndex {
       searchableUpdated.reserveCapacity(changedTorrents.count)
@@ -936,6 +956,7 @@ extension AppState {
       guard let previous = torrentsByID[torrent.id] else {
         reuseDirectories = false
         reuseCategories = false
+        trackerFailureEvidenceChanged = true
         fleetSearchRelevantChanged = true
         reclaimChange = .payload
         canPreserveFilteredCache = false
@@ -949,6 +970,15 @@ extension AppState {
       }
       if reuseCategories && previous.category != torrent.category {
         reuseCategories = false
+      }
+      let matchesTrackerEvidence = TrackerFailureTracker.evidenceMatches(previous, torrent)
+      syncHealthyTrackerSuccessIfNeeded(
+        previous: previous,
+        current: torrent,
+        evidenceMatches: matchesTrackerEvidence
+      )
+      if !trackerFailureEvidenceChanged && !matchesTrackerEvidence {
+        trackerFailureEvidenceChanged = true
       }
       if !SeedingAnalyticsBuilder.aggregationContributionMatches(previous, torrent) {
         seedingAnalyticsChanged = true
@@ -1042,6 +1072,9 @@ extension AppState {
     }
     if !removedIDs.isEmpty {
       selectionObservationStore.prune(removedIDs: removedIDs)
+    }
+    if trackerFailureEvidenceChanged {
+      fleetBridge.trackerFailureEvidenceDirty = true
     }
     if !canPreserveDerivedSummary {
       cachedDerivedSummary = nil
