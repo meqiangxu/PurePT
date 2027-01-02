@@ -109,6 +109,7 @@ jobs:
           xcodebuild
           -project iOS/PurePTMobile.xcodeproj
           -scheme PurePTMobile
+          -parallel-testing-enabled NO
           -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.iphone_id }}"
           CODE_SIGNING_ALLOWED=NO
           test
@@ -118,6 +119,7 @@ jobs:
           xcodebuild
           -project iOS/PurePTMobile.xcodeproj
           -scheme PurePTMobile
+          -parallel-testing-enabled NO
           -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.ipad_id }}"
           CODE_SIGNING_ALLOWED=NO
           test
