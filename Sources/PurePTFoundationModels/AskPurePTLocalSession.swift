@@ -5,13 +5,20 @@ import PurePTCore
 private final class AskPurePTLocalTransportBridge: AskPurePTModelTransport, @unchecked Sendable {
   private let model: (any AskPurePTLocalModelProtocol)?
   private let locale: String
+  private let isExplanationAllowed: @Sendable () async -> Bool
   private let lock = NSLock()
   private var observedInput: AskPurePTModelInput?
   private var explanationDidFail = false
+  private var explanationDisabled = false
 
-  init(model: (any AskPurePTLocalModelProtocol)?, locale: String) {
+  init(
+    model: (any AskPurePTLocalModelProtocol)?,
+    locale: String,
+    isExplanationAllowed: @escaping @Sendable () async -> Bool = { true }
+  ) {
     self.model = model
     self.locale = locale
+    self.isExplanationAllowed = isExplanationAllowed
   }
 
   func send(
@@ -22,8 +29,16 @@ private final class AskPurePTLocalTransportBridge: AskPurePTModelTransport, @unc
     guard let model else {
       return AskPurePTModelResponse(rawText: "")
     }
+    guard await isExplanationAllowed() else {
+      lock.withLock { explanationDisabled = true }
+      return AskPurePTModelResponse(rawText: "")
+    }
     do {
       let text = try await model.explain(input: input, locale: locale)
+      guard await isExplanationAllowed() else {
+        lock.withLock { explanationDisabled = true }
+        return AskPurePTModelResponse(rawText: "")
+      }
       return AskPurePTModelResponse(rawText: text)
     } catch is CancellationError {
       throw CancellationError()
@@ -39,6 +54,10 @@ private final class AskPurePTLocalTransportBridge: AskPurePTModelTransport, @unc
 
   func didExplainFail() -> Bool {
     lock.withLock { explanationDidFail }
+  }
+
+  func wasExplanationDisabled() -> Bool {
+    lock.withLock { explanationDisabled }
   }
 }
 
@@ -254,6 +273,10 @@ public actor AskPurePTLocalSession {
     generation != requestGeneration
   }
 
+  private func isCurrentModelEnabled() -> Bool {
+    isLocalModelEnabled
+  }
+
   private func runFallbackPlan(
     question: String,
     priorContext: AskPurePTFollowUpContext?,
@@ -394,7 +417,11 @@ public actor AskPurePTLocalSession {
       } else {
         followUps = []
       }
-      let bridge = AskPurePTLocalTransportBridge(model: model, locale: locale)
+      let bridge = AskPurePTLocalTransportBridge(
+        model: model,
+        locale: locale,
+        isExplanationAllowed: { await self.isCurrentModelEnabled() }
+      )
       let destination: AskPurePTDestination = .local(
         modelName: model?.modelName ?? "structured-fallback"
       )
@@ -417,15 +444,37 @@ public actor AskPurePTLocalSession {
       )
 
       let finalSource: AskPurePTResponseSource
+      let finalResult: AskPurePTVerifiedAnswer
       let explanation: String?
-      if bridge.didExplainFail() {
+      if model != nil && (bridge.wasExplanationDisabled() || !isLocalModelEnabled) {
+        finalSource = .fallbackStructured(reason: .modelDisabled)
+        finalResult = AskPurePTVerifiedAnswer(
+          destination: .local(modelName: "structured-fallback"),
+          queryType: verified.queryType,
+          availability: verified.availability,
+          coverage: verified.coverage,
+          matchedCount: verified.matchedCount,
+          returnedCount: verified.returnedCount,
+          truncated: verified.truncated,
+          protectedHitAndRunCount: verified.protectedHitAndRunCount,
+          eligibleReclaimCount: verified.eligibleReclaimCount,
+          untrustedNarrative: "",
+          reviewLinks: verified.reviewLinks,
+          liveStatuses: verified.liveStatuses,
+          failedServerCount: verified.failedServerCount
+        )
+        explanation = nil
+      } else if bridge.didExplainFail() {
         finalSource = .fallbackStructured(reason: .modelFailed)
+        finalResult = verified
         explanation = nil
       } else if model != nil {
         finalSource = source
+        finalResult = verified
         explanation = verified.untrustedNarrative.isEmpty ? nil : verified.untrustedNarrative
       } else {
         finalSource = source
+        finalResult = verified
         explanation = nil
       }
 
@@ -433,16 +482,16 @@ public actor AskPurePTLocalSession {
         source: finalSource,
         scope: scope,
         observedAt: observedAt,
-        availability: verified.availability,
-        coverage: verified.coverage,
-        matchedCount: verified.matchedCount,
-        returnedCount: verified.returnedCount,
-        truncated: verified.truncated,
+        availability: finalResult.availability,
+        coverage: finalResult.coverage,
+        matchedCount: finalResult.matchedCount,
+        returnedCount: finalResult.returnedCount,
+        truncated: finalResult.truncated,
         authoritativeFacts: facts,
-        authoritativeResult: verified,
+        authoritativeResult: finalResult,
         generatedExplanation: explanation,
         fallbackFilters: filters,
-        reviewLinks: verified.reviewLinks,
+        reviewLinks: finalResult.reviewLinks,
         isExternalProviderUsed: false
       )
       followUpContext = AskPurePTFollowUpContext(
