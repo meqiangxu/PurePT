@@ -755,7 +755,7 @@ public struct AskPurePTQueryService: Sendable {
                 trackerProfiles: $0.profiles
               )
             } ?? true
-          let incompleteSeedingTime =
+          let incompleteHitAndRunTelemetry =
             policySnapshot.map {
               Self.hasIncompleteHitAndRunTelemetry(
                 torrents: snapshot.torrents,
@@ -767,7 +767,7 @@ public struct AskPurePTQueryService: Sendable {
           let hnrRuleStatus: MobileHitAndRunRuleStatus
           let protectedCount: Int?
           if let policySnapshot, policySnapshot.hasActiveRules, rulesCurrent,
-            !incompleteTrackers, !incompleteSeedingTime
+            !incompleteTrackers, !incompleteHitAndRunTelemetry
           {
             hnrRuleStatus = .configured
             protectedCount = snapshot.report.protectedHitAndRunCount
@@ -981,7 +981,7 @@ public struct AskPurePTQueryService: Sendable {
                 trackerProfiles: $0.profiles
               )
             } ?? true
-          let incompleteSeedingTime =
+          let incompleteHitAndRunTelemetry =
             policySnapshot.map {
               Self.hasIncompleteHitAndRunTelemetry(
                 torrents: torrents,
@@ -989,14 +989,14 @@ public struct AskPurePTQueryService: Sendable {
                 trackerProfiles: $0.profiles
               )
             } ?? false
-          if incompleteTrackers || incompleteSeedingTime || !rulesCurrent {
+          if incompleteTrackers || incompleteHitAndRunTelemetry || !rulesCurrent {
             hasIncomplete = true
           }
           let rulesUsable =
             (policySnapshot?.hasActiveRules ?? false)
             && rulesCurrent
             && !incompleteTrackers
-            && !incompleteSeedingTime
+            && !incompleteHitAndRunTelemetry
           if normalizedHNR != nil && !rulesUsable {
             serverObservations.append((observedAt: serverObservedAt, isEvaluable: false))
             continue
@@ -1431,12 +1431,12 @@ public struct AskPurePTQueryService: Sendable {
             policy: policySnapshot.policy,
             trackerProfiles: policySnapshot.profiles
           )
-          let incompleteSeedingTime = Self.hasIncompleteHitAndRunTelemetry(
+          let incompleteHitAndRunTelemetry = Self.hasIncompleteHitAndRunTelemetry(
             torrents: torrents,
             policy: policySnapshot.policy,
             trackerProfiles: policySnapshot.profiles
           )
-          if !rulesCurrent || incompleteTrackers || incompleteSeedingTime {
+          if !rulesCurrent || incompleteTrackers || incompleteHitAndRunTelemetry {
             hasIncomplete = true
             continue
           }
@@ -1774,10 +1774,13 @@ public struct AskPurePTQueryService: Sendable {
   ) -> Bool {
     guard policy.isEnabled else { return false }
     return torrents.contains { torrent in
-      guard !torrent.telemetry.seedingTime else { return false }
-      let evaluation = policy.evaluate(for: torrent, trackerProfiles: trackerProfiles)
-      guard evaluation.requiredSeedSeconds != nil else { return false }
-      return evaluation.isProtected || evaluation.status == .pendingCompletion
+      !FleetBatchExecutor.hasSufficientHitAndRunEvidence(
+        for: torrent,
+        policy: policy,
+        trackerProfiles: trackerProfiles,
+        trackerProfilesUnreadable: false,
+        hasActiveTrackerOverrides: false
+      )
     }
   }
 

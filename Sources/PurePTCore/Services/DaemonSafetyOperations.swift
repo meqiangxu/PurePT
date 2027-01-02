@@ -303,11 +303,37 @@ public enum DaemonSafetyOperations: Sendable {
     return !TrackerHitAndRunOverride.normalizeHost(tracker.announce).isEmpty
   }
 
+  /// Loads fresh daemon torrents with verified complete trackers without retaining stale errors.
+  public static func loadFreshTorrentsWithTrackers(
+    _ targets: [Torrent], using backend: any TorrentBackend, includePaused: Bool = false
+  ) async throws -> [Torrent] {
+    try await resolveVerifiedTrackers(
+      targets,
+      using: backend,
+      includePaused: includePaused,
+      mergeIntoTarget: false
+    )
+  }
+
   /// Loads full tracker lists for qBittorrent targets before checking linked protection.
   ///
   /// The summary can report only the working tracker. Preserve selection and order.
   public static func loadTargetsWithTrackers(
     _ targets: [Torrent], using backend: any TorrentBackend, includePaused: Bool = false
+  ) async throws -> [Torrent] {
+    try await resolveVerifiedTrackers(
+      targets,
+      using: backend,
+      includePaused: includePaused,
+      mergeIntoTarget: true
+    )
+  }
+
+  private static func resolveVerifiedTrackers(
+    _ targets: [Torrent],
+    using backend: any TorrentBackend,
+    includePaused: Bool,
+    mergeIntoTarget: Bool
   ) async throws -> [Torrent] {
     let ids = targets.filter { includePaused || !$0.status.isPaused }.map(\.id)
     guard !ids.isEmpty else { return targets }
@@ -336,9 +362,12 @@ public enum DaemonSafetyOperations: Sendable {
           L10n.string("Could not verify all trackers.")
         )
       }
-      // Keep the fresh list's progress, ratio and status. Fill unknown privacy
-      // only when the inspector can confirm it, and propagate verified tracker telemetry.
-      return target.mergingVerifiedTrackerDetails(from: torrent)
+      if mergeIntoTarget {
+        // Keep the fresh list's progress, ratio and status. Fill unknown privacy
+        // only when the inspector can confirm it, and propagate verified tracker telemetry.
+        return target.mergingVerifiedTrackerDetails(from: torrent)
+      }
+      return torrent
     }
   }
 
