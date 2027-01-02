@@ -482,13 +482,22 @@ jobs:
             exit 1
           fi
 
-          # Upload to TestFlight / App Store Connect via API key.
+          # Upload to TestFlight / App Store Connect via API key and verify output.
+          altool_log="${work_dir}/altool-upload.log"
+          altool_status=0
+          set +e
           API_PRIVATE_KEYS_DIR="${asc_key_dir}" xcrun altool \
             --upload-app \
             --type ios \
             --file "${ipa_path}" \
             --apiKey "${ASC_KEY_ID}" \
-            --apiIssuer "${ASC_ISSUER_ID}"
+            --apiIssuer "${ASC_ISSUER_ID}" 2>&1 | tee "${altool_log}"
+          altool_status="${PIPESTATUS[0]}"
+          set -e
+
+          ./Scripts/verify_altool_upload.sh \
+            --exit-code "${altool_status}" \
+            --log "${altool_log}"
 
       - name: Publish GitHub Release (always --latest=false)
         if: >-
