@@ -577,6 +577,7 @@ public final class MobileFleetTransferCoordinator {
     var isStaleByAge: Bool = false
     var didInspectTrackersForErrors: Bool = false
     var hasIncompleteTrackerInspection: Bool = false
+    var hasTrackerInspectionBaseline: Bool = false
   }
 
   private let fleetMonitor: FleetMonitor
@@ -1121,6 +1122,10 @@ public final class MobileFleetTransferCoordinator {
       guard let self else { return }
       let pollToken = UUID()
       var didApplyAny = false
+      var completedSequences: [UUID: UInt64] = [:]
+      let startSequences = Dictionary(
+        uniqueKeysWithValues: targetIDs.map { ($0, self.lastAcceptedSequenceByProfile[$0] ?? 0) }
+      )
       self.activeRefreshCount += 1
       self.isRefreshing = true
       for id in targetIDs {
@@ -1149,6 +1154,26 @@ public final class MobileFleetTransferCoordinator {
           self.errorInspectionTaskID = nil
         }
         if self.isActive {
+          let shouldReschedule =
+            wasCurrentTask
+            && !Task.isCancelled
+            && self.sceneActivity == .active
+            && self.activeFilter == .errors
+            && self.uninspectedScopedQBittorrentProfiles().contains { profile in
+              guard self.recordsByID[profile.id]?.lastSnapshot?.isConnected == true else {
+                return false
+              }
+              if !targetIDs.contains(profile.id) {
+                return true
+              }
+              let baselineSequence =
+                completedSequences[profile.id] ?? startSequences[profile.id] ?? 0
+              let currentSequence = self.lastAcceptedSequenceByProfile[profile.id] ?? 0
+              return currentSequence > baselineSequence
+            }
+          if shouldReschedule {
+            self.scheduleErrorInspectionIfNeeded()
+          }
           if didApplyAny {
             self.rebuildDerivedState()
           } else {
@@ -1185,6 +1210,7 @@ public final class MobileFleetTransferCoordinator {
         return
       }
       for (id, update) in updates where tokensByID[id] == update.connectionToken {
+        completedSequences[id] = max(completedSequences[id] ?? 0, update.sequence)
         if self.applyUpdateIfCurrent(
           update,
           expectedGeneration: expectedGen,
@@ -1259,6 +1285,7 @@ public final class MobileFleetTransferCoordinator {
           existing.isPolling = false
           existing.didInspectTrackersForErrors = false
           existing.hasIncompleteTrackerInspection = false
+          existing.hasTrackerInspectionBaseline = false
           activeRefreshTasks[saved.id]?.cancel()
           activeRefreshTasks.removeValue(forKey: saved.id)
           activeRefreshTaskTokens.removeValue(forKey: saved.id)
@@ -1307,15 +1334,32 @@ public final class MobileFleetTransferCoordinator {
     if isScopedQBitErrorView,
       record.lastSnapshot?.isConnected == true,
       update.snapshot.isConnected,
-      record.didInspectTrackersForErrors,
-      !update.snapshot.didInspectTrackersForErrors
+      record.didInspectTrackersForErrors || record.hasTrackerInspectionBaseline,
+      !update.snapshot.didInspectTrackersForErrors,
+      record.lastSnapshot?.connectionGeneration == update.snapshot.connectionGeneration
     {
       let incoming = update.snapshot
+      let mergeResult = Self.mergeLightweightSummaries(
+        incoming: incoming.torrentSummaries,
+        previous: record.lastKnownSummaries
+      )
+      let mergedSummaries = mergeResult.summaries
+      let mergedErrorCount = mergedSummaries.filter(\.hasError).count
+      let hasIncompleteCoverage: Bool
+      let didInspectAll: Bool
+      if mergedSummaries.isEmpty {
+        hasIncompleteCoverage = false
+        didInspectAll = true
+      } else {
+        hasIncompleteCoverage =
+          record.hasIncompleteTrackerInspection || mergeResult.hasMissingCoverage
+        didInspectAll = record.didInspectTrackersForErrors && !mergeResult.hasMissingCoverage
+      }
       let mergedHealth = FleetServerSnapshot.deriveHealth(
         isMonitoringEnabled: incoming.isMonitoringEnabled,
         isConnected: true,
         isPTSafe: incoming.isPTSafe,
-        errorTorrentCount: record.cachedErrorCount,
+        errorTorrentCount: mergedErrorCount,
         lastErrorMessage: nil
       )
       record.lastSnapshot = FleetServerSnapshot(
@@ -1331,22 +1375,33 @@ public final class MobileFleetTransferCoordinator {
         uploadSpeed: incoming.uploadSpeed,
         activeTorrentCount: incoming.activeTorrentCount,
         totalTorrentCount: incoming.totalTorrentCount,
-        errorTorrentCount: record.cachedErrorCount,
+        errorTorrentCount: mergedErrorCount,
         isPTSafe: incoming.isPTSafe,
         unsafeProtocols: incoming.unsafeProtocols,
         lastErrorMessage: nil,
         lastUpdatedAt: incoming.lastUpdatedAt,
         connectionGeneration: incoming.connectionGeneration,
-        torrentSummaries: record.lastKnownSummaries,
-        didInspectTrackersForErrors: record.didInspectTrackersForErrors,
-        hasIncompleteTrackerInspection: record.hasIncompleteTrackerInspection
+        torrentSummaries: mergedSummaries,
+        didInspectTrackersForErrors: didInspectAll,
+        hasIncompleteTrackerInspection: hasIncompleteCoverage
       )
+      record.lastKnownSummaries = mergedSummaries
+      nextSummariesRevision &+= 1
+      record.summariesRevision = nextSummariesRevision
+      record.cachedErrorCount = mergedErrorCount
+      pruneSelectedScopedID(for: id, summaries: mergedSummaries)
       record.lastSuccessfulUpdatedAt = incoming.lastUpdatedAt ?? now()
       record.lastErrorMessage = nil
       record.isStaleByAge = false
+      record.didInspectTrackersForErrors = didInspectAll
+      record.hasIncompleteTrackerInspection = hasIncompleteCoverage
+      record.hasTrackerInspectionBaseline = true
       recordsByID[id] = record
       if let checkedAt = update.safetyUpdatedAt, incoming.isPTSafe != true {
         onSafetyInvalidated?(id, checkedAt)
+      }
+      if !didInspectAll {
+        scheduleErrorInspectionIfNeeded()
       }
       if scheduleProjection {
         rebuildDerivedState()
@@ -1359,25 +1414,18 @@ public final class MobileFleetTransferCoordinator {
       nextSummariesRevision &+= 1
       record.summariesRevision = nextSummariesRevision
       record.cachedErrorCount = update.snapshot.errorTorrentCount
-      if let selectedScopedID, selectedScopedID.serverID == id {
-        var matchCount = 0
-        for summary in record.lastKnownSummaries where summary.id == selectedScopedID.torrentID {
-          matchCount += 1
-          if matchCount >= 2 { break }
-        }
-        if matchCount != 1 {
-          self.selectedScopedID = nil
-        }
-      }
+      pruneSelectedScopedID(for: id, summaries: record.lastKnownSummaries)
       record.lastSuccessfulUpdatedAt = update.snapshot.lastUpdatedAt ?? now()
       record.lastErrorMessage = nil
       record.isStaleByAge = false
       record.didInspectTrackersForErrors = update.snapshot.didInspectTrackersForErrors
       record.hasIncompleteTrackerInspection = update.snapshot.hasIncompleteTrackerInspection
+      record.hasTrackerInspectionBaseline = update.snapshot.didInspectTrackersForErrors
     } else if update.snapshot.health == .error {
       record.lastErrorMessage = update.snapshot.lastErrorMessage
       record.didInspectTrackersForErrors = false
       record.hasIncompleteTrackerInspection = false
+      record.hasTrackerInspectionBaseline = false
     }
     recordsByID[id] = record
     let snapshot = update.snapshot
@@ -1386,10 +1434,148 @@ public final class MobileFleetTransferCoordinator {
     {
       onSafetyInvalidated?(id, checkedAt)
     }
+    if isScopedQBitErrorView,
+      snapshot.isConnected,
+      !snapshot.didInspectTrackersForErrors
+    {
+      scheduleErrorInspectionIfNeeded()
+    }
     if scheduleProjection {
       rebuildDerivedState()
     }
     return true
+  }
+
+  private func pruneSelectedScopedID(for serverID: UUID, summaries: [FleetTorrentSummary]) {
+    guard let selectedScopedID, selectedScopedID.serverID == serverID else { return }
+    var matchCount = 0
+    for summary in summaries where summary.id == selectedScopedID.torrentID {
+      matchCount += 1
+      if matchCount >= 2 { break }
+    }
+    if matchCount != 1 {
+      self.selectedScopedID = nil
+    }
+  }
+
+  private struct LightweightMergeResult {
+    let summaries: [FleetTorrentSummary]
+    let hasMissingCoverage: Bool
+  }
+
+  private static func mergeLightweightSummaries(
+    incoming: [FleetTorrentSummary],
+    previous: [FleetTorrentSummary]
+  ) -> LightweightMergeResult {
+    var previousCounts: [TorrentID: Int] = [:]
+    var previousByID: [TorrentID: FleetTorrentSummary] = [:]
+    previousCounts.reserveCapacity(previous.count)
+    previousByID.reserveCapacity(previous.count)
+    for summary in previous {
+      let count = (previousCounts[summary.id] ?? 0) + 1
+      previousCounts[summary.id] = count
+      if count == 1 {
+        previousByID[summary.id] = summary
+      } else {
+        previousByID.removeValue(forKey: summary.id)
+      }
+    }
+
+    var incomingCounts: [TorrentID: Int] = [:]
+    incomingCounts.reserveCapacity(incoming.count)
+    for summary in incoming {
+      incomingCounts[summary.id, default: 0] += 1
+    }
+
+    var hasMissingCoverage = false
+    var merged: [FleetTorrentSummary] = []
+    merged.reserveCapacity(incoming.count)
+
+    for current in incoming {
+      guard incomingCounts[current.id] == 1,
+        let prior = previousByID[current.id]
+      else {
+        hasMissingCoverage = true
+        merged.append(current)
+        continue
+      }
+
+      let trackerMetadataOmitted =
+        current.primaryTrackerHost == nil && !current.hasTrackerEvidence
+      if !trackerMetadataOmitted, current.primaryTrackerHost != prior.primaryTrackerHost {
+        hasMissingCoverage = true
+        merged.append(current)
+        continue
+      }
+
+      let isUnprobedSingleTracker =
+        current.primaryTrackerHost != nil && prior.allTrackerHosts.count <= 1
+      let shouldPreserveError =
+        !current.hasError
+        && prior.hasError
+        && prior.hasTrackerAnnounceError
+        && !isUnprobedSingleTracker
+
+      if shouldPreserveError {
+        merged.append(
+          Self.preservingTrackerMetadata(on: current, from: prior, preserveError: true)
+        )
+      } else if prior.allTrackerHosts.count > current.allTrackerHosts.count
+        || (trackerMetadataOmitted && prior.primaryTrackerHost != nil)
+      {
+        merged.append(
+          Self.preservingTrackerMetadata(on: current, from: prior, preserveError: false)
+        )
+      } else {
+        merged.append(current)
+      }
+    }
+
+    return LightweightMergeResult(summaries: merged, hasMissingCoverage: hasMissingCoverage)
+  }
+
+  private static func preservingTrackerMetadata(
+    on current: FleetTorrentSummary,
+    from prior: FleetTorrentSummary,
+    preserveError: Bool
+  ) -> FleetTorrentSummary {
+    let allHosts =
+      prior.allTrackerHosts.count > current.allTrackerHosts.count
+      ? prior.allTrackerHosts
+      : current.allTrackerHosts
+    return FleetTorrentSummary(
+      id: current.id,
+      name: current.name,
+      hasNameEvidence: current.hasNameEvidence,
+      status: current.status,
+      hasStatusEvidence: current.hasStatusEvidence,
+      percentDone: current.percentDone,
+      totalSize: current.totalSize,
+      rateDownload: current.rateDownload,
+      rateUpload: current.rateUpload,
+      hasError: preserveError ? true : current.hasError,
+      hasTrackerAnnounceError: preserveError
+        ? prior.hasTrackerAnnounceError
+        : current.hasTrackerAnnounceError,
+      redactedErrorMessage: preserveError
+        ? prior.redactedErrorMessage
+        : current.redactedErrorMessage,
+      primaryTrackerHost: current.primaryTrackerHost ?? prior.primaryTrackerHost,
+      allTrackerHosts: allHosts,
+      labels: current.labels,
+      transmissionID: current.transmissionID,
+      category: current.category,
+      hasCategoryEvidence: current.hasCategoryEvidence,
+      downloadDir: current.downloadDir,
+      uploadRatio: current.uploadRatio,
+      secondsSeeding: current.secondsSeeding,
+      addedDate: current.addedDate,
+      uploadedEver: current.uploadedEver,
+      peersConnected: current.peersConnected,
+      isPrivate: current.isPrivate,
+      isCompleted: current.isCompleted,
+      hasTrackerEvidence: current.hasTrackerEvidence || prior.hasTrackerEvidence
+    )
   }
 
   private func rebuildDerivedState() {
