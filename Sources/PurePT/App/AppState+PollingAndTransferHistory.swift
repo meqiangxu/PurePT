@@ -1056,6 +1056,7 @@ extension AppState {
         await enforcePTSafeModeIfNeeded(announceIfChanged: true)
       }
       consumePendingJumpTargetIfReady()
+      consumePendingAskPurePTNavigationIfReady()
 
       if !Task.isCancelled,
         epoch == connectionEpoch,
@@ -1091,6 +1092,7 @@ extension AppState {
       }
       guard epoch == connectionEpoch, refreshGen == refreshGeneration else { return false }
       pendingJumpTarget = nil
+      pendingAskPurePTNavigation = nil
       hasCompletedFullTorrentSync = false
       deltaTicksSinceFullSync = 0
       lastSuccessfulSyncAt = nil

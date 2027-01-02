@@ -1112,6 +1112,7 @@ extension AppState {
     }
     if !filteredTorrents.contains(where: { $0.id == torrentID }) {
       clearHitAndRunForecastFilter()
+      clearAskPurePTFilter()
       sidebarFilter = .status(.all)
       if !searchQuery.isEmpty {
         searchQuery = ""

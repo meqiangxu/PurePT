@@ -29,6 +29,10 @@ extension AppState {
     hitAndRunForecastFilterBucket = nil
     hitAndRunForecastFilterIDs = nil
     isHitAndRunForecastPresented = false
+    askPurePTFilterState = nil
+    isAskPurePTSheetPresented = false
+    pendingAskPurePTNavigation = nil
+    askPurePT.handleActiveServerChanged()
     pollingBackoff.reset()
     currentBackoffDelay = nil
     notificationsPush.resetForServerSwitch()
@@ -467,7 +471,11 @@ extension AppState {
     if pendingJumpTarget?.profileID == id {
       pendingJumpTarget = nil
     }
+    if pendingAskPurePTNavigation?.serverID == id {
+      pendingAskPurePTNavigation = nil
+    }
     profiles.removeAll { $0.id == id }
+    askPurePT.handleProfileDeleted(id)
     if profiles.count <= 1 {
       isFleetOverviewActive = false
     }
