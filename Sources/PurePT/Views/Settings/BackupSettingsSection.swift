@@ -10,6 +10,8 @@ struct BackupSettingsSection: View {
   @State private var isTestSheetPresented = false
   @State private var isRestoreSheetPresented = false
   @State private var isRecoveryRestoreSheetPresented = false
+  @State private var isTaskArchiveSheetPresented = false
+  @State private var taskArchiveInitialMode: TaskMetadataArchiveSheet.Mode = .capture
   @State private var watchedFiles: [URL]?
   @State private var copyFeedbackMessage: String?
   @State private var copyWarnings: [BackupCopyDestinationWarning] = []
@@ -59,6 +61,22 @@ struct BackupSettingsSection: View {
 
         Button("Restore settings…") {
           isRestoreSheetPresented = true
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+
+      HStack(spacing: 8) {
+        Button("Back up tasks…") {
+          taskArchiveInitialMode = .capture
+          isTaskArchiveSheetPresented = true
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+
+        Button("Recover tasks offline…") {
+          taskArchiveInitialMode = .recover
+          isTaskArchiveSheetPresented = true
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -119,6 +137,9 @@ struct BackupSettingsSection: View {
         isFromOnboarding: false,
         allowUnreadableTrackerProfilesRecovery: true
       )
+    }
+    .sheet(isPresented: $isTaskArchiveSheetPresented) {
+      TaskMetadataArchiveSheet(initialMode: taskArchiveInitialMode)
     }
   }
 

@@ -1245,7 +1245,9 @@ final class AppState {
   let trashFileHandler: @Sendable (URL) throws -> Void
   let nowProvider: @Sendable () -> Date
   let backupStorage: SettingsBackupStorage
+  let taskArchiveStorage: TaskMetadataArchiveStorage
   var lastBackupMetadata: BackupMetadataRecord?
+  var lastTaskArchiveIndex: TaskMetadataArchiveStorage.IndexRecord?
   var restoreSafetyHold: RestoreSafetyHoldState = .inactive
   let backgroundAutomationEnabled: Bool
   var isInteractiveSessionActive: Bool
@@ -1476,6 +1478,7 @@ final class AppState {
     widgetSnapshotStore: WidgetSnapshotStore? = nil,
     widgetCenterReloader: (any WidgetCenterReloading)? = nil,
     backupStorage: SettingsBackupStorage? = nil,
+    taskArchiveStorage: TaskMetadataArchiveStorage? = nil,
     fleetMonitor: FleetMonitor? = nil
   ) {
     self.mainWindowOpener = mainWindowOpener
@@ -1539,6 +1542,16 @@ final class AppState {
             .appendingPathComponent("purept-backups-isolated-\(UUID().uuidString)")
         ))
     self.backupStorage = resolvedBackupStorage
+    let resolvedTaskArchiveStorage =
+      taskArchiveStorage
+      ?? (usesLiveStorage
+        ? TaskMetadataArchiveStorage()
+        : TaskMetadataArchiveStorage(
+          directoryURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("purept-task-backups-isolated-\(UUID().uuidString)")
+        ))
+    self.taskArchiveStorage = resolvedTaskArchiveStorage
+    self.lastTaskArchiveIndex = resolvedTaskArchiveStorage.loadIndex()
     var didRecoverInterruptedRestore = false
     var restoreRecoveryFailureDetail: String?
     do {

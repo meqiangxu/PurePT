@@ -6,6 +6,9 @@ struct TrackerFailureGroupsSheet: View {
   @Environment(AppState.self) private var appState
   @State private var retainedTaskIDs: Set<TrackerCleanupRemovalItem.ID> = []
   @State private var expandedGroupIDs: Set<TrackerFailureGroupKey> = []
+  @State private var isTaskArchiveSheetPresented = false
+  @State private var taskArchiveInitialMode: TaskMetadataArchiveSheet.Mode = .recover
+  @State private var activeCleanupGroup: TrackerFailureGroup?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -16,6 +19,24 @@ struct TrackerFailureGroupsSheet: View {
       footer
     }
     .frame(minWidth: 700, minHeight: 480)
+    .sheet(isPresented: $isTaskArchiveSheetPresented) {
+      let groupForReview = activeCleanupGroup
+      TaskMetadataArchiveSheet(
+        initialMode: taskArchiveInitialMode,
+        onUseForCleanup: groupForReview.map { group in
+          { validation in
+            Task { @MainActor in
+              await appState.applyTrackerCleanupArchiveValidation(validation, for: group)
+            }
+          }
+        },
+        onCancel: groupForReview == nil
+          ? nil
+          : {
+            appState.markTrackerCleanupArchiveCancelled()
+          }
+      )
+    }
   }
 
   private var header: some View {
@@ -41,12 +62,22 @@ struct TrackerFailureGroupsSheet: View {
       } else if appState.activeTrackerCleanupPreview == nil
         && appState.activeTrackerCleanupResult == nil
       {
-        Button {
-          appState.refreshTrackerFailureGroups()
-        } label: {
-          Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
+        HStack(spacing: 8) {
+          Button {
+            activeCleanupGroup = nil
+            taskArchiveInitialMode = .capture
+            isTaskArchiveSheetPresented = true
+          } label: {
+            Label(L10n.string("Task Backup…"), systemImage: "externaldrive.badge.checkmark")
+          }
+          .buttonStyle(.bordered)
+          Button {
+            appState.refreshTrackerFailureGroups()
+          } label: {
+            Label(L10n.string("Refresh"), systemImage: "arrow.clockwise")
+          }
+          .buttonStyle(.bordered)
         }
-        .buttonStyle(.bordered)
       }
     }
     .padding(16)
@@ -250,6 +281,7 @@ struct TrackerFailureGroupsSheet: View {
     case .reviewRemovalCandidates:
       Button(action.localizedLabel) {
         retainedTaskIDs.removeAll()
+        activeCleanupGroup = group
         Task { @MainActor in
           await appState.prepareTrackerCleanupRemovalPreview(for: group)
         }
@@ -265,6 +297,61 @@ struct TrackerFailureGroupsSheet: View {
 
   private func cleanupPreviewView(_ preview: TrackerCleanupRemovalPreview) -> some View {
     List {
+      Section {
+        HStack(spacing: 8) {
+          if let validation = appState.fleetBridge.activeTrackerCleanupArchiveValidation {
+            Image(systemName: "checkmark.shield.fill")
+              .foregroundStyle(.green)
+            Text(
+              L10n.format(
+                "Using verified archive (%lld validated original(s))",
+                Int64(validation.payload.counts.validatedOriginalsCount)
+              )
+            )
+            .font(.caption)
+          } else {
+            Image(systemName: "doc.badge.gearshape")
+              .foregroundStyle(.secondary)
+            Text(L10n.string("No verified archive loaded for coverage check."))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button(L10n.string("Verify Archive…")) {
+            taskArchiveInitialMode = .recover
+            isTaskArchiveSheetPresented = true
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          if appState.fleetBridge.activeTrackerCleanupArchiveValidation != nil,
+            let group = activeCleanupGroup
+          {
+            Button(L10n.string("Clear")) {
+              Task { @MainActor in
+                await appState.applyTrackerCleanupArchiveValidation(nil, for: group)
+              }
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+          }
+        }
+      }
+
+      if appState.fleetBridge.activeTrackerCleanupArchiveWasCancelled {
+        Section {
+          HStack(spacing: 8) {
+            Image(systemName: "hand.raised.fill")
+              .foregroundStyle(.red)
+            Text(
+              L10n.string(
+                "Archive verification was cancelled. Task-only removal is blocked."
+              )
+            )
+            .font(.caption)
+          }
+        }
+      }
+
       if preview.collisionProbeDidFail {
         Section {
           HStack(spacing: 8) {
@@ -419,6 +506,8 @@ struct TrackerFailureGroupsSheet: View {
       {
         Button(L10n.string("Back")) {
           appState.fleetBridge.activeTrackerCleanupPreview = nil
+          appState.fleetBridge.activeTrackerCleanupArchiveWasCancelled = false
+          activeCleanupGroup = nil
         }
         Spacer()
         let selectedTaskIDs = Set(
@@ -430,18 +519,19 @@ struct TrackerFailureGroupsSheet: View {
           }
         )
         let selectedCount = selectedTaskIDs.count
+        let archiveCancelled = appState.fleetBridge.activeTrackerCleanupArchiveWasCancelled
         Button(L10n.format("Remove %lld Task(s) Only", Int64(selectedCount))) {
           Task { @MainActor in
             await appState.executeTrackerCleanupTaskOnlyRemoval(
               preview: preview,
               retainedTaskIDs: retainedTaskIDs,
               confirmedTaskIDs: selectedTaskIDs,
-              archiveWasCancelled: false
+              archiveWasCancelled: archiveCancelled
             )
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(selectedCount == 0 || appState.isTrackerCleanupRunning)
+        .disabled(selectedCount == 0 || appState.isTrackerCleanupRunning || archiveCancelled)
       } else {
         Spacer()
         Button(L10n.string("Done")) {
