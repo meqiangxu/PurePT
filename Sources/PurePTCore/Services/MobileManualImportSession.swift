@@ -71,11 +71,23 @@ public final class MobileManualImportSession {
   /// True when the sheet has been dismissed and stale async work must be ignored.
   public private(set) var isDismissed = false
 
+  private struct FileSelectionProjection {
+    let coordinatorID: ObjectIdentifier
+    var fileSelectionRevision: UInt64
+    let submissionKey: String
+    let supportedPriorityList: [TorrentFilePriority]
+    let supportedPrioritySet: Set<TorrentFilePriority>
+    var selection: MobileImportFileSelection
+    var selectedFileCount: Int
+    var selectedBytes: Int64
+  }
+
   private let makeCoordinator: ((ServerProfile) -> MobileTorrentImportCoordinator)?
   private let livePresetsProvider: ((UUID) -> [String])?
   private let tempFilesBox = ManualImportTempFilesBox()
   private var activePrepareTask: Task<Void, Never>?
   private var activeCopyTask: Task<Void, Never>?
+  private var fileSelectionProjection: FileSelectionProjection?
 
   /// Creates a manual import session bound to an initial server and optional coordinator factory.
   public init(
@@ -114,6 +126,7 @@ public final class MobileManualImportSession {
     tempFilesBox.replace(with: ownedTempURLs)
     reusableInput = reusable
     preferredFileSelection = nil
+    fileSelectionProjection = nil
     userStartImmediately = nil
     clearServerSpecificFields()
     isAwaitingPrepare = true
@@ -205,6 +218,7 @@ public final class MobileManualImportSession {
     let currentGen = prepareGeneration
     selectedServer = nextServer
     coordinator = makeCoordinator(nextServer.profile)
+    fileSelectionProjection = nil
     clearServerSpecificFields()
 
     guard reusableInput != nil else {
@@ -275,30 +289,139 @@ public final class MobileManualImportSession {
 
   /// Toggles whether the file at `index` is wanted while preserving other preferred priorities.
   public func setFileWanted(_ wanted: Bool, for index: Int) {
-    mutateFileSelection { selection, _ in
-      selection.setWanted(wanted, for: index)
+    guard case .preview(let preview) = coordinator.state,
+      let payloadIndex = preview.prepared.payloadIndex
+    else {
+      return
     }
+    var projection = resolveFileSelectionProjection(for: preview, payloadIndex: payloadIndex)
+    var nextPreferred = preferredFileSelection ?? projection.selection
+    preferredFileSelection = nil
+    nextPreferred.setWanted(wanted, for: index)
+    preferredFileSelection = nextPreferred
+
+    guard payloadIndex.payloadIndices.contains(index) else {
+      fileSelectionProjection = projection
+      return
+    }
+    let wasWanted = projection.selection.isWanted(index)
+    guard wasWanted != wanted else {
+      fileSelectionProjection = projection
+      return
+    }
+    projection.selection.setWanted(wanted, for: index)
+    projection.selectedFileCount += wanted ? 1 : -1
+    if payloadIndex.totalBytes == Int64.max {
+      let totals = payloadIndex.totals(for: projection.selection)
+      projection.selectedFileCount = totals.count
+      projection.selectedBytes = totals.bytes
+    } else {
+      let fileLength = payloadIndex.fileLengthsByIndex[index] ?? 0
+      projection.selectedBytes =
+        wanted
+        ? projection.selectedBytes + fileLength
+        : max(0, projection.selectedBytes - fileLength)
+    }
+    let updatedSelection = projection.selection
+    let updatedCount = projection.selectedFileCount
+    let updatedBytes = projection.selectedBytes
+    coordinator.updateFileSelection(
+      updatedSelection,
+      selectedFileCount: updatedCount,
+      selectedBytes: updatedBytes
+    )
+    projection.fileSelectionRevision = coordinator.fileSelectionRevision
+    fileSelectionProjection = projection
   }
 
   /// Sets the preferred priority for `index` and applies the backend-compatible projection.
   public func setFilePriority(_ priority: TorrentFilePriority, for index: Int) {
-    mutateFileSelection { selection, _ in
-      selection.setPriority(priority, for: index)
+    guard case .preview(let preview) = coordinator.state,
+      let payloadIndex = preview.prepared.payloadIndex
+    else {
+      return
     }
+    var projection = resolveFileSelectionProjection(for: preview, payloadIndex: payloadIndex)
+    var nextPreferred = preferredFileSelection ?? projection.selection
+    preferredFileSelection = nil
+    nextPreferred.setPriority(priority, for: index)
+    preferredFileSelection = nextPreferred
+
+    guard payloadIndex.payloadIndices.contains(index) else {
+      fileSelectionProjection = projection
+      return
+    }
+    let projectedPriority =
+      projection.supportedPrioritySet.contains(priority) ? priority : .normal
+    guard projection.selection.priority(for: index) != projectedPriority else {
+      fileSelectionProjection = projection
+      return
+    }
+    projection.selection.setPriority(projectedPriority, for: index)
+    let updatedSelection = projection.selection
+    let updatedCount = projection.selectedFileCount
+    let updatedBytes = projection.selectedBytes
+    coordinator.updateFileSelection(
+      updatedSelection,
+      selectedFileCount: updatedCount,
+      selectedBytes: updatedBytes
+    )
+    projection.fileSelectionRevision = coordinator.fileSelectionRevision
+    fileSelectionProjection = projection
   }
 
   /// Selects all non-padding files while keeping preserved priorities intact.
   public func selectAllFiles() {
-    mutateFileSelection { selection, files in
-      selection.selectAll(files: files)
+    guard case .preview(let preview) = coordinator.state,
+      let payloadIndex = preview.prepared.payloadIndex
+    else {
+      return
     }
+    var projection = resolveFileSelectionProjection(for: preview, payloadIndex: payloadIndex)
+    var nextPreferred = preferredFileSelection ?? projection.selection
+    preferredFileSelection = nil
+    nextPreferred.selectAll(payloadIndices: payloadIndex.payloadIndices)
+    preferredFileSelection = nextPreferred
+
+    projection.selection.selectAll(payloadIndices: payloadIndex.payloadIndices)
+    projection.selectedFileCount = payloadIndex.payloadFiles.count
+    projection.selectedBytes = payloadIndex.totalBytes
+    let updatedSelection = projection.selection
+    let updatedCount = projection.selectedFileCount
+    let updatedBytes = projection.selectedBytes
+    coordinator.updateFileSelection(
+      updatedSelection,
+      selectedFileCount: updatedCount,
+      selectedBytes: updatedBytes
+    )
+    projection.fileSelectionRevision = coordinator.fileSelectionRevision
+    fileSelectionProjection = projection
   }
 
   /// Deselects every file in the active torrent.
   public func deselectAllFiles() {
-    mutateFileSelection { selection, _ in
-      selection.deselectAll()
+    guard case .preview(let preview) = coordinator.state,
+      let payloadIndex = preview.prepared.payloadIndex
+    else {
+      return
     }
+    var projection = resolveFileSelectionProjection(for: preview, payloadIndex: payloadIndex)
+    var nextPreferred = preferredFileSelection ?? projection.selection
+    preferredFileSelection = nil
+    nextPreferred.deselectAll()
+    preferredFileSelection = nextPreferred
+
+    projection.selection.deselectAll()
+    projection.selectedFileCount = 0
+    projection.selectedBytes = 0
+    let updatedSelection = projection.selection
+    coordinator.updateFileSelection(
+      updatedSelection,
+      selectedFileCount: 0,
+      selectedBytes: 0
+    )
+    projection.fileSelectionRevision = coordinator.fileSelectionRevision
+    fileSelectionProjection = projection
   }
 
   /// Submits the active preview and removes owned temporary files upon terminal completion.
@@ -314,6 +437,7 @@ public final class MobileManualImportSession {
     hasCompletedSubmission = true
     reusableInput = nil
     preferredFileSelection = nil
+    fileSelectionProjection = nil
     userStartImmediately = nil
     tempFilesBox.cleanupAll()
     return (targetProfile, outcome)
@@ -332,6 +456,7 @@ public final class MobileManualImportSession {
     coordinator.reset()
     reusableInput = nil
     preferredFileSelection = nil
+    fileSelectionProjection = nil
     userStartImmediately = nil
     clearServerSpecificFields()
     tempFilesBox.cleanupAll()
@@ -349,6 +474,7 @@ public final class MobileManualImportSession {
     coordinator.cancel()
     reusableInput = nil
     preferredFileSelection = nil
+    fileSelectionProjection = nil
     userStartImmediately = nil
     clearServerSpecificFields()
     tempFilesBox.cleanupAll()
@@ -366,6 +492,7 @@ public final class MobileManualImportSession {
     activePrepareTask = nil
     reusableInput = nil
     preferredFileSelection = nil
+    fileSelectionProjection = nil
     userStartImmediately = nil
     if !hasCompletedSubmission {
       coordinator.cancel()
@@ -435,27 +562,72 @@ public final class MobileManualImportSession {
       activeCoordinator.refreshDirectoryPresets(livePresets)
     }
     if case .preview(let preview) = activeCoordinator.state {
+      if preview.prepared.payloadIndex != nil {
+        seedFileSelectionProjection(for: preview)
+      } else {
+        fileSelectionProjection = nil
+      }
       showDestination(preview.destinationDir)
       labelsText = preview.selectedLabels.joined(separator: ", ")
+    } else {
+      fileSelectionProjection = nil
     }
   }
 
-  private func mutateFileSelection(
-    _ mutate: (inout MobileImportFileSelection, [TorrentParsedFile]) -> Void
-  ) {
-    guard case .preview(let preview) = coordinator.state,
-      let metadata = preview.prepared.metadata
-    else {
-      return
+  private func seedFileSelectionProjection(for preview: MobileImportPreview) {
+    fileSelectionProjection = FileSelectionProjection(
+      coordinatorID: ObjectIdentifier(coordinator),
+      fileSelectionRevision: coordinator.fileSelectionRevision,
+      submissionKey: preview.prepared.submissionKey,
+      supportedPriorityList: preview.supportedFilePriorities,
+      supportedPrioritySet: Set(preview.supportedFilePriorities),
+      selection: preview.fileSelection,
+      selectedFileCount: preview.selectedFileCount,
+      selectedBytes: preview.selectedBytes
+    )
+  }
+
+  private func resolveFileSelectionProjection(
+    for preview: MobileImportPreview,
+    payloadIndex: MobileImportPayloadIndex
+  ) -> FileSelectionProjection {
+    let coordinatorID = ObjectIdentifier(coordinator)
+    let revision = coordinator.fileSelectionRevision
+    let submissionKey = preview.prepared.submissionKey
+    if let existing = fileSelectionProjection,
+      existing.coordinatorID == coordinatorID,
+      existing.fileSelectionRevision == revision,
+      existing.submissionKey == submissionKey,
+      existing.supportedPriorityList == preview.supportedFilePriorities
+    {
+      fileSelectionProjection = nil
+      return existing
     }
-    var next = preferredFileSelection ?? preview.fileSelection
-    mutate(&next, metadata.files)
-    preferredFileSelection = next
-    coordinator.updateFileSelection(
-      next.compatible(
-        with: metadata.files,
-        supportedPriorities: preview.supportedFilePriorities
-      )
+    let isExternalUpdate =
+      fileSelectionProjection.map {
+        $0.coordinatorID == coordinatorID && $0.fileSelectionRevision != revision
+      } ?? false
+    let sourceSelection =
+      isExternalUpdate ? preview.fileSelection : (preferredFileSelection ?? preview.fileSelection)
+    let supportedSet = Set(preview.supportedFilePriorities)
+    let compatible = sourceSelection.compatible(
+      with: payloadIndex.payloadIndices,
+      supportedPriorities: supportedSet
+    )
+    if isExternalUpdate {
+      preferredFileSelection = compatible
+    }
+    let totals = payloadIndex.totals(for: compatible)
+    fileSelectionProjection = nil
+    return FileSelectionProjection(
+      coordinatorID: coordinatorID,
+      fileSelectionRevision: revision,
+      submissionKey: submissionKey,
+      supportedPriorityList: preview.supportedFilePriorities,
+      supportedPrioritySet: supportedSet,
+      selection: compatible,
+      selectedFileCount: totals.count,
+      selectedBytes: totals.bytes
     )
   }
 
