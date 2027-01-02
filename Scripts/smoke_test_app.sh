@@ -14,6 +14,8 @@
 #   --require-widget-extension     Require PurePTWidgetExtension.appex
 #   --forbid-widget-extension      Fail if PurePTWidgetExtension.appex exists
 #   --require-widget-provisioning  Require non-ad-hoc signing & profiles
+#   --require-quicklook-extension  Require PurePTQuickLookExtension.appex
+#   --forbid-quicklook-extension   Fail if PurePTQuickLookExtension.appex exists
 #   -h, --help                     Show this help message
 
 set -euo pipefail
@@ -50,6 +52,8 @@ Options:
   --require-widget-extension     Require & validate PurePTWidgetExtension.appex
   --forbid-widget-extension      Fail if PurePTWidgetExtension.appex exists
   --require-widget-provisioning  Require non-ad-hoc signing & matching profiles
+  --require-quicklook-extension  Require & validate Quick Look .appex
+  --forbid-quicklook-extension   Fail if PurePTQuickLookExtension.appex exists
   -h, --help                     Show this help message
 EOF
 }
@@ -1062,6 +1066,107 @@ for s in slices:
   )
 }
 
+validate_quicklook_extension() {
+  local app_path="$1"
+  local require_ql="${2:-0}"
+  local forbid_ql="${3:-0}"
+  local appex_dir="${app_path}/Contents/PlugIns/PurePTQuickLookExtension.appex"
+  local appex_plist="${appex_dir}/Contents/Info.plist"
+  local appex_exec="${appex_dir}/Contents/MacOS/PurePTQuickLookExtension"
+  local appex_res="${appex_dir}/Contents/Resources"
+
+  if [[ "${forbid_ql}" -eq 1 ]]; then
+    if [[ -e "${appex_dir}" ]]; then
+      err "Unexpected Quick Look extension present at ${appex_dir}" \
+        "(--forbid-quicklook-extension)."
+      return 1
+    fi
+    return 0
+  fi
+
+  if [[ "${require_ql}" -eq 0 && ! -e "${appex_dir}" ]]; then
+    echo "==> Skipping Quick Look extension check (not embedded)."
+    return 0
+  fi
+
+  echo "==> Validating PurePTQuickLookExtension.appex..."
+  if [[ ! -d "${appex_dir}" ]]; then
+    err "Missing Quick Look extension bundle: ${appex_dir}"
+    return 1
+  fi
+  if [[ ! -x "${appex_exec}" ]]; then
+    err "Missing or non-executable Quick Look binary: ${appex_exec}"
+    return 1
+  fi
+  if [[ ! -f "${appex_plist}" ]]; then
+    err "Missing Quick Look Info.plist: ${appex_plist}"
+    return 1
+  fi
+  plutil -lint "${appex_plist}" >/dev/null || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":CFBundleIdentifier" "com.purept.app.quicklook" \
+    || return 1
+  assert_plist_equals \
+    "${appex_plist}" ":NSExtension:NSExtensionPointIdentifier" \
+    "com.apple.quicklook.preview" || return 1
+  assert_plist_contains \
+    "${appex_plist}" \
+    ":NSExtension:NSExtensionAttributes:QLSupportedContentTypes" \
+    "org.bittorrent.torrent" || return 1
+  local data_based=""
+  data_based="$(
+    plist_print "${appex_plist}" \
+      ":NSExtension:NSExtensionAttributes:QLIsDataBasedPreview" 2>/dev/null \
+      || true
+  )"
+  if [[ "${data_based}" != "true" ]]; then
+    err "Quick Look extension must declare QLIsDataBasedPreview=true."
+    return 1
+  fi
+
+  local lang
+  for lang in en es zh-Hans; do
+    local strings_file="${appex_res}/${lang}.lproj/Localizable.strings"
+    if [[ ! -s "${strings_file}" ]]; then
+      err "Missing or empty Quick Look localization file: ${strings_file}"
+      return 1
+    fi
+  done
+
+  (
+    local tmp_dir=""
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/purept-ql-smoke.XXXXXX")"
+    trap 'rm -rf "${tmp_dir}"' EXIT
+    local ql_ent="${tmp_dir}/ql.entitlements.plist"
+    if ! codesign -d --entitlements - --xml "${appex_dir}" \
+      >"${ql_ent}" 2>/dev/null || [[ ! -s "${ql_ent}" ]]; then
+      err "Missing signed entitlements on Quick Look extension: ${appex_dir}"
+      exit 1
+    fi
+    plutil -lint "${ql_ent}" >/dev/null || exit 1
+    local sandbox=""
+    sandbox="$(
+      plist_print "${ql_ent}" ":com.apple.security.app-sandbox" 2>/dev/null \
+        || true
+    )"
+    if [[ "${sandbox}" != "true" ]]; then
+      err "Quick Look extension must enable com.apple.security.app-sandbox."
+      exit 1
+    fi
+    local net_key
+    for net_key in \
+      com.apple.security.network.client \
+      com.apple.security.network.server; do
+      local net_val=""
+      net_val="$(plist_print "${ql_ent}" ":${net_key}" 2>/dev/null || true)"
+      if [[ "${net_val}" == "true" ]]; then
+        err "Quick Look extension must remain offline (found ${net_key}=true)."
+        exit 1
+      fi
+    done
+  )
+}
+
 verify_isolated_launch() {
   local app_exec="$1"
   local launch_seconds="$2"
@@ -1148,6 +1253,8 @@ main() {
   local require_widget=0
   local forbid_widget=0
   local require_widget_provisioning=0
+  local require_quicklook=0
+  local forbid_quicklook=0
   local app_path=""
 
   while [[ "$#" -gt 0 ]]; do
@@ -1189,6 +1296,14 @@ main() {
         require_widget_provisioning=1
         shift
         ;;
+      --require-quicklook-extension)
+        require_quicklook=1
+        shift
+        ;;
+      --forbid-quicklook-extension)
+        forbid_quicklook=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -1224,6 +1339,11 @@ main() {
       "with --forbid-widget-extension."
     exit 2
   fi
+  if [[ "${require_quicklook}" -eq 1 && "${forbid_quicklook}" -eq 1 ]]; then
+    err "Cannot combine --require-quicklook-extension" \
+      "with --forbid-quicklook-extension."
+    exit 2
+  fi
 
   validate_bundle_structure "${app_path}"
   validate_info_plist "${app_path}/Contents/Info.plist"
@@ -1236,6 +1356,10 @@ main() {
     "${require_widget}" \
     "${forbid_widget}" \
     "${require_widget_provisioning}"
+  validate_quicklook_extension \
+    "${app_path}" \
+    "${require_quicklook}" \
+    "${forbid_quicklook}"
 
   if [[ "${skip_launch}" -eq 0 ]]; then
     local app_exec="${app_path}/Contents/MacOS/PurePT"
