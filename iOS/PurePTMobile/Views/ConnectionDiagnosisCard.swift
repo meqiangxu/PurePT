@@ -42,6 +42,16 @@ struct ConnectionDiagnosisCard: View {
         .foregroundStyle(.primary)
         .fixedSize(horizontal: false, vertical: true)
 
+      if let hint = diagnosis.quickNextStepHint {
+        Label(hint, systemImage: "lightbulb.fill")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(iconColor)
+          .padding(8)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(iconColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
       if let note = diagnosis.certificateValidationNote {
         Label(note, systemImage: "lock.shield.fill")
           .font(.caption)

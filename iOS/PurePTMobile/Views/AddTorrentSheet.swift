@@ -496,7 +496,7 @@ struct AddTorrentSheet<PresetSheet: View, ProSheet: View>: View {
       }
       LabeledContent(L10n.string("PT Safe Mode")) {
         let verified = preview.safetyReport.ptSafeAssessment.isVerified
-        Label(
+        MobileLabeledStatusValue(
           preview.safetyReport.ptSafeAssessment.badgeTitle,
           systemImage: preview.safetyReport.ptSafeAssessment.symbolName
         )

@@ -427,6 +427,7 @@ public final class RemoteTransferBrowser {
   private var searchIndexGeneration: UInt64 = 0
   private var searchIndexBuildLocale: String?
   private var searchIndexBuildGeneration: UInt64?
+  private var searchIndexBuildServerGeneration: UInt64?
   private var pendingSearchIndexUpdates: [TorrentID: Torrent] = [:]
   private var pendingSearchIndexRemovals: Set<TorrentID> = []
   @ObservationIgnored private var searchIndexBuildTask: Task<Void, Never>?
@@ -652,6 +653,7 @@ public final class RemoteTransferBrowser {
     for task in manualRefreshes.values { task.cancel() }
     manualRefreshes.removeAll()
     isRefreshing = false
+    cancelInFlightSearchIndexBuild()
   }
 
   private func resetServerState() {
@@ -1029,6 +1031,7 @@ public final class RemoteTransferBrowser {
         viewState = .failed(message: message)
       }
     }
+    recoverCachedSearchIndexIfNeeded()
   }
 
   private func recordFetchFailure(
@@ -1062,6 +1065,7 @@ public final class RemoteTransferBrowser {
         viewState = .failed(message: redacted)
       }
     }
+    recoverCachedSearchIndexIfNeeded()
   }
 
   private nonisolated static func fetchDelta(
@@ -1142,7 +1146,10 @@ public final class RemoteTransferBrowser {
           localeIdentifier: localeID
         )
         searchIndexIncrementalUpdateCountForTesting += 1
-      } else if searchIndexBuildTask != nil, searchIndexBuildLocale == localeID {
+      } else if searchIndexBuildTask != nil,
+        searchIndexBuildServerGeneration == serverGeneration,
+        searchIndexBuildLocale == localeID
+      {
         bufferSearchIndexDelta(
           updated: mergeResult.changedTorrents,
           removedIDs: mergeResult.actuallyRemovedIDs
@@ -1217,9 +1224,49 @@ public final class RemoteTransferBrowser {
     searchIndexBuildTask = nil
     searchIndexBuildLocale = nil
     searchIndexBuildGeneration = nil
+    searchIndexBuildServerGeneration = nil
     pendingSearchIndexUpdates.removeAll(keepingCapacity: false)
     pendingSearchIndexRemovals.removeAll(keepingCapacity: false)
     isSearchIndexing = false
+  }
+
+  private func isCurrentSearchIndexBuild(
+    serverGeneration expectedServerGeneration: UInt64,
+    indexGeneration expectedIndexGeneration: UInt64,
+    localeID: String
+  ) -> Bool {
+    serverGeneration == expectedServerGeneration
+      && searchIndexGeneration == expectedIndexGeneration
+      && searchIndexBuildServerGeneration == expectedServerGeneration
+      && searchIndexBuildGeneration == expectedIndexGeneration
+      && searchIndexBuildLocale == localeID
+  }
+
+  private func clearSearchIndexBuildState() {
+    searchIndexBuildTask = nil
+    searchIndexBuildLocale = nil
+    searchIndexBuildGeneration = nil
+    searchIndexBuildServerGeneration = nil
+    pendingSearchIndexUpdates.removeAll(keepingCapacity: false)
+    pendingSearchIndexRemovals.removeAll(keepingCapacity: false)
+    isSearchIndexing = false
+  }
+
+  private func recoverCachedSearchIndexIfNeeded() {
+    guard serverProfile != nil,
+      hasCompletedInitialFullSync,
+      !torrents.isEmpty,
+      sceneActivity != .background
+    else {
+      return
+    }
+    let localeID = L10n.currentLocale
+    let locale = Locale(identifier: localeID)
+    let preparedQuery = TransferSearchIndex.prepareQuery(searchQuery, locale: locale)
+    guard !preparedQuery.isEmpty else { return }
+    let needsBuild = !searchIndex.isBuilt || searchIndex.localeIdentifier != localeID
+    guard needsBuild else { return }
+    recomputeVisibleRows()
   }
 
   private func bufferSearchIndexDelta(updated: [Torrent], removedIDs: [TorrentID]) {
@@ -1286,6 +1333,7 @@ public final class RemoteTransferBrowser {
       return
     }
     if searchIndexBuildTask != nil,
+      searchIndexBuildServerGeneration == serverGeneration,
       searchIndexBuildLocale == localeID,
       searchIndexBuildGeneration == searchIndexGeneration
     {
@@ -1299,6 +1347,7 @@ public final class RemoteTransferBrowser {
     let customBuilder = searchIndexBuilderForTesting
     searchIndexBuildLocale = localeID
     searchIndexBuildGeneration = expectedIndexGeneration
+    searchIndexBuildServerGeneration = expectedServerGeneration
     searchIndexBuildCountForTesting += 1
     isSearchIndexing = true
 
@@ -1325,9 +1374,11 @@ public final class RemoteTransferBrowser {
 
       guard let self,
         !Task.isCancelled,
-        self.serverGeneration == expectedServerGeneration,
-        self.searchIndexGeneration == expectedIndexGeneration,
-        self.searchIndexBuildLocale == localeID
+        self.isCurrentSearchIndexBuild(
+          serverGeneration: expectedServerGeneration,
+          indexGeneration: expectedIndexGeneration,
+          localeID: localeID
+        )
       else {
         return
       }
@@ -1339,21 +1390,18 @@ public final class RemoteTransferBrowser {
         built.isBuilt,
         built.localeIdentifier == localeID
       else {
-        self.searchIndexBuildTask = nil
-        self.searchIndexBuildLocale = nil
-        self.searchIndexBuildGeneration = nil
-        self.pendingSearchIndexUpdates.removeAll(keepingCapacity: false)
-        self.pendingSearchIndexRemovals.removeAll(keepingCapacity: false)
-        self.isSearchIndexing = false
+        self.clearSearchIndexBuildState()
         return
       }
 
       var finishedIndex = built
       while true {
         guard !Task.isCancelled,
-          self.serverGeneration == expectedServerGeneration,
-          self.searchIndexGeneration == expectedIndexGeneration,
-          self.searchIndexBuildLocale == localeID
+          self.isCurrentSearchIndexBuild(
+            serverGeneration: expectedServerGeneration,
+            indexGeneration: expectedIndexGeneration,
+            localeID: localeID
+          )
         else {
           return
         }
@@ -1386,13 +1434,28 @@ public final class RemoteTransferBrowser {
         } onCancel: {
           deltaWorker.cancel()
         }
+        guard !Task.isCancelled,
+          self.isCurrentSearchIndexBuild(
+            serverGeneration: expectedServerGeneration,
+            indexGeneration: expectedIndexGeneration,
+            localeID: localeID
+          )
+        else {
+          return
+        }
         self.searchIndexIncrementalUpdateCountForTesting += 1
       }
 
-      self.searchIndexBuildTask = nil
-      self.searchIndexBuildLocale = nil
-      self.searchIndexBuildGeneration = nil
-      self.isSearchIndexing = false
+      guard !Task.isCancelled,
+        self.isCurrentSearchIndexBuild(
+          serverGeneration: expectedServerGeneration,
+          indexGeneration: expectedIndexGeneration,
+          localeID: localeID
+        )
+      else {
+        return
+      }
+      self.clearSearchIndexBuildState()
       self.searchIndex = finishedIndex
       self.recomputeVisibleRows()
     }

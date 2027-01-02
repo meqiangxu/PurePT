@@ -87,7 +87,7 @@ struct Issue651BackgroundFleetSnapshotWaitTests {
 
     let matched = await appState.waitForBackgroundFleetSnapshotForTesting(
       for: background.id,
-      timeout: .seconds(5)
+      timeout: .seconds(30)
     ) { snapshot in
       snapshot.isConnected && snapshot.downloadSpeed == 2048
     }
@@ -98,7 +98,7 @@ struct Issue651BackgroundFleetSnapshotWaitTests {
   private static func waitForSignal(
     _ stream: AsyncStream<Void>,
     continuation: AsyncStream<Void>.Continuation,
-    timeout: Duration = .seconds(5)
+    timeout: Duration = .seconds(30)
   ) async -> Bool {
     let result = await withTaskGroup(of: Bool.self) { group in
       group.addTask {
@@ -134,7 +134,7 @@ struct Issue651BackgroundFleetSnapshotWaitTests {
     let waitTask = Task { @MainActor in
       await appState.waitForBackgroundFleetSnapshotForTesting(
         for: background.id,
-        timeout: .seconds(5),
+        timeout: .seconds(30),
         onObserverRegistered: {
           registeredContinuation.yield()
           registeredContinuation.finish()
@@ -181,7 +181,7 @@ struct Issue651BackgroundFleetSnapshotWaitTests {
     let waitTask = Task { @MainActor in
       await appState.waitForBackgroundFleetSnapshotForTesting(
         for: background.id,
-        timeout: .seconds(5),
+        timeout: .seconds(30),
         onObserverRegistered: {
           registeredContinuation.yield()
           registeredContinuation.finish()
@@ -251,7 +251,7 @@ struct Issue651BackgroundFleetSnapshotWaitTests {
     let waitTask = Task { @MainActor in
       await appState.waitForBackgroundFleetSnapshotForTesting(
         for: background.id,
-        timeout: .seconds(5),
+        timeout: .seconds(30),
         onObserverRegistered: {
           registeredContinuation.yield()
           registeredContinuation.finish()

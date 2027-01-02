@@ -18,6 +18,7 @@
 		A10000040000000000000009 /* PurePTCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000080000000000000005 /* PurePTCore */; };
 		A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000014 /* ConnectionDiagnosisCard.swift */; };
 		A10000040000000000000011 /* ServerEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000015 /* ServerEditorSheet.swift */; };
+		A10000040000000000000044 /* ServerConnectionImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000044 /* ServerConnectionImportSheet.swift */; };
 		A10000040000000000000012 /* TransferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000016 /* TransferBrowserView.swift */; };
 		A10000040000000000000013 /* TransferRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000017 /* TransferRowView.swift */; };
 		A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000018 /* PTSafeModeStatusCard.swift */; };
@@ -50,6 +51,7 @@
 		A10000040000000000000584 /* Issue584ServerEditorPTSafeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000584 /* Issue584ServerEditorPTSafeTests.swift */; };
 		A10000040000000000000581 /* Issue581ShareExtensionLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000581 /* Issue581ShareExtensionLoaderTests.swift */; };
 		A10000040000000000000579 /* Issue579ServerIdentityLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000579 /* Issue579ServerIdentityLayoutTests.swift */; };
+		A10000040000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift */; };
 		A10000090000000000000010 /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */; };
 		A10000090000000000000011 /* ShareExtensionRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000090000000000000003 /* ShareExtensionRootView.swift */; };
@@ -110,6 +112,7 @@
 		A10000030000000000000012 /* PurePTMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePTMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000030000000000000014 /* ConnectionDiagnosisCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDiagnosisCard.swift; sourceTree = "<group>"; };
 		A10000030000000000000015 /* ServerEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerEditorSheet.swift; sourceTree = "<group>"; };
+		A10000030000000000000044 /* ServerConnectionImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConnectionImportSheet.swift; sourceTree = "<group>"; };
 		A10000030000000000000016 /* TransferBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferBrowserView.swift; sourceTree = "<group>"; };
 		A10000030000000000000017 /* TransferRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferRowView.swift; sourceTree = "<group>"; };
 		A10000030000000000000018 /* PTSafeModeStatusCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTSafeModeStatusCard.swift; sourceTree = "<group>"; };
@@ -142,6 +145,7 @@
 		A10000030000000000000584 /* Issue584ServerEditorPTSafeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue584ServerEditorPTSafeTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000581 /* Issue581ShareExtensionLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue581ShareExtensionLoaderTests.swift; sourceTree = "<group>"; };
 		A10000030000000000000579 /* Issue579ServerIdentityLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue579ServerIdentityLayoutTests.swift; sourceTree = "<group>"; };
+		A10000030000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Issue665LabeledContentAndDiagnosticsTests.swift; sourceTree = "<group>"; };
 		A10000090000000000000001 /* ShareExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShareExtension.xcconfig; sourceTree = "<group>"; };
 		A10000090000000000000002 /* ShareExtensionAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionAttachmentLoader.swift; sourceTree = "<group>"; };
 		A10000090000000000000003 /* ShareExtensionRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionRootView.swift; sourceTree = "<group>"; };
@@ -297,6 +301,7 @@
 				A10000030000000000000019 /* SafetySettingsView.swift */,
 				A10000030000000000000037 /* ServerDirectoryPresetsView.swift */,
 				A10000030000000000000015 /* ServerEditorSheet.swift */,
+				A10000030000000000000044 /* ServerConnectionImportSheet.swift */,
 				A10000030000000000000020 /* TaskDetailView.swift */,
 				A10000030000000000000016 /* TransferBrowserView.swift */,
 				A10000030000000000000017 /* TransferRowView.swift */,
@@ -318,6 +323,7 @@
 				A10000030000000000000584 /* Issue584ServerEditorPTSafeTests.swift */,
 				A10000030000000000000581 /* Issue581ShareExtensionLoaderTests.swift */,
 				A10000030000000000000579 /* Issue579ServerIdentityLayoutTests.swift */,
+				A10000030000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift */,
 				A10000020000000000000011 /* Resources */,
 			);
 			path = PurePTMobileTests;
@@ -489,6 +495,7 @@
 				A10000040000000000000006 /* MobileShellView.swift in Sources */,
 				A10000040000000000000010 /* ConnectionDiagnosisCard.swift in Sources */,
 				A10000040000000000000011 /* ServerEditorSheet.swift in Sources */,
+				A10000040000000000000044 /* ServerConnectionImportSheet.swift in Sources */,
 				A10000040000000000000012 /* TransferBrowserView.swift in Sources */,
 				A10000040000000000000013 /* TransferRowView.swift in Sources */,
 				A10000040000000000000014 /* PTSafeModeStatusCard.swift in Sources */,
@@ -525,6 +532,7 @@
 				A10000040000000000000584 /* Issue584ServerEditorPTSafeTests.swift in Sources */,
 				A10000040000000000000581 /* Issue581ShareExtensionLoaderTests.swift in Sources */,
 				A10000040000000000000579 /* Issue579ServerIdentityLayoutTests.swift in Sources */,
+				A10000040000000000000665 /* Issue665LabeledContentAndDiagnosticsTests.swift in Sources */,
 				A1000009000000000000009F /* ShareExtensionAttachmentLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

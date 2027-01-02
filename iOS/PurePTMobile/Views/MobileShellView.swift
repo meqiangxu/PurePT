@@ -674,7 +674,7 @@ struct MobileShellView: View {
   private var mobileProSection: some View {
     Section {
       LabeledContent(L10n.string("Status")) {
-        Label(mobileProStatusLabel, systemImage: mobileProStatusSymbol)
+        MobileLabeledStatusValue(mobileProStatusLabel, systemImage: mobileProStatusSymbol)
           .foregroundStyle(mobileProStatusColor)
       }
 
@@ -846,7 +846,7 @@ struct MobileShellView: View {
             value: server.profile.username.isEmpty ? L10n.string("None") : server.profile.username
           )
           LabeledContent(L10n.string("Keychain")) {
-            Label(
+            MobileLabeledStatusValue(
               server.hasStoredPassword
                 ? L10n.string("Password Stored") : L10n.string("No Password"),
               systemImage: server.hasStoredPassword ? "key.fill" : "key"
@@ -898,12 +898,15 @@ struct MobileShellView: View {
             }
           case .succeeded(let summary):
             LabeledContent(L10n.string("Status")) {
-              Label(L10n.string("Connected"), systemImage: "checkmark.circle.fill")
-                .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
+              MobileLabeledStatusValue(
+                L10n.string("Connected"),
+                systemImage: "checkmark.circle.fill"
+              )
+              .foregroundStyle(MobileTheme.successForeground.color(for: colorScheme))
             }
             LabeledContent(L10n.string("Version"), value: summary.daemonVersion)
             LabeledContent(L10n.string("PT Safe")) {
-              Label(
+              MobileLabeledStatusValue(
                 summary.ptSafeAssessment.badgeTitle,
                 systemImage: summary.ptSafeAssessment.symbolName
               )
@@ -1038,20 +1041,40 @@ struct MobileShellView: View {
     return .secondary
   }
 
+  private func diagnosticsDaemonColor(
+    for status: MobileShellModel.DiagnosticsPTSafeStatus
+  ) -> Color {
+    if status.isDaemonVerified {
+      return MobileTheme.successForeground.color(for: colorScheme)
+    }
+    if status.isDaemonUnsafe {
+      return MobileTheme.warningForeground.color(for: colorScheme)
+    }
+    return .secondary
+  }
+
   private var foundationSection: some View {
-    Section(L10n.string("Diagnostics")) {
+    let status = model.diagnosticsPTSafeStatus
+    return Section(L10n.string("Diagnostics")) {
       LabeledContent(L10n.string("Version"), value: model.appVersion)
       LabeledContent(L10n.string("Platform"), value: model.operatingSystemName)
       LabeledContent(L10n.string("PT Safe Mode")) {
-        Label(
-          model.ptSafeModeEnabled ? L10n.string("Enabled") : L10n.string("Disabled"),
-          systemImage: model.ptSafeModeEnabled ? "lock.shield.fill" : "exclamationmark.shield"
+        MobileLabeledStatusValue(
+          status.policyLabel,
+          systemImage: status.policySymbolName
         )
         .foregroundStyle(
-          model.ptSafeModeEnabled
+          status.policyEnabled
             ? MobileTheme.successForeground.color(for: colorScheme)
             : MobileTheme.warningForeground.color(for: colorScheme)
         )
+      }
+      LabeledContent(L10n.string("Daemon PT Safe")) {
+        MobileLabeledStatusValue(
+          status.daemonBadgeTitle,
+          systemImage: status.daemonSymbolName
+        )
+        .foregroundStyle(diagnosticsDaemonColor(for: status))
       }
       LabeledContent(
         L10n.string("Backend Mode"),
@@ -1131,7 +1154,7 @@ struct MobileShellView: View {
           value: Formatters.count(summary.activeTorrentCount)
         )
         LabeledContent(L10n.string("Daemon PT Safe")) {
-          Label(
+          MobileLabeledStatusValue(
             summary.isPTSafe ? L10n.string("Yes") : L10n.string("No"),
             systemImage: summary.isPTSafe ? "lock.shield.fill" : "exclamationmark.shield.fill"
           )
@@ -1157,7 +1180,7 @@ struct MobileShellView: View {
   }
 
   private func statusBadge(available: Bool) -> some View {
-    Label(
+    MobileLabeledStatusValue(
       available ? L10n.string("Found") : L10n.string("Missing"),
       systemImage: available ? "checkmark.circle.fill" : "xmark.circle.fill"
     )
