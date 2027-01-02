@@ -560,6 +560,7 @@ extension AppState {
     cachedSeedingAggregation = nil
     cachedSeedingAnalytics = nil
     invalidateActiveFleetSummaries()
+    fleetBridge.invalidateActiveFleetDisambiguators()
     invalidateFilteredTorrentsCache()
     rebuildHitAndRunEvaluations()
     selectionObservationStore.prune(retaining: { torrentsByID[$0] != nil })
@@ -888,6 +889,7 @@ extension AppState {
     var fleetSearchRelevantChanged = !removedIDs.isEmpty
     var fleetBrowserStructuralChanged = !removedIDs.isEmpty
     var fleetBrowserVolatileChanged = false
+    var fleetBrowserVolatileChangedIDs: [TorrentID] = []
     var reclaimChange: ReclaimChange =
       removedIDs.isEmpty && !hadDuplicateTorrentIDs ? .none : .payload
     var activityChanged = false
@@ -968,8 +970,9 @@ extension AppState {
       {
         fleetBrowserStructuralChanged = true
       }
-      if !fleetBrowserVolatileChanged && !Self.fleetBrowserVolatileFieldsMatch(previous, torrent) {
+      if !Self.fleetBrowserVolatileFieldsMatch(previous, torrent) {
         fleetBrowserVolatileChanged = true
+        fleetBrowserVolatileChangedIDs.append(torrent.id)
       }
       if canPreserveDerivedSummary && !Self.derivedSummaryContributionMatches(previous, torrent) {
         canPreserveDerivedSummary = false
@@ -1087,13 +1090,19 @@ extension AppState {
     if fleetSearchRelevantChanged {
       fleetSearchRevision &+= 1
       fleetBrowserRevision &+= 1
+      fleetBridge.invalidateActiveFleetDisambiguators()
     } else if fleetBrowserStructuralChanged {
       fleetBrowserRevision &+= 1
+      fleetBridge.invalidateActiveFleetDisambiguators()
       if activityChanged {
         fleetActivityRevision &+= 1
       }
     } else {
       if fleetBrowserVolatileChanged {
+        fleetBridge.recordPendingFleetRateChanges(
+          fleetBrowserVolatileChangedIDs,
+          totalTorrentCount: merged.count
+        )
         fleetBrowserRateRevision &+= 1
       }
       if activityChanged {
