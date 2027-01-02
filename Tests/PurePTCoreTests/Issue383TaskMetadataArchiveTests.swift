@@ -106,10 +106,20 @@ struct Issue383TaskMetadataArchiveTests {
       ("private", bencodeInt(isPrivate ? 1 : 0)),
     ])
     let hash = SHA256.hash(data: infoData).map { String(format: "%02x", $0) }.joined()
-    let rootData = bencodeDict([
+    var rootEntries: [(String, Data)] = [
       ("announce", bencodeString(announce)),
       ("info", infoData),
-    ])
+    ]
+    if length > pieceLength {
+      let pieceCount = Int(1 + (length - 1) / pieceLength)
+      let layer = Data(repeating: rootSeed &+ 1, count: pieceCount * 32)
+      var pieceLayers = Data("d".utf8)
+      pieceLayers.append(bencodeBytes(piecesRoot))
+      pieceLayers.append(bencodeBytes(layer))
+      pieceLayers.append(UInt8(ascii: "e"))
+      rootEntries.append(("piece layers", pieceLayers))
+    }
+    let rootData = bencodeDict(rootEntries)
     return (rootData, hash)
   }
 

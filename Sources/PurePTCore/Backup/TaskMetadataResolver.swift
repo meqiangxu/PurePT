@@ -449,6 +449,10 @@ public enum TaskMetadataValidator: Sendable {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }
 
+  private struct V2InfoSummary {
+    let requiredLayerByteCounts: [Data: Int]
+  }
+
   /// Validates root bencode framing, EOF, piece layers, and extracts all announce URLs.
   private static func inspectRootAndExtractAnnounceURLs(from data: Data) throws -> [String] {
     var cursor = data.startIndex
@@ -458,6 +462,8 @@ public enum TaskMetadataValidator: Sendable {
     cursor += 1
     var urls: [String] = []
     var sawInfo = false
+    var v2Info: V2InfoSummary?
+    var pieceLayers: [Data: Int]?
 
     while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
       guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
@@ -502,10 +508,16 @@ public enum TaskMetadataValidator: Sendable {
         }
         cursor += 1
       } else if key == "piece layers" {
-        try validatePieceLayers(in: data, cursor: &cursor)
+        guard pieceLayers == nil else {
+          throw TaskArchiveError.validationFailed("Duplicate BEP 52 piece layers dictionary.")
+        }
+        pieceLayers = try validatePieceLayers(in: data, cursor: &cursor)
       } else if key == "info" {
+        guard !sawInfo else {
+          throw TaskArchiveError.validationFailed("Duplicate info dictionary in torrent.")
+        }
         sawInfo = true
-        try validateInfoFileTreeIfPresent(in: data, cursor: &cursor)
+        v2Info = try validateInfoFileTreeIfPresent(in: data, cursor: &cursor)
       } else {
         guard skipStrictBencodeValue(in: data, cursor: &cursor, depth: 1) else {
           throw TaskArchiveError.validationFailed("Malformed bencode field in torrent.")
@@ -523,14 +535,19 @@ public enum TaskMetadataValidator: Sendable {
     guard sawInfo else {
       throw TaskArchiveError.validationFailed("Torrent file is missing required info dictionary.")
     }
+    try validateV2PieceLayersAssociation(v2Info: v2Info, pieceLayers: pieceLayers)
     return urls
   }
 
-  private static func validatePieceLayers(in data: Data, cursor: inout Data.Index) throws {
+  private static func validatePieceLayers(
+    in data: Data,
+    cursor: inout Data.Index
+  ) throws -> [Data: Int] {
     guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "d") else {
       throw TaskArchiveError.validationFailed("BEP 52 piece layers must be a dictionary.")
     }
     cursor += 1
+    var layers: [Data: Int] = [:]
     while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
       guard let rootKey = readStrictBencodeBytes(from: data, cursor: &cursor),
         rootKey.count == 32,
@@ -540,27 +557,86 @@ public enum TaskMetadataValidator: Sendable {
       else {
         throw TaskArchiveError.validationFailed("Invalid or unsupported BEP 52 piece layer entry.")
       }
+      guard layers.updateValue(layerBytes.count, forKey: rootKey) == nil else {
+        throw TaskArchiveError.validationFailed("Duplicate BEP 52 piece layer root entry.")
+      }
     }
     guard cursor < data.endIndex else {
       throw TaskArchiveError.validationFailed("Unterminated BEP 52 piece layers dictionary.")
     }
     cursor += 1
+    return layers
   }
 
-  /// Validates BEP 52 file tree whenever present inside a v2 or hybrid info dictionary.
+  private static func validateV2PieceLayersAssociation(
+    v2Info: V2InfoSummary?,
+    pieceLayers: [Data: Int]?
+  ) throws {
+    guard let v2Info else {
+      if pieceLayers != nil {
+        throw TaskArchiveError.validationFailed("Unexpected BEP 52 piece layers in non-v2 torrent.")
+      }
+      return
+    }
+    let required = v2Info.requiredLayerByteCounts
+    if required.isEmpty {
+      if let pieceLayers, !pieceLayers.isEmpty {
+        throw TaskArchiveError.validationFailed(
+          "Unexpected BEP 52 piece layer entry without a matching multi-piece file."
+        )
+      }
+      return
+    }
+    guard let pieceLayers else {
+      throw TaskArchiveError.validationFailed("Missing required BEP 52 piece layers dictionary.")
+    }
+    guard pieceLayers.count == required.count else {
+      throw TaskArchiveError.validationFailed(
+        "BEP 52 piece layers entries do not match multi-piece files."
+      )
+    }
+    for (root, expectedByteCount) in required {
+      guard let actualByteCount = pieceLayers[root] else {
+        throw TaskArchiveError.validationFailed("Missing BEP 52 piece layer for multi-piece file.")
+      }
+      guard actualByteCount == expectedByteCount else {
+        throw TaskArchiveError.validationFailed(
+          "BEP 52 piece layer byte count does not match expected piece count."
+        )
+      }
+    }
+  }
+
+  private struct V2FileLeafSummary {
+    let path: [String]
+    let length: Int64
+    let isPadding: Bool
+  }
+
+  /// Validates BEP 52 file tree and returns required piece layers for v2 or hybrid torrents.
   private static func validateInfoFileTreeIfPresent(
     in data: Data,
     cursor: inout Data.Index
-  ) throws {
+  ) throws -> V2InfoSummary? {
     guard cursor < data.endIndex, data[cursor] == UInt8(ascii: "d") else {
       throw TaskArchiveError.validationFailed("Torrent info value must be a dictionary.")
     }
     cursor += 1
+    var seenKeys = Set<Data>()
     var metaVersion: Int64?
+    var pieceLength: Int64?
     var fileTreeRange: Range<Data.Index>?
+    var v1SingleLength: Int64?
+    var v1FilesRange: Range<Data.Index>?
+    var hasV1Pieces = false
+    var rawName: String?
+    var rawNameUTF8: String?
     while cursor < data.endIndex && data[cursor] != UInt8(ascii: "e") {
       guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
         throw TaskArchiveError.validationFailed("Invalid key in info dictionary.")
+      }
+      guard seenKeys.insert(keyData).inserted else {
+        throw TaskArchiveError.validationFailed("Duplicate key in info dictionary.")
       }
       let key = decodeBencodeString(keyData)
       let valueStart = cursor
@@ -569,12 +645,36 @@ public enum TaskMetadataValidator: Sendable {
           throw TaskArchiveError.validationFailed("Invalid meta version integer.")
         }
         metaVersion = value
+      } else if key == "piece length" {
+        guard let value = readStrictBencodeInt(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid piece length integer.")
+        }
+        pieceLength = value
+      } else if key == "length" {
+        guard let value = readStrictBencodeInt(from: data, cursor: &cursor), value >= 0 else {
+          throw TaskArchiveError.validationFailed("Invalid length integer in info dictionary.")
+        }
+        v1SingleLength = value
+      } else if key == "name" {
+        guard let nameBytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid name in info dictionary.")
+        }
+        rawName = decodeBencodeString(nameBytes)
+      } else if key == "name.utf-8" {
+        guard let nameBytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid name.utf-8 in info dictionary.")
+        }
+        rawNameUTF8 = decodeBencodeString(nameBytes)
       } else {
         guard skipStrictBencodeValue(in: data, cursor: &cursor, depth: 2) else {
           throw TaskArchiveError.validationFailed("Malformed value inside info dictionary.")
         }
         if key == "file tree" {
           fileTreeRange = valueStart..<cursor
+        } else if key == "files" {
+          v1FilesRange = valueStart..<cursor
+        } else if key == "pieces" {
+          hasV1Pieces = true
         }
       }
     }
@@ -582,25 +682,218 @@ public enum TaskMetadataValidator: Sendable {
       throw TaskArchiveError.validationFailed("Unterminated info dictionary.")
     }
     cursor += 1
-    if metaVersion == 2, let range = fileTreeRange {
+    if metaVersion == 2 {
+      guard let validPieceLength = pieceLength,
+        validPieceLength >= 16_384,
+        validPieceLength.nonzeroBitCount == 1
+      else {
+        throw TaskArchiveError.validationFailed("Invalid piece length in BEP 52 info dictionary.")
+      }
+      guard let range = fileTreeRange else {
+        throw TaskArchiveError.validationFailed("BEP 52 torrent is missing required file tree.")
+      }
+      var requiredLayerByteCounts: [Data: Int] = [:]
+      var fileLengthsByRoot: [Data: Int64] = [:]
+      var leaves: [V2FileLeafSummary] = []
       var treeCursor = range.lowerBound
       try validateV2FileTreeNode(
         in: data,
         cursor: &treeCursor,
         end: range.upperBound,
-        depth: 0
+        depth: 0,
+        pathPrefix: [],
+        pieceLength: validPieceLength,
+        requiredLayerByteCounts: &requiredLayerByteCounts,
+        fileLengthsByRoot: &fileLengthsByRoot,
+        leaves: &leaves
       )
       guard treeCursor == range.upperBound else {
         throw TaskArchiveError.validationFailed("Trailing bytes in BEP 52 file tree.")
       }
+      if hasV1Pieces {
+        let torrentName = rawNameUTF8 ?? rawName
+        try validateHybridFileTreeMatchesV1Layout(
+          data: data,
+          v2Leaves: leaves,
+          v1SingleLength: v1SingleLength,
+          v1FilesRange: v1FilesRange,
+          torrentName: torrentName
+        )
+      }
+      return V2InfoSummary(requiredLayerByteCounts: requiredLayerByteCounts)
     }
+    return nil
+  }
+
+  private static func validateHybridFileTreeMatchesV1Layout(
+    data: Data,
+    v2Leaves: [V2FileLeafSummary],
+    v1SingleLength: Int64?,
+    v1FilesRange: Range<Data.Index>?,
+    torrentName: String?
+  ) throws {
+    let v2NonPadding = v2Leaves.filter { !$0.isPadding }
+    if let singleLength = v1SingleLength {
+      guard v1FilesRange == nil else {
+        throw TaskArchiveError.validationFailed("Hybrid torrent specifies both length and files.")
+      }
+      guard v2NonPadding.count == 1, v2NonPadding[0].length == singleLength else {
+        throw TaskArchiveError.validationFailed(
+          "Hybrid BEP 52 file tree does not match v1 single-file length."
+        )
+      }
+      return
+    }
+    guard let filesRange = v1FilesRange else {
+      throw TaskArchiveError.validationFailed("Hybrid torrent is missing v1 length or files.")
+    }
+    let v1NonPadding = try parseV1FilesForHybridCheck(in: data, range: filesRange)
+    guard v2NonPadding.count == v1NonPadding.count else {
+      throw TaskArchiveError.validationFailed(
+        "Hybrid BEP 52 file tree file count does not match v1 files list."
+      )
+    }
+    var v1ByPath: [[String]: Int64] = [:]
+    v1ByPath.reserveCapacity(v1NonPadding.count)
+    for entry in v1NonPadding {
+      guard v1ByPath.updateValue(entry.length, forKey: entry.path) == nil else {
+        throw TaskArchiveError.validationFailed("Duplicate path in hybrid v1 files list.")
+      }
+    }
+    var v2ByPath: [[String]: Int64] = [:]
+    v2ByPath.reserveCapacity(v2NonPadding.count)
+    for leaf in v2NonPadding {
+      guard v2ByPath.updateValue(leaf.length, forKey: leaf.path) == nil else {
+        throw TaskArchiveError.validationFailed("Duplicate path in hybrid BEP 52 file tree.")
+      }
+    }
+    if v2ByPath == v1ByPath {
+      return
+    }
+    if let torrentName,
+      !torrentName.isEmpty,
+      v2NonPadding.allSatisfy({ $0.path.count >= 2 && $0.path[0] == torrentName })
+    {
+      var strippedByPath: [[String]: Int64] = [:]
+      strippedByPath.reserveCapacity(v2NonPadding.count)
+      for leaf in v2NonPadding {
+        let relative = Array(leaf.path.dropFirst())
+        guard strippedByPath.updateValue(leaf.length, forKey: relative) == nil else {
+          throw TaskArchiveError.validationFailed("Duplicate path in hybrid BEP 52 file tree.")
+        }
+      }
+      if strippedByPath == v1ByPath {
+        return
+      }
+    }
+    throw TaskArchiveError.validationFailed(
+      "Hybrid BEP 52 file tree does not match v1 files layout."
+    )
+  }
+
+  private static func parseV1FilesForHybridCheck(
+    in data: Data,
+    range: Range<Data.Index>
+  ) throws -> [(path: [String], length: Int64)] {
+    var cursor = range.lowerBound
+    let end = range.upperBound
+    guard cursor < end, data[cursor] == UInt8(ascii: "l") else {
+      throw TaskArchiveError.validationFailed("Hybrid v1 files value must be a list.")
+    }
+    cursor += 1
+    var results: [(path: [String], length: Int64)] = []
+    while cursor < end && data[cursor] != UInt8(ascii: "e") {
+      guard cursor < end, data[cursor] == UInt8(ascii: "d") else {
+        throw TaskArchiveError.validationFailed("Hybrid v1 file entry must be a dictionary.")
+      }
+      cursor += 1
+      var seenKeys = Set<Data>()
+      var length: Int64?
+      var path: [String]?
+      var pathUTF8: [String]?
+      var isPadding = false
+      while cursor < end && data[cursor] != UInt8(ascii: "e") {
+        guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+          throw TaskArchiveError.validationFailed("Invalid key in hybrid v1 file entry.")
+        }
+        guard seenKeys.insert(keyData).inserted else {
+          throw TaskArchiveError.validationFailed("Duplicate key in hybrid v1 file entry.")
+        }
+        let key = decodeBencodeString(keyData)
+        if key == "length" {
+          guard let value = readStrictBencodeInt(from: data, cursor: &cursor), value >= 0 else {
+            throw TaskArchiveError.validationFailed("Invalid length in hybrid v1 file entry.")
+          }
+          length = value
+        } else if key == "attr" {
+          guard let attrBytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+            throw TaskArchiveError.validationFailed("Invalid attr in hybrid v1 file entry.")
+          }
+          isPadding = decodeBencodeString(attrBytes).contains("p")
+        } else if key == "path" {
+          path = try readStrictBencodeStringList(from: data, cursor: &cursor, end: end)
+        } else if key == "path.utf-8" {
+          pathUTF8 = try readStrictBencodeStringList(from: data, cursor: &cursor, end: end)
+        } else {
+          guard skipStrictBencodeValue(in: data, cursor: &cursor, depth: 3) else {
+            throw TaskArchiveError.validationFailed("Malformed value in hybrid v1 file entry.")
+          }
+        }
+      }
+      guard cursor < end else {
+        throw TaskArchiveError.validationFailed("Unterminated hybrid v1 file entry.")
+      }
+      cursor += 1
+      guard let fileLength = length, let filePath = pathUTF8 ?? path, !filePath.isEmpty else {
+        throw TaskArchiveError.validationFailed("Hybrid v1 file entry missing length or path.")
+      }
+      if !isPadding {
+        results.append((path: filePath, length: fileLength))
+      }
+    }
+    guard cursor < end else {
+      throw TaskArchiveError.validationFailed("Unterminated hybrid v1 files list.")
+    }
+    cursor += 1
+    guard cursor == end else {
+      throw TaskArchiveError.validationFailed("Trailing bytes in hybrid v1 files list.")
+    }
+    return results
+  }
+
+  private static func readStrictBencodeStringList(
+    from data: Data,
+    cursor: inout Data.Index,
+    end: Data.Index
+  ) throws -> [String] {
+    guard cursor < end, data[cursor] == UInt8(ascii: "l") else {
+      throw TaskArchiveError.validationFailed("Hybrid v1 file path must be a list.")
+    }
+    cursor += 1
+    var items: [String] = []
+    while cursor < end && data[cursor] != UInt8(ascii: "e") {
+      guard let bytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
+        throw TaskArchiveError.validationFailed("Invalid path component in hybrid v1 file.")
+      }
+      items.append(decodeBencodeString(bytes))
+    }
+    guard cursor < end else {
+      throw TaskArchiveError.validationFailed("Unterminated hybrid v1 file path list.")
+    }
+    cursor += 1
+    return items
   }
 
   private static func validateV2FileTreeNode(
     in data: Data,
     cursor: inout Data.Index,
     end: Data.Index,
-    depth: Int
+    depth: Int,
+    pathPrefix: [String],
+    pieceLength: Int64,
+    requiredLayerByteCounts: inout [Data: Int],
+    fileLengthsByRoot: inout [Data: Int64],
+    leaves: inout [V2FileLeafSummary]
   ) throws {
     guard depth < TorrentFileParser.maxBencodeDepth,
       cursor < end,
@@ -609,17 +902,30 @@ public enum TaskMetadataValidator: Sendable {
       throw TaskArchiveError.validationFailed("Invalid BEP 52 file tree dictionary.")
     }
     cursor += 1
+    var seenKeys = Set<Data>()
     var entryCount = 0
     var sawLeaf = false
     while cursor < end && data[cursor] != UInt8(ascii: "e") {
       guard let nameData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
         throw TaskArchiveError.validationFailed("Invalid BEP 52 file tree key.")
       }
+      guard seenKeys.insert(nameData).inserted else {
+        throw TaskArchiveError.validationFailed("Duplicate key in BEP 52 file tree dictionary.")
+      }
       let name = decodeBencodeString(nameData)
       entryCount += 1
       if name.isEmpty {
         sawLeaf = true
-        try validateV2FileLeaf(in: data, cursor: &cursor, end: end)
+        let leaf = try validateV2FileLeaf(
+          in: data,
+          cursor: &cursor,
+          end: end,
+          path: pathPrefix,
+          pieceLength: pieceLength,
+          requiredLayerByteCounts: &requiredLayerByteCounts,
+          fileLengthsByRoot: &fileLengthsByRoot
+        )
+        leaves.append(leaf)
       } else {
         guard name != ".",
           name != "..",
@@ -628,7 +934,17 @@ public enum TaskMetadataValidator: Sendable {
         else {
           throw TaskArchiveError.validationFailed("Invalid path component in BEP 52 file tree.")
         }
-        try validateV2FileTreeNode(in: data, cursor: &cursor, end: end, depth: depth + 1)
+        try validateV2FileTreeNode(
+          in: data,
+          cursor: &cursor,
+          end: end,
+          depth: depth + 1,
+          pathPrefix: pathPrefix + [name],
+          pieceLength: pieceLength,
+          requiredLayerByteCounts: &requiredLayerByteCounts,
+          fileLengthsByRoot: &fileLengthsByRoot,
+          leaves: &leaves
+        )
       }
     }
     guard cursor < end, entryCount > 0, !(sawLeaf && entryCount > 1) else {
@@ -640,18 +956,26 @@ public enum TaskMetadataValidator: Sendable {
   private static func validateV2FileLeaf(
     in data: Data,
     cursor: inout Data.Index,
-    end: Data.Index
-  ) throws {
+    end: Data.Index,
+    path: [String],
+    pieceLength: Int64,
+    requiredLayerByteCounts: inout [Data: Int],
+    fileLengthsByRoot: inout [Data: Int64]
+  ) throws -> V2FileLeafSummary {
     guard cursor < end, data[cursor] == UInt8(ascii: "d") else {
       throw TaskArchiveError.validationFailed("BEP 52 file leaf must be a dictionary.")
     }
     cursor += 1
+    var seenKeys = Set<Data>()
     var length: Int64?
-    var piecesRootLength: Int?
+    var piecesRoot: Data?
     var isPadding = false
     while cursor < end && data[cursor] != UInt8(ascii: "e") {
       guard let keyData = readStrictBencodeBytes(from: data, cursor: &cursor) else {
         throw TaskArchiveError.validationFailed("Invalid key in BEP 52 file leaf.")
+      }
+      guard seenKeys.insert(keyData).inserted else {
+        throw TaskArchiveError.validationFailed("Duplicate key in BEP 52 file leaf dictionary.")
       }
       let key = decodeBencodeString(keyData)
       if key == "length" {
@@ -663,7 +987,7 @@ public enum TaskMetadataValidator: Sendable {
         guard let bytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
           throw TaskArchiveError.validationFailed("Invalid pieces root in BEP 52 file leaf.")
         }
-        piecesRootLength = bytes.count
+        piecesRoot = bytes
       } else if key == "attr" {
         guard let attrBytes = readStrictBencodeBytes(from: data, cursor: &cursor) else {
           throw TaskArchiveError.validationFailed("Invalid attr in BEP 52 file leaf.")
@@ -678,10 +1002,27 @@ public enum TaskMetadataValidator: Sendable {
     guard cursor < end, let fileLength = length else {
       throw TaskArchiveError.validationFailed("BEP 52 file leaf missing required length.")
     }
-    if fileLength > 0 && !isPadding && piecesRootLength != 32 {
-      throw TaskArchiveError.validationFailed("BEP 52 file leaf missing 32-byte pieces root.")
+    if fileLength > 0 && !isPadding {
+      guard let root = piecesRoot, root.count == 32 else {
+        throw TaskArchiveError.validationFailed("BEP 52 file leaf missing 32-byte pieces root.")
+      }
+      if let existingLength = fileLengthsByRoot[root], existingLength != fileLength {
+        throw TaskArchiveError.validationFailed(
+          "Conflicting BEP 52 file lengths share the same pieces root."
+        )
+      }
+      fileLengthsByRoot[root] = fileLength
+      if fileLength > pieceLength {
+        let expectedPieceCount = 1 + (fileLength - 1) / pieceLength
+        guard expectedPieceCount <= Int64(Int.max / 32) else {
+          throw TaskArchiveError.validationFailed("BEP 52 file piece layer size overflow.")
+        }
+        let expectedByteCount = Int(expectedPieceCount) * 32
+        requiredLayerByteCounts[root] = expectedByteCount
+      }
     }
     cursor += 1
+    return V2FileLeafSummary(path: path, length: fileLength, isPadding: isPadding)
   }
 
   private static func readStrictBencodeInt(from data: Data, cursor: inout Data.Index) -> Int64? {
