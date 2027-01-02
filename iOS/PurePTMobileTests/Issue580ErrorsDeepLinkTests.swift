@@ -4,7 +4,7 @@ import Testing
 
 @testable import PurePTMobile
 
-@Suite("Issue #580 — iOS Errors deep link coalescing")
+@Suite("Issue #580 — iOS Errors deep link coalescing", .serialized)
 struct Issue580ErrorsDeepLinkTests {
   private final class RecordingQBitTransport: RPCTransport, @unchecked Sendable {
     private let lock = NSLock()
